@@ -1,0 +1,49 @@
+# plex-clean-filter - NVIDIA image (published as ghcr.io/applehat/plex-clean-filter:latest).
+# CUDA 12.x base: CUDA 13 dropped Maxwell (sm_5x) support.
+# Needs the NVIDIA Container Toolkit on the host (Unraid: install the "Nvidia Driver" plugin)
+# and --runtime=nvidia.
+#
+# GPU support on older cards (verified by inspecting the shipped cubins with cuobjdump):
+#   * NVENC encoding (h264_nvenc): works on Maxwell and newer.
+#   * onnxruntime-gpu 1.20.0: ships sm_52 cubins -> NudeNet on GPU for Maxwell (sm_52) and newer.
+#     1.21 and later dropped sm_52, so this is pinned.
+#   * cuDNN 9.10.x / cuBLAS 12.6.x: still ship sm_50 cubins (Maxwell). Newer cuDNN 9.2x dropped them.
+#   * ctranslate2 (faster-whisper) wheels ship sm_53+ only -> Whisper runs on the CPU on sm_52 GPUs
+#     (cleanfilter detects this from the compute capability and falls back automatically).
+FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04
+
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    DEBIAN_FRONTEND=noninteractive \
+    CLEANFILTER_CONFIG=/config \
+    CLEANFILTER_LIBRARIES=/data \
+    CLEANFILTER_OUTPUT_MODE=same-folder \
+    CLEANFILTER_PORT=8787 \
+    HF_HOME=/config/models \
+    NVIDIA_DRIVER_CAPABILITIES=all \
+    NVIDIA_VISIBLE_DEVICES=all
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-venv ffmpeg \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt \
+    && pip uninstall -y onnxruntime \
+    && pip install "onnxruntime-gpu==1.20.0" "nvidia-cublas-cu12==12.6.4.1" "nvidia-cudnn-cu12==9.10.2.21" \
+    && python3 -c "import onnxruntime, ctranslate2; print('onnxruntime', onnxruntime.__version__, onnxruntime.get_available_providers()); print('ctranslate2', ctranslate2.__version__)"
+# CTranslate2 (faster-whisper) and onnxruntime load cuBLAS/cuDNN from the pip nvidia-* wheels
+ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/usr/local/cuda/lib64
+
+COPY src/ ./src/
+COPY config/ /app/config-defaults/
+COPY docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh && mkdir -p /config /data
+
+EXPOSE 8787
+VOLUME ["/config", "/data"]
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["serve", "--host", "0.0.0.0", "--port", "8787"]

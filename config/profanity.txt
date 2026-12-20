@@ -1,0 +1,129 @@
+# cleanfilter profanity / language wordlist
+# ---------------------------------------------------------------
+# Format:
+#   [tier:NAME]      start a tier (single words or phrases)
+#   word             one entry per line; may be a phrase (several words)
+#   word*            prefix wildcard: matches "word" followed by any letters
+#                    (e.g. fuck* matches fuck, fucker, fucking, fucked...)
+#   # comment
+#
+# Matching is case-insensitive; punctuation and apostrophes are ignored
+# ("god's" == "gods", "f**k" style masking is NOT decoded).
+# Lines may end with "| pad=0.2" is NOT supported; keep it simple.
+#
+# Enable/disable tiers with --tiers (e.g. --tiers strong,blasphemy).
+# Default enabled tiers: strong, moderate, blasphemy  (mild is opt-in)
+
+[tier:strong]
+fuck
+fuck*
+motherfuck*
+fucker*
+fucking
+fucked
+fucks
+fuk
+fck
+shit
+shit*
+bullshit*
+shite
+cunt
+cunts
+cocksuck*
+twat
+wank*
+dickhead*
+asshole*
+arsehole*
+jackass*
+dumbass*
+smartass*
+bastard*
+bitch
+bitch*
+slut*
+whore*
+prick
+bollocks
+douchebag*
+clusterfuck*
+
+[tier:moderate]
+damn
+damned
+dammit
+damnit
+goddamn
+goddamned
+goddammit
+goddamnit
+hell
+crap
+crappy
+piss
+pissed
+pissing
+dick
+dicks
+cock
+asses
+arse
+arse*
+ass
+badass
+jackass
+son of a bitch
+sonofabitch
+screw you
+suck*
+
+[tier:mild]
+jerk
+jerks
+stupid
+idiot*
+moron*
+freaking
+freakin
+frigging
+friggin
+heck
+darn
+darned
+bloody
+
+# Taking the Lord's name in vain / blasphemous or irreverent exclamations.
+# Bare "God", "Lord", "Jesus" are NOT listed on purpose (normal references,
+# prayer, worship). Add "jesus" or "christ" below yourself if you want every
+# exclamatory use muted; be aware of false positives in religious films.
+[tier:blasphemy]
+oh my god
+oh my gosh
+omg
+my god
+oh god
+god almighty
+good god
+dear god
+god damn
+god damn it
+goddammit
+goddamnit
+for god's sake
+god's sake
+for god sake
+god forbid
+jesus christ
+christ almighty
+jesus h christ
+for christ's sake
+christ's sake
+oh jesus
+oh christ
+oh lord
+lord almighty
+holy shit
+holy crap
+holy fuck
+godless

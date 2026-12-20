@@ -1,0 +1,429 @@
+"""cleanfilter command-line interface."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from . import __version__, media
+from .segments import read_json, write_json
+from .wordlist import DEFAULT_TIERS
+
+VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv"}
+
+
+def _csv(s: str | None) -> list[str] | None:
+    if s is None or s.strip().lower() in ("", "default"):
+        return None
+    if s.strip().lower() == "all":
+        return None  # caller handles; see _tiers
+    return [x.strip().lower() for x in s.split(",") if x.strip()]
+
+
+def _tiers(s: str | None) -> list[str] | None:
+    if s and s.strip().lower() == "all":
+        return ["all"]
+    return _csv(s) or DEFAULT_TIERS
+
+
+def _all_tiers() -> list[str]:
+    from .wordlist import WordList
+    return sorted(WordList.load().tiers)
+
+
+def config_dir() -> Path:
+    env = os.environ.get("CLEANFILTER_CONFIG")
+    if env:
+        return Path(env)
+    if Path("/config").is_dir() and Path("/config/profanity.txt").exists():
+        return Path("/config")
+    from .wordlist import project_root
+    return project_root() / "config"
+
+
+def wordlist_path(arg: str | None) -> str:
+    if arg:
+        return arg
+    p = config_dir() / "profanity.txt"
+    if p.exists():
+        return str(p)
+    from .wordlist import default_wordlist_path
+    return str(default_wordlist_path())
+
+
+def review_dir(arg: str | None) -> Path | None:
+    d = arg or os.environ.get("CLEANFILTER_REVIEW_DIR")
+    return Path(d) if d else None
+
+
+def work_dir(video: Path, arg: str | None) -> Path:
+    """Where detector JSON/EDL go: --work-dir, $CLEANFILTER_WORK_DIR, else next to the review file."""
+    d = arg or os.environ.get("CLEANFILTER_WORK_DIR")
+    p = Path(d) if d else video.parent
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def out_dir(arg: str | None) -> str | None:
+    return arg or os.environ.get("CLEANFILTER_OUTPUT_DIR") or None
+
+
+def _print(obj) -> None:
+    print(json.dumps(obj, indent=2, ensure_ascii=False))
+
+
+# ------------------------------------------------------------------ commands
+def cmd_detect_profanity(a) -> int:
+    from .profanity import detect
+    video = Path(a.video)
+    res = detect(video, source=a.source, sub_file=a.subs, model=a.model, compute_type=a.compute_type,
+                 threads=a.threads, language=None if a.language == "auto" else a.language,
+                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
+                 pad_before=a.pad_before, pad_after=a.pad_after, audio_stream=a.audio_stream,
+                 device=a.device)
+    out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.profanity.json"
+    write_json(out, res)
+    dur = res["duration"] or 1
+    print(f"[profanity] {video.name}: {len(res['segments'])} mute segments via {res['source']} "
+          f"in {res['elapsed_s']}s ({res['elapsed_s'] / dur * 60:.1f}s per minute of video) -> {out}",
+          file=sys.stderr)
+    for s in res["segments"]:
+        print(f"  {s['start']:9.3f} - {s['end']:9.3f}  {s.get('tier', ''):9s} {s.get('label', '')}", file=sys.stderr)
+    return 0
+
+
+def cmd_detect_nudity(a) -> int:
+    from .nudity import detect
+    video = Path(a.video)
+    res = detect(video, fps=a.fps, threshold=a.threshold, include_suggestive=a.include_suggestive,
+                 classes=_csv(a.classes), pad=a.pad, merge_gap=a.merge_gap, min_hits=a.min_hits,
+                 policy=a.policy, cut_longer_than=a.cut_longer_than, cut_classes=_csv(a.cut_classes),
+                 device=a.device, resolution=a.resolution)
+    out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.nudity.json"
+    write_json(out, res)
+    dur = res["duration"] or 1
+    print(f"[nudity] {video.name}: {len(res['segments'])} segments from {res['frames_sampled']} frames "
+          f"in {res['elapsed_s']}s ({res['elapsed_s'] / dur * 60:.1f}s per minute of video) -> {out}",
+          file=sys.stderr)
+    for s in res["segments"]:
+        print(f"  {s['start']:9.3f} - {s['end']:9.3f}  {s['action']:4s} {s.get('label', '')}", file=sys.stderr)
+    return 0
+
+
+def analyze_one(video: Path, a) -> Path:
+    from . import profanity, nudity, review
+    t0 = time.time()
+    prof = nud = None
+    if not a.no_profanity:
+        prof = profanity.detect(video, source=a.source, model=a.model, compute_type=a.compute_type,
+                                threads=a.threads, language=None if a.language == "auto" else a.language,
+                                wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
+                                pad_before=a.pad_before, pad_after=a.pad_after, device=a.device)
+    if not a.no_nudity:
+        nud = nudity.detect(video, fps=a.fps, threshold=a.threshold, include_suggestive=a.include_suggestive,
+                            pad=a.nudity_pad, merge_gap=a.merge_gap, min_hits=a.min_hits,
+                            policy=a.policy, cut_longer_than=a.cut_longer_than,
+                            cut_classes=_csv(a.cut_classes), device=a.device)
+    wd = work_dir(video, a.work_dir)
+    if prof and a.keep_detector_json:
+        write_json(wd / f"{video.stem}.profanity.json", prof)
+    if nud and a.keep_detector_json:
+        write_json(wd / f"{video.stem}.nudity.json", nud)
+    analysis = {
+        "elapsed_s": round(time.time() - t0, 2),
+        "profanity": None if not prof else {k: prof.get(k) for k in ("source", "tiers", "padding", "elapsed_s")}
+        | ({"whisper": prof["whisper"]} if "whisper" in prof else {"subtitles": prof.get("subtitles")}),
+        "nudity": None if not nud else {k: nud.get(k) for k in
+                                        ("fps", "device", "threshold", "classes", "policy", "padding",
+                                         "merge_gap", "frames_sampled", "elapsed_s")},
+        "tiers": _tiers(a.tiers),
+        "wordlist": wordlist_path(a.wordlist),
+    }
+    doc = review.build(video, prof, nud, analysis)
+    rd = review_dir(a.review_dir) or wd
+    rd.mkdir(parents=True, exist_ok=True)
+    rp = review.review_path_for(video, rd)
+    if rp.exists() and not a.overwrite:
+        old = read_json(rp)
+        raise SystemExit(f"Review file exists: {rp} (status {old.get('status')}); use --overwrite to replace it")
+    write_json(rp, doc)
+    dur = doc["video"]["duration"] or 1
+    print(f"[analyze] {video.name}: {len(doc['segments'])} segments, status={doc['status']}, "
+          f"{analysis['elapsed_s']}s ({analysis['elapsed_s'] / dur * 60:.1f}s per minute) -> {rp}", file=sys.stderr)
+    return rp
+
+
+def _videos_in(folder: Path, recursive: bool) -> list[Path]:
+    it = folder.rglob("*") if recursive else folder.glob("*")
+    out = []
+    for p in sorted(it):
+        if p.suffix.lower() in VIDEO_EXTS and "{edition-" not in p.name.lower() and p.is_file():
+            out.append(p)
+    return out
+
+
+def cmd_analyze(a) -> int:
+    target = Path(a.video)
+    if target.is_dir():
+        vids = _videos_in(target, a.recursive)
+        if a.limit:
+            vids = vids[:a.limit]
+        print(f"[analyze] {len(vids)} videos in {target}", file=sys.stderr)
+        for v in vids:
+            try:
+                analyze_one(v, a)
+            except SystemExit as e:
+                print(f"  skip {v.name}: {e}", file=sys.stderr)
+        return 0
+    analyze_one(target, a)
+    return 0
+
+
+def cmd_approve(a) -> int:
+    from .review import approve
+    for p in a.review:
+        doc = approve(Path(p), a.by)
+        print(f"[approve] {p}: status={doc['status']} by {doc['approved_by']}", file=sys.stderr)
+    return 0
+
+
+def cmd_show(a) -> int:
+    doc = read_json(a.review)
+    if a.json:
+        _print(doc)
+        return 0
+    print(f"{doc.get('video', {}).get('name')}  status={doc.get('status')}  segments={len(doc.get('segments', []))}")
+    for s in doc.get("segments", []):
+        flag = "" if s["action"] == s.get("suggested_action") else f" (suggested {s.get('suggested_action')})"
+        print(f"  {s['id']}  {s['start']:9.3f} - {s['end']:9.3f}  {s['action']:4s}{flag}  "
+              f"conf={s.get('confidence')}  {s.get('reason')}")
+    return 0
+
+
+def cmd_make_edl(a) -> int:
+    from . import edl, review
+    inputs = list(a.inputs or []) + [x for x in (a.profanity, a.nudity) if x]
+    if not inputs:
+        raise SystemExit("make-edl needs detector JSON files or a review JSON")
+    review_docs = [read_json(p) for p in inputs if p.endswith(".json") and read_json(p).get("schema") == review.SCHEMA]
+    if review_docs:
+        doc = review_docs[0]
+        segs = review.to_render_segments(doc)
+        combined = {"type": "combined", "video": doc["video"]["path"], "duration": doc["video"]["duration"],
+                    "status": doc["status"], "segments": segs}
+    else:
+        combined = edl.combine(inputs, video=a.video)
+    base = Path(a.output) if a.output else Path(inputs[0]).with_suffix("")
+    if str(base).endswith(".cleanfilter"):
+        base = Path(str(base)[: -len(".cleanfilter")] + ".cleanfilter")
+    edl_path = base if str(base).endswith(".edl") else Path(str(base) + ".edl")
+    json_path = Path(a.json) if a.json else edl_path.with_suffix(".combined.json")
+    edl.write_edl(edl_path, combined)
+    write_json(json_path, combined)
+    print(f"[make-edl] {len(combined['segments'])} segments -> {edl_path}, {json_path}", file=sys.stderr)
+    return 0
+
+
+def cmd_render(a) -> int:
+    from .render import render
+    video = Path(a.video)
+    edl = a.edl
+    if not edl:
+        from .review import review_path_for
+        cand = review_path_for(video, review_dir(a.review_dir))
+        if not cand.exists():
+            raise SystemExit(f"No --edl given and no review file at {cand}")
+        edl = str(cand)
+    res = render(video, edl, out=a.output, edition=a.edition, out_dir=out_dir(a.out_dir), bleep=a.bleep,
+                 force=a.overwrite, dry_run=a.dry_run, encoder=a.encoder, out_codec=a.codec,
+                 blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
+                 blur_margin=a.blur_margin, subtitles=not a.no_subtitles, mask_subs=not a.no_mask_subs,
+                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
+                 force_unapproved=a.force)
+    if a.dry_run:
+        print(res["command"])
+        _print({k: v for k, v in res.items() if k != "command"})
+        return 0
+    print(f"[render] -> {res['output']}  ({res['elapsed_s']}s, video: {res['notes'].get('video')}, "
+          f"mutes={res['mutes']} cuts={res['skips']} blurs={res['blurs']})", file=sys.stderr)
+    for s in res["subtitles"]:
+        print(f"  subs {s['origin']}: {s['input_cues']} cues, dropped {s['dropped_in_cut']}, "
+              f"clipped {s['clipped']}, masked {s['masked_words']}", file=sys.stderr)
+    for s in res["sidecars"]:
+        print(f"  sidecar {s}", file=sys.stderr)
+    if a.report:
+        write_json(a.report, res)
+    return 0
+
+
+def cmd_info(a) -> int:
+    from . import devices, encoders
+    info = {"version": __version__, "devices": devices.summary(),
+            "encoders": {e: encoders.works(e) for e in
+                         ("h264_nvenc", "hevc_nvenc", "h264_qsv", "hevc_qsv", "h264_vaapi", "hevc_vaapi")},
+            "config_dir": str(config_dir()), "wordlist": wordlist_path(None)}
+    chosen = encoders.choose("h264", "auto")
+    info["auto_encoder_h264"] = chosen["encoder"]
+    _print(info)
+    return 0
+
+
+def cmd_serve(a) -> int:
+    import uvicorn
+    from .web import WebSettings, create_app
+
+    libs = [Path(p) for p in a.library] if a.library else None
+    settings = WebSettings(
+        libraries=libs if libs else WebSettings().libraries,
+        review_dir=Path(a.review_dir) if a.review_dir else WebSettings().review_dir,
+        work_dir=Path(a.work_dir) if a.work_dir else WebSettings().work_dir,
+        output_mode=a.output_mode or WebSettings().output_mode,
+        output_dir=Path(a.out_dir) if a.out_dir else WebSettings().output_dir,
+        edition=a.edition or WebSettings().edition,
+    )
+    app = create_app(settings)
+    print(f"[serve] CleanFilter Web UI on http://{a.host}:{a.port} (libraries: {[str(p) for p in settings.libraries]}, "
+          f"output_mode={settings.output_mode})", file=sys.stderr)
+    uvicorn.run(app, host=a.host, port=a.port, log_level="info")
+    return 0
+
+
+# ------------------------------------------------------------------ parser
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="cleanfilter", description="Local content filter for a Plex library")
+    p.add_argument("--version", action="version", version=__version__)
+    sp = p.add_subparsers(dest="cmd", required=True)
+
+    def common_paths(q):
+        q.add_argument("--work-dir", help="where detector JSON/EDL are written (default: next to video)")
+        q.add_argument("--wordlist", help="wordlist file (default: $CLEANFILTER_CONFIG/profanity.txt)")
+
+    def prof_opts(q):
+        q.add_argument("--source", choices=["auto", "whisper", "subs", "both"], default="whisper",
+                       help="whisper (default, accurate word timing); subs = fast subtitle pass; "
+                            "auto = subs if present else whisper; both = whisper + subtitle comparison")
+        q.add_argument("--model", default=os.environ.get("CLEANFILTER_WHISPER_MODEL", "small"))
+        q.add_argument("--compute-type", default="int8")
+        q.add_argument("--threads", type=int, default=int(os.environ.get("CLEANFILTER_THREADS", "0")))
+        q.add_argument("--language", default="en")
+        q.add_argument("--tiers", default="default", help="comma list, e.g. strong,blasphemy; 'all' includes mild")
+        q.add_argument("--pad-before", type=float, default=0.08)
+        q.add_argument("--pad-after", type=float, default=0.12)
+        q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+
+    def nud_opts(q, prefix=False):
+        q.add_argument("--fps", type=float, default=2.0)
+        q.add_argument("--threshold", type=float, default=0.45)
+        q.add_argument("--include-suggestive", action="store_true")
+        q.add_argument("--nudity-pad" if prefix else "--pad", type=float, default=0.5)
+        q.add_argument("--merge-gap", type=float, default=1.5)
+        q.add_argument("--min-hits", type=int, default=1)
+        q.add_argument("--policy", choices=["auto", "cut", "blur"], default="auto",
+                       help="auto: cut if explicit class or longer than --cut-longer-than, else blur")
+        q.add_argument("--cut-longer-than", type=float, default=10.0)
+        q.add_argument("--cut-classes", help="comma list of NudeNet classes that force a cut in auto policy")
+        if not prefix:
+            q.add_argument("--classes")
+            q.add_argument("--resolution", type=int, default=320, choices=[320, 640])
+            q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+
+    q = sp.add_parser("detect-profanity", help="find words to mute")
+    q.add_argument("video")
+    q.add_argument("-o", "--output")
+    q.add_argument("--subs", help="subtitle file to use instead of auto-discovery")
+    q.add_argument("--audio-stream", type=int, default=0)
+    prof_opts(q)
+    common_paths(q)
+    q.set_defaults(func=cmd_detect_profanity)
+
+    q = sp.add_parser("detect-nudity", help="find visual segments to cut or blur")
+    q.add_argument("video")
+    q.add_argument("-o", "--output")
+    nud_opts(q)
+    common_paths(q)
+    q.set_defaults(func=cmd_detect_nudity)
+
+    q = sp.add_parser("analyze", help="run detectors and write <video>.cleanfilter.json (status pending_review)")
+    q.add_argument("video", help="video file or folder")
+    q.add_argument("--recursive", action="store_true")
+    q.add_argument("--limit", type=int)
+    q.add_argument("--review-dir", help="where review JSON goes (default: next to video)")
+    q.add_argument("--overwrite", action="store_true", help="replace an existing review file")
+    q.add_argument("--keep-detector-json", action="store_true")
+    q.add_argument("--no-profanity", action="store_true")
+    q.add_argument("--no-nudity", action="store_true")
+    prof_opts(q)
+    nud_opts(q, prefix=True)
+    common_paths(q)
+    q.set_defaults(func=cmd_analyze)
+
+    q = sp.add_parser("approve", help="mark review file(s) approved so render will run")
+    q.add_argument("review", nargs="+")
+    q.add_argument("--by")
+    q.set_defaults(func=cmd_approve)
+
+    q = sp.add_parser("show", help="print a review file")
+    q.add_argument("review")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(func=cmd_show)
+
+    q = sp.add_parser("make-edl", help="combine segments into .edl + combined JSON")
+    q.add_argument("inputs", nargs="*")
+    q.add_argument("--profanity")
+    q.add_argument("--nudity")
+    q.add_argument("--video")
+    q.add_argument("-o", "--output")
+    q.add_argument("--json")
+    q.set_defaults(func=cmd_make_edl)
+
+    q = sp.add_parser("render", help="render the cleaned edition (requires an approved review file)")
+    q.add_argument("video")
+    q.add_argument("--edl", help="approved review JSON (default: <video>.cleanfilter.json), or .edl with --force")
+    q.add_argument("-o", "--output")
+    q.add_argument("--out-dir")
+    q.add_argument("--review-dir")
+    q.add_argument("--edition", default="Clean")
+    q.add_argument("--bleep", action="store_true")
+    q.add_argument("--force", action="store_true", help="render even if the review is not approved")
+    q.add_argument("--overwrite", action="store_true", help="overwrite an existing output file")
+    q.add_argument("--dry-run", action="store_true")
+    q.add_argument("--encoder", choices=["auto", "nvenc", "qsv", "vaapi", "software"], default="auto")
+    q.add_argument("--codec", choices=["auto", "h264", "hevc"], default="auto")
+    q.add_argument("--blur-method", choices=["gaussian", "box", "pixelate"], default="gaussian")
+    q.add_argument("--blur-strength", type=float, default=1.0)
+    q.add_argument("--blur-boxes", choices=["interpolate", "hold"], default="interpolate")
+    q.add_argument("--blur-margin", type=float, default=0.15)
+    q.add_argument("--no-subtitles", action="store_true")
+    q.add_argument("--no-mask-subs", action="store_true")
+    q.add_argument("--tiers", default="default")
+    q.add_argument("--wordlist")
+    q.add_argument("--report", help="write render report JSON here")
+    q.set_defaults(func=cmd_render)
+
+    q = sp.add_parser("info", help="show detected devices and working encoders")
+    q.set_defaults(func=cmd_info)
+
+    q = sp.add_parser("serve", help="start the web review UI")
+    q.add_argument("--host", default="0.0.0.0")
+    q.add_argument("--port", type=int, default=int(os.environ.get("CLEANFILTER_PORT", "8787")))
+    q.add_argument("--library", action="append", help="library root path (repeatable; default: $CLEANFILTER_LIBRARIES or /data)")
+    q.add_argument("--review-dir", help="directory for .cleanfilter.json review files")
+    q.add_argument("--work-dir", help="directory for temporary/work files")
+    q.add_argument("--output-mode", choices=["same-folder", "separate-dir"], help="where Clean editions are written")
+    q.add_argument("--out-dir", help="output directory when --output-mode separate-dir is used")
+    q.add_argument("--edition", help="Plex edition name (default: Clean)")
+    q.set_defaults(func=cmd_serve)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    media.require_tools()
+    a = build_parser().parse_args(argv)
+    return a.func(a)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

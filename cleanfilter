@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Wrapper: runs the cleanfilter CLI from this project folder using its venv.
+HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+PY="$HERE/.venv/bin/python"
+[ -x "$PY" ] || PY=python3
+PYTHONPATH="$HERE/src${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m cleanfilter "$@"

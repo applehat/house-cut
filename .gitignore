@@ -1,0 +1,26 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local outputs and sample media (not committed)
+tests/out/
+samples/
+*.mov
+*.mp4
+*.avi
+*.m2ts
+*.ts
+*.webm
+# generated test media; rebuild with: python3 tests/make_synth.py (needs espeak-ng)
+tests/media/
+
+# Models / caches
+models/
+*.onnx
+*.bin
+
+# Local env
+.env
+NOTES.md

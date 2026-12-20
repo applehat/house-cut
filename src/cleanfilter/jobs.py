@@ -1,0 +1,290 @@
+"""Single-worker sequential background job queue for analyze and render."""
+from __future__ import annotations
+
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import media, plex
+
+FFMPEG_TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
+MAX_LOG_LINES = 600
+MAX_JOBS_KEPT = 60
+
+
+def _iso_now() -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _parse_ffmpeg_time(line: str) -> float | None:
+    m = FFMPEG_TIME_RE.search(line)
+    if not m:
+        return None
+    h, mn, s = int(m.group(1)), int(m.group(2)), float(m.group(3))
+    return h * 3600.0 + mn * 60.0 + s
+
+
+@dataclass
+class Job:
+    id: str
+    kind: str  # "analyze" | "render"
+    video_id: str
+    video_path: str
+    video_name: str
+    cmd: list[str]
+    options: dict[str, Any] = field(default_factory=dict)
+    status: str = "queued"  # queued | running | done | error
+    stage: str = "queued"
+    progress: float = 0.0
+    duration: float | None = None
+    created_at: str = field(default_factory=_iso_now)
+    started_at: str | None = None
+    finished_at: str | None = None
+    logs: list[str] = field(default_factory=list)
+    result: dict[str, Any] | None = None
+    error: str | None = None
+    plex_scan: bool = False
+    expected_output: str | None = None
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "video_id": self.video_id,
+            "video_name": self.video_name,
+            "status": self.status,
+            "stage": self.stage,
+            "progress": round(self.progress, 1),
+            "created_at": self.created_at,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "error": self.error,
+            "result": self.result,
+            "log_count": len(self.logs),
+        }
+
+    def detail(self) -> dict[str, Any]:
+        d = self.summary()
+        d["options"] = self.options
+        d["logs"] = list(self.logs)
+        return d
+
+
+class JobQueue:
+    """Runs one analyze/render job at a time with live log capture and progress."""
+
+    def __init__(self, on_complete: Any = None) -> None:
+        self._lock = threading.Lock()
+        self._jobs: dict[str, Job] = {}
+        self._order: list[str] = []
+        self._q: queue.Queue[str] = queue.Queue()
+        self._on_complete = on_complete
+        self._worker = threading.Thread(target=self._run_loop, name="cleanfilter-worker", daemon=True)
+        self._worker.start()
+
+    def enqueue(
+        self,
+        *,
+        kind: str,
+        video_id: str,
+        video_path: Path,
+        cmd: list[str],
+        options: dict[str, Any] | None = None,
+        plex_scan: bool = False,
+        expected_output: str | None = None,
+    ) -> Job:
+        with self._lock:
+            for jid in reversed(self._order):
+                existing = self._jobs[jid]
+                if existing.video_id == video_id and existing.kind == kind and existing.status in ("queued", "running"):
+                    return existing
+            jid = uuid.uuid4().hex[:10]
+            job = Job(
+                id=jid,
+                kind=kind,
+                video_id=video_id,
+                video_path=str(video_path),
+                video_name=video_path.name,
+                cmd=cmd,
+                options=options or {},
+                plex_scan=plex_scan,
+                expected_output=expected_output,
+            )
+            self._jobs[jid] = job
+            self._order.append(jid)
+            while len(self._order) > MAX_JOBS_KEPT:
+                old_id = self._order.pop(0)
+                if self._jobs.get(old_id) and self._jobs[old_id].status in ("done", "error"):
+                    self._jobs.pop(old_id, None)
+        self._q.put(jid)
+        return job
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [self._jobs[jid].summary() for jid in reversed(self._order) if jid in self._jobs]
+
+    def get_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            j = self._jobs.get(job_id)
+            return j.detail() if j else None
+
+    def active_for_video(self, video_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            for jid in reversed(self._order):
+                j = self._jobs.get(jid)
+                if j and j.video_id == video_id and j.status in ("queued", "running"):
+                    return j.summary()
+        return None
+
+    def _append_log(self, job: Job, line: str) -> None:
+        line = line.rstrip("\r\n")
+        if not line:
+            return
+        with self._lock:
+            job.logs.append(line)
+            if len(job.logs) > MAX_LOG_LINES:
+                job.logs = job.logs[-MAX_LOG_LINES:]
+
+    def _update_progress(self, job: Job, line: str) -> None:
+        with self._lock:
+            if job.kind == "analyze":
+                low = line.lower()
+                if "[profanity]" in low:
+                    job.stage = "profanity done"
+                    job.progress = max(job.progress, 55.0)
+                elif "[nudity]" in low:
+                    job.stage = "nudity done"
+                    job.progress = max(job.progress, 92.0)
+                elif "[analyze]" in low:
+                    job.stage = "writing review"
+                    job.progress = max(job.progress, 98.0)
+                elif "whisper" in low or "transcrib" in low:
+                    job.stage = "profanity (whisper)"
+                    job.progress = max(job.progress, 20.0)
+                elif "nudenet" in low or "nudity" in low:
+                    job.stage = "nudity scan"
+                    job.progress = max(job.progress, 60.0)
+            elif job.kind == "render":
+                t = _parse_ffmpeg_time(line)
+                if t is not None and job.duration and job.duration > 0:
+                    pct = min(96.0, max(job.progress, (t / job.duration) * 95.0))
+                    job.progress = pct
+                    job.stage = f"encoding ({int(pct)}%)"
+                elif "[render]" in line.lower():
+                    job.stage = "finalizing"
+                    job.progress = max(job.progress, 98.0)
+
+    def _run_loop(self) -> None:
+        while True:
+            jid = self._q.get()
+            try:
+                self._execute(jid)
+            except Exception as exc:
+                with self._lock:
+                    job = self._jobs.get(jid)
+                    if job:
+                        job.status = "error"
+                        job.stage = "error"
+                        job.error = f"{type(exc).__name__}: {exc}"
+                        job.finished_at = _iso_now()
+            finally:
+                self._q.task_done()
+
+    def _execute(self, jid: str) -> None:
+        with self._lock:
+            job = self._jobs.get(jid)
+            if not job:
+                return
+            job.status = "running"
+            job.started_at = _iso_now()
+            job.stage = "starting"
+            job.progress = 5.0
+
+        try:
+            dur = media.duration(Path(job.video_path))
+            with self._lock:
+                job.duration = dur
+        except Exception:
+            pass
+
+        env = os.environ.copy()
+        src_dir = str(Path(__file__).resolve().parent.parent)
+        existing_pp = env.get("PYTHONPATH", "")
+        if src_dir not in existing_pp.split(os.pathsep):
+            env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
+        env["PYTHONUNBUFFERED"] = "1"
+
+        self._append_log(job, f"$ {' '.join(job.cmd)}")
+        proc = subprocess.Popen(
+            job.cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            env=env,
+            bufsize=0,
+        )
+        assert proc.stdout is not None
+        buf = bytearray()
+        while True:
+            ch = proc.stdout.read(1)
+            if not ch:
+                if buf:
+                    text = buf.decode("utf-8", errors="replace")
+                    self._append_log(job, text)
+                    self._update_progress(job, text)
+                break
+            if ch in (b"\n", b"\r"):
+                if buf:
+                    text = buf.decode("utf-8", errors="replace")
+                    self._append_log(job, text)
+                    self._update_progress(job, text)
+                    buf.clear()
+            else:
+                buf.extend(ch)
+
+        proc.stdout.close()
+        rc = proc.wait()
+        if rc != 0:
+            with self._lock:
+                job.status = "error"
+                job.stage = "failed"
+                job.finished_at = _iso_now()
+                last = job.logs[-1] if job.logs else f"exit code {rc}"
+                job.error = f"Command failed (exit {rc}): {last}"
+            return
+
+        result: dict[str, Any] = {"exit_code": 0}
+        if job.expected_output:
+            result["output"] = job.expected_output
+
+        if job.kind == "render" and job.plex_scan and plex.is_configured():
+            with self._lock:
+                job.stage = "plex scan"
+                job.progress = 98.0
+            self._append_log(job, "[plex] Triggering Plex library scan...")
+            scan_res = plex.trigger_scan(job.expected_output or job.video_path)
+            result["plex_scan"] = scan_res
+            if scan_res.get("ok"):
+                self._append_log(job, f"[plex] Refreshed: {scan_res.get('refreshed')}")
+            else:
+                self._append_log(job, f"[plex] Scan warning: {scan_res.get('error') or scan_res.get('errors')}")
+
+        with self._lock:
+            job.status = "done"
+            job.stage = "done"
+            job.progress = 100.0
+            job.result = result
+            job.finished_at = _iso_now()
+
+        if self._on_complete:
+            try:
+                self._on_complete(job)
+            except Exception:
+                pass

@@ -1,0 +1,35 @@
+# plex-clean-filter with docker compose (non-Unraid hosts, or local development).
+# On Unraid, install it from the Docker UI using unraid/plex-clean-filter.xml instead.
+#
+# Uses the published NVIDIA image. Mount your media at /data, the same way Plex sees it.
+services:
+  plex-clean-filter:
+    image: ghcr.io/applehat/plex-clean-filter:latest
+    # To build locally instead:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile.cuda     # or Dockerfile for CPU / Intel QSV
+    container_name: plex-clean-filter
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - /path/to/Media:/data                        # same media root Plex mounts at /data
+      - ./config-data:/config                       # wordlist (profanity.txt) + model cache
+    environment:
+      - TZ=UTC
+      - CLEANFILTER_CONFIG=/config
+      - CLEANFILTER_LIBRARIES=/data/Movies,/data/TV Series
+      - CLEANFILTER_OUTPUT_MODE=same-folder         # same-folder (default) or separate-dir
+      # - CLEANFILTER_OUTPUT_DIR=/data/_clean       # used when CLEANFILTER_OUTPUT_MODE=separate-dir
+      # - CLEANFILTER_WHISPER_MODEL=small
+      # Optional: trigger a Plex library scan after each render
+      # - PLEX_URL=http://plex-host:32400
+      # - PLEX_TOKEN=
+
+    # ---- GPU passthrough ----
+    # NVIDIA (NVENC + CUDA), published image:
+    runtime: nvidia
+    # Intel Quick Sync (QSV/VAAPI), only with a locally built Dockerfile image:
+    # devices:
+    #   - /dev/dri:/dev/dri

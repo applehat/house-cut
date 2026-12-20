@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CleanFilter — Plex Content Filter</title>
+<style>
+  :root {
+    --bg: #0f1218;
+    --surface: #171c26;
+    --surface-2: #1f2633;
+    --border: #2a3345;
+    --text: #e6ebf5;
+    --muted: #8e9bb3;
+    --accent: #e5a00d;
+    --accent-dim: rgba(229, 160, 13, 0.16);
+    --green: #22c55e;
+    --green-dim: rgba(34, 197, 94, 0.16);
+    --red: #ef4444;
+    --red-dim: rgba(239, 68, 68, 0.16);
+    --blue: #3b82f6;
+    --blue-dim: rgba(59, 130, 246, 0.16);
+    --purple: #a855f7;
+    --purple-dim: rgba(168, 85, 247, 0.16);
+    --radius: 8px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.45;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 12px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    flex-wrap: wrap;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
+  .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
+  nav { display: flex; gap: 6px; }
+  .tab-btn {
+    background: transparent; color: var(--muted); border: 1px solid transparent;
+    padding: 7px 14px; border-radius: var(--radius); cursor: pointer; font-size: 14px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .tab-btn:hover { color: var(--text); background: var(--surface-2); }
+  .tab-btn.active { color: var(--accent); background: var(--accent-dim); border-color: rgba(229,160,13,0.35); }
+  .hw-pills { display: flex; gap: 8px; align-items: center; font-size: 12px; flex-wrap: wrap; }
+  .pill { padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .pill.ok { color: var(--green); border-color: rgba(34,197,94,0.35); background: var(--green-dim); }
+  .pill.warn { color: var(--accent); border-color: rgba(229,160,13,0.35); background: var(--accent-dim); }
+  .pill.err { color: var(--red); border-color: rgba(239,68,68,0.35); background: var(--red-dim); }
+  .pill.info { color: var(--blue); border-color: rgba(59,130,246,0.35); background: var(--blue-dim); }
+  .pill.purple { color: var(--purple); border-color: rgba(168,85,247,0.35); background: var(--purple-dim); }
+
+  main { max-width: 1280px; margin: 0 auto; padding: 20px; }
+  .view { display: none; }
+  .view.active { display: block; }
+  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  input[type="text"], input[type="number"], select {
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 8px 11px; font-size: 14px; outline: none;
+  }
+  input:focus, select:focus { border-color: var(--accent); }
+  .search-input { flex: 1; min-width: 220px; }
+
+  button {
+    background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 7px 13px; font-size: 13px; font-weight: 500;
+    cursor: pointer; transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover:not(:disabled) { background: #283142; border-color: #3c4962; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: #f0b128; }
+  button.success { background: var(--green); color: #0b140e; border-color: var(--green); font-weight: 600; }
+  button.success:hover:not(:disabled) { background: #34d36c; }
+  button.danger { color: var(--red); border-color: rgba(239,68,68,0.4); }
+  button.danger:hover:not(:disabled) { background: var(--red-dim); }
+  button.sm { padding: 4px 9px; font-size: 12px; }
+
+  .chip-group { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { padding: 5px 11px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-size: 12px; cursor: pointer; }
+  .chip.active { background: var(--accent-dim); color: var(--accent); border-color: rgba(229,160,13,0.45); }
+
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+  th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; background: var(--surface-2); }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  .subtext { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-all; }
+  .actions-cell { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+
+  .review-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
+  .review-grid { display: grid; grid-template-columns: 420px 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 980px) { .review-grid { grid-template-columns: 1fr; } }
+  .player-panel { position: sticky; top: 68px; padding: 14px; }
+  video { width: 100%; background: #000; border-radius: 6px; max-height: 280px; }
+  .timeline-bar { position: relative; height: 10px; background: var(--surface-2); border-radius: 5px; margin: 10px 0 6px; overflow: hidden; }
+  .timeline-highlight { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: 0.85; border-radius: 3px; }
+  .seg-row { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); align-items: center; }
+  .seg-row:last-child { border-bottom: none; }
+  .seg-row.active-seg { background: rgba(229,160,13,0.08); }
+  .seg-row.is-keep { opacity: 0.6; }
+  .time-inputs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 6px; }
+  .time-inputs input[type="number"] { width: 86px; padding: 4px 7px; font-size: 13px; font-variant-numeric: tabular-nums; }
+  .action-pills { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .action-pills button { border: none; border-radius: 0; padding: 5px 10px; font-size: 12px; background: var(--surface-2); color: var(--muted); }
+  .action-pills button + button { border-left: 1px solid var(--border); }
+  .action-pills button.sel-mute { background: var(--blue-dim); color: var(--blue); font-weight: 600; }
+  .action-pills button.sel-cut { background: var(--red-dim); color: var(--red); font-weight: 600; }
+  .action-pills button.sel-blur { background: var(--purple-dim); color: var(--purple); font-weight: 600; }
+  .action-pills button.sel-keep { background: var(--green-dim); color: var(--green); font-weight: 600; }
+
+  .add-seg-form { padding: 14px; background: var(--surface-2); border-bottom: 1px solid var(--border); display: none; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+  .add-seg-form.open { display: flex; }
+  .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+
+  .progress-track { width: 100%; height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; margin-top: 6px; }
+  .progress-fill { height: 100%; background: var(--accent); transition: width 0.25s; }
+  .progress-fill.done { background: var(--green); }
+  .progress-fill.error { background: var(--red); }
+  .log-box {
+    background: #0a0c10; color: #c8d3e8;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px; padding: 12px; border-radius: 6px;
+    max-height: 380px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+    border: 1px solid var(--border);
+  }
+
+  .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.65); display: none; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+  .modal-backdrop.open { display: flex; }
+  .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; max-width: 480px; width: 100%; padding: 18px 20px; }
+  .modal h3 { margin: 0 0 12px; font-size: 16px; }
+  .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 6px 0; }
+
+  .toast {
+    position: fixed; bottom: 18px; right: 18px;
+    background: var(--surface-2); border: 1px solid var(--accent); color: var(--text);
+    padding: 10px 14px; border-radius: var(--radius); font-size: 13px; z-index: 60; display: none; max-width: 380px;
+  }
+  .toast.show { display: block; }
+  .empty { padding: 36px 20px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand"><span class="brand-dot"></span> CleanFilter</div>
+  <nav>
+    <button class="tab-btn active" data-tab="library" onclick="switchTab('library')">Library</button>
+    <button class="tab-btn" data-tab="review" onclick="switchTab('review')" id="reviewTabBtn">Review</button>
+    <button class="tab-btn" data-tab="jobs" onclick="switchTab('jobs')">Jobs <span id="activeJobBadge" class="pill warn" style="display:none;padding:1px 7px;">0</span></button>
+  </nav>
+  <div class="hw-pills" id="hwPills"><span class="pill">Loading hardware...</span></div>
+</header>
+
+<main>
+  <section id="view-library" class="view active">
+    <div class="toolbar">
+      <input type="text" id="searchInput" class="search-input" placeholder="Search movies or TV episodes..." oninput="renderLibraryDebounced()">
+      <select id="statusFilter" onchange="loadLibrary()">
+        <option value="all">All statuses</option>
+        <option value="none">Not scanned</option>
+        <option value="pending_review">Pending review</option>
+        <option value="approved">Approved</option>
+        <option value="has_clean">Has Clean edition</option>
+      </select>
+      <button onclick="refreshLibrary()">Rescan Library</button>
+    </div>
+    <div class="toolbar" style="margin-top:-6px;">
+      <div class="chip-group" id="libraryChips"></div>
+      <span class="subtext" id="libraryCount" style="margin-left:auto;"></span>
+    </div>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Title</th>
+            <th>Library</th>
+            <th>Status</th>
+            <th>Segments</th>
+            <th style="text-align:right;">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="libraryBody">
+          <tr><td colspan="5" class="empty">Loading library...</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="view-review" class="view">
+    <div id="reviewEmpty" class="card empty">Pick a title from the Library tab to review its segments.</div>
+    <div id="reviewContent" style="display:none;">
+      <div class="review-header">
+        <div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <button class="sm" onclick="switchTab('library')">&larr; Library</button>
+            <h2 id="revTitle" style="margin:0;font-size:20px;"></h2>
+            <span id="revStatusBadge" class="pill"></span>
+            <span id="revCleanBadge" class="pill ok" style="display:none;">Clean edition ready</span>
+          </div>
+          <div class="subtext" id="revPath"></div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button onclick="openAnalyzeModal(currentVideoId)">Re-analyze</button>
+          <button id="saveBtn" onclick="saveReview()">Save Changes</button>
+          <button id="approveBtn" class="primary" onclick="approveReview()">Approve</button>
+          <button id="renderBtn" class="success" onclick="openRenderModal(currentVideoId)" disabled>Render Clean Edition</button>
+        </div>
+      </div>
+
+      <div id="noReviewBanner" class="card empty" style="display:none;margin-bottom:16px;">
+        <p style="margin:0 0 12px;">This title hasn't been analyzed yet.</p>
+        <button class="primary" onclick="openAnalyzeModal(currentVideoId)">Run Analyze</button>
+      </div>
+
+      <div class="review-grid" id="reviewGrid">
+        <div class="card player-panel">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
+            <strong style="font-size:14px;">Clip Preview</strong>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="playMode" style="padding:4px 7px;font-size:12px;">
+                <option value="clip">Transcoded clip</option>
+                <option value="stream">Direct stream</option>
+              </select>
+              <select id="padSelect" style="padding:4px 7px;font-size:12px;" title="Seconds of context before/after segment">
+                <option value="2">&plusmn;2s</option>
+                <option value="3" selected>&plusmn;3s</option>
+                <option value="5">&plusmn;5s</option>
+              </select>
+            </div>
+          </div>
+          <video id="previewPlayer" controls preload="metadata"></video>
+          <div class="timeline-bar" id="timelineBar" style="display:none;">
+            <div class="timeline-highlight" id="timelineHighlight"></div>
+          </div>
+          <div id="clipMeta" class="subtext" style="margin-top:6px;">Click "Play" on any segment to preview it here.</div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap;">
+            <div class="chip-group" id="segFilterChips">
+              <span class="chip active" data-cat="all" onclick="setSegFilter('all')">All</span>
+              <span class="chip" data-cat="profanity" onclick="setSegFilter('profanity')">Profanity</span>
+              <span class="chip" data-cat="nudity" onclick="setSegFilter('nudity')">Nudity</span>
+              <span class="chip" data-cat="manual" onclick="setSegFilter('manual')">Manual</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <span class="subtext" id="segSummary" style="margin:0;"></span>
+              <button class="sm" onclick="toggleAddSegForm()">+ Add Segment</button>
+            </div>
+          </div>
+          <div class="add-seg-form" id="addSegForm">
+            <div class="field"><label>Start (s)</label><input type="number" id="newStart" step="0.1" min="0" value="0" style="width:85px;"></div>
+            <div class="field"><label>End (s)</label><input type="number" id="newEnd" step="0.1" min="0.1" value="5" style="width:85px;"></div>
+            <div class="field"><label>Action</label>
+              <select id="newAction">
+                <option value="mute">mute</option>
+                <option value="cut">cut</option>
+                <option value="blur">blur</option>
+                <option value="keep">keep</option>
+              </select>
+            </div>
+            <div class="field" style="flex:1;min-width:140px;"><label>Reason</label><input type="text" id="newReason" placeholder="Optional note"></div>
+            <button class="primary sm" onclick="addSegment()">Add</button>
+            <button class="sm" onclick="toggleAddSegForm()">Cancel</button>
+          </div>
+          <div id="segmentsList"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-jobs" class="view">
+    <div style="display:grid;grid-template-columns:1fr 1.2fr;gap:16px;align-items:start;">
+      <div class="card">
+        <div style="padding:11px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
+          <strong style="font-size:14px;">Job Queue (sequential)</strong>
+          <button class="sm" onclick="loadJobs()">Refresh</button>
+        </div>
+        <div id="jobsList" class="empty">No jobs yet.</div>
+      </div>
+      <div class="card" style="padding:14px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+          <strong style="font-size:14px;" id="selectedJobTitle">Job Logs</strong>
+          <span id="selectedJobStatus" class="pill" style="display:none;"></span>
+        </div>
+        <div class="log-box" id="jobLogBox">Select a job to inspect its live progress and logs.</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="modal-backdrop" id="analyzeModal">
+  <div class="modal">
+    <h3>Analyze Title</h3>
+    <div class="subtext" id="analyzeTargetName" style="margin-bottom:12px;"></div>
+    <div class="modal-grid">
+      <div class="field">
+        <label>Profanity Source</label>
+        <select id="anSource">
+          <option value="whisper" selected>Whisper (accurate)</option>
+          <option value="both">Whisper + Subtitles</option>
+          <option value="subs">Subtitles only (fast)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Whisper Model</label>
+        <select id="anModel">
+          <option value="small" selected>small (default)</option>
+          <option value="base">base (faster)</option>
+          <option value="medium">medium (slower)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Wordlist Tiers</label>
+        <select id="anTiers">
+          <option value="default" selected>Default (strong, moderate, blasphemy)</option>
+          <option value="strong,blasphemy">Strong + Blasphemy</option>
+          <option value="all">All (includes mild)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Nudity Policy</label>
+        <select id="anPolicy">
+          <option value="auto" selected>Auto (cut explicit/long, blur brief)</option>
+          <option value="blur">Blur all</option>
+          <option value="cut">Cut all</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Nudity FPS</label>
+        <input type="number" id="anFps" value="2" step="0.5" min="0.5" max="5">
+      </div>
+      <div class="field">
+        <label>Nudity Threshold</label>
+        <input type="number" id="anThreshold" value="0.45" step="0.05" min="0.1" max="0.95">
+      </div>
+    </div>
+    <label class="check-row"><input type="checkbox" id="anProfanity" checked> Detect profanity</label>
+    <label class="check-row"><input type="checkbox" id="anNudity" checked> Detect nudity</label>
+    <div class="modal-footer">
+      <button onclick="closeModals()">Cancel</button>
+      <button class="primary" onclick="submitAnalyze()">Start Analyze Job</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal-backdrop" id="renderModal">
+  <div class="modal">
+    <h3>Render Clean Edition</h3>
+    <div class="subtext" id="renderTargetName" style="margin-bottom:12px;"></div>
+    <div class="modal-grid">
+      <div class="field">
+        <label>Output Mode</label>
+        <select id="rnOutputMode">
+          <option value="same-folder">Same folder ({edition-Clean})</option>
+          <option value="separate-dir">Separate output directory</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Hardware Encoder</label>
+        <select id="rnEncoder">
+          <option value="auto" selected>Auto-detect</option>
+          <option value="nvenc">NVIDIA NVENC</option>
+          <option value="qsv">Intel Quick Sync</option>
+          <option value="vaapi">VAAPI</option>
+          <option value="software">CPU (libx264)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Video Codec</label>
+        <select id="rnCodec">
+          <option value="auto" selected>Auto (match source)</option>
+          <option value="h264">H.264</option>
+          <option value="hevc">HEVC (H.265)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Blur Method</label>
+        <select id="rnBlur">
+          <option value="gaussian" selected>Gaussian</option>
+          <option value="box">Box</option>
+          <option value="pixelate">Pixelate</option>
+        </select>
+      </div>
+    </div>
+    <label class="check-row"><input type="checkbox" id="rnBleep"> Use 1 kHz bleep instead of silence</label>
+    <label class="check-row"><input type="checkbox" id="rnOverwrite" checked> Overwrite existing Clean edition if present</label>
+    <label class="check-row" id="rnPlexRow"><input type="checkbox" id="rnPlex" checked> Trigger Plex library scan after render</label>
+    <div class="subtext" style="margin-top:8px;">Original files are never modified or deleted.</div>
+    <div class="modal-footer">
+      <button onclick="closeModals()">Cancel</button>
+      <button class="success" onclick="submitRender()">Start Render Job</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let sysInfo = null;
+let libraryItems = [];
+let selectedLibrary = "";
+let currentVideoId = null;
+let currentVideo = null;
+let currentReview = null;
+let dirty = false;
+let segFilter = "all";
+let playingSegId = null;
+let selectedJobId = null;
+let modalVideoId = null;
+let searchTimer = null;
+
+async function api(url, opts) {
+  opts = opts || {};
+  const res = await fetch(url, Object.assign({ headers: { "Content-Type": "application/json" } }, opts));
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { const d = await res.json(); msg = d.detail || msg; } catch (e) {}
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(el._t);
+  el._t = setTimeout(function() { el.classList.remove("show"); }, 3500);
+}
+
+function fmtTime(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = (s % 60).toFixed(1).padStart(4, "0");
+  return h > 0 ? (h + ":" + String(m).padStart(2, "0") + ":" + r) : (String(m).padStart(2, "0") + ":" + r);
+}
+
+function fmtSize(bytes) {
+  if (!bytes) return "";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = bytes;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(v >= 10 ? 1 : 2) + " " + units[i];
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function(c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+
+function switchTab(tab) {
+  document.querySelectorAll(".view").forEach(function(v) { v.classList.remove("active"); });
+  document.querySelectorAll(".tab-btn").forEach(function(b) { b.classList.toggle("active", b.dataset.tab === tab); });
+  document.getElementById("view-" + tab).classList.add("active");
+  if (tab === "library") loadLibrary();
+  if (tab === "jobs") loadJobs();
+}
+
+async function loadInfo() {
+  try {
+    sysInfo = await api("/api/info");
+    const pills = [];
+    const d = sysInfo.devices || {};
+    const cuda = Boolean(d.whisper_cuda || d.nvidia_gpu);
+    const qsv = Array.isArray(d.dri) && d.dri.length > 0;
+    const hwLabel = cuda ? "CUDA" : (qsv ? "QSV/VAAPI" : "CPU");
+    const enc = sysInfo.auto_encoder_h264 || "libx264";
+    pills.push('<span class="pill ' + (cuda || qsv ? "ok" : "") + '">' + hwLabel + " &middot; " + esc(enc) + "</span>");
+    pills.push('<span class="pill">Output: ' + esc(sysInfo.output_mode) + "</span>");
+    if (sysInfo.plex_configured) pills.push('<span class="pill ok">Plex scan: ON</span>');
+    document.getElementById("hwPills").innerHTML = pills.join("");
+    document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
+    document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
+    if (sysInfo.whisper_model) document.getElementById("anModel").value = sysInfo.whisper_model;
+  } catch (e) {
+    document.getElementById("hwPills").innerHTML = '<span class="pill err">Info error</span>';
+  }
+}
+
+function renderLibraryDebounced() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(loadLibrary, 180);
+}
+
+async function loadLibrary() {
+  const q = document.getElementById("searchInput").value;
+  const status = document.getElementById("statusFilter").value;
+  const params = new URLSearchParams({ q: q, library: selectedLibrary, status: status });
+  const data = await api("/api/library?" + params.toString());
+  libraryItems = data.items;
+
+  const chips = ['<span class="chip ' + (selectedLibrary === "" ? "active" : "") + '" onclick="pickLibrary(\'\')">All (' + data.total + ")</span>"];
+  for (const lib of data.libraries) {
+    chips.push('<span class="chip ' + (selectedLibrary === lib ? "active" : "") + '" onclick="pickLibrary(\'' + esc(lib) + '\')">' + esc(lib) + "</span>");
+  }
+  document.getElementById("libraryChips").innerHTML = chips.join("");
+  document.getElementById("libraryCount").textContent = data.total + " title" + (data.total === 1 ? "" : "s");
+
+  const tbody = document.getElementById("libraryBody");
+  if (!data.items.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="empty">No matching titles found.</td></tr>';
+    return;
+  }
+  tbody.innerHTML = data.items.map(function(it) {
+    let badge = '<span class="pill">Not scanned</span>';
+    if (it.review_status === "pending_review") badge = '<span class="pill warn">Pending review</span>';
+    else if (it.review_status === "approved") badge = '<span class="pill ok">Approved</span>';
+    if (it.has_clean_edition) badge += ' <span class="pill info">Clean &check;</span>';
+    if (it.active_job) badge += ' <span class="pill purple">' + esc(it.active_job.kind) + ": " + esc(it.active_job.stage) + "</span>";
+
+    let segs = '<span class="subtext">&mdash;</span>';
+    if (it.segment_counts) {
+      const c = it.segment_counts;
+      segs = '<span class="subtext">' + c.total + " total (" + c.mute + " mute, " + c.cut + " cut, " + c.blur + " blur)</span>";
+    }
+    const renderBtn = it.review_status === "approved"
+      ? '<button class="sm success" onclick="openRenderModal(\'' + it.id + '\')">Render</button>'
+      : "";
+    return "<tr>" +
+      '<td><div style="font-weight:600;">' + esc(it.name) + '</div><div class="subtext">' + esc(it.rel_path) + " &middot; " + fmtSize(it.size) + "</div></td>" +
+      '<td><span class="pill">' + esc(it.library) + "</span></td>" +
+      "<td>" + badge + "</td>" +
+      "<td>" + segs + "</td>" +
+      '<td><div class="actions-cell">' +
+        '<button class="sm" onclick="openAnalyzeModal(\'' + it.id + '\')">' + (it.review_status === "none" ? "Analyze" : "Re-analyze") + "</button>" +
+        '<button class="sm ' + (it.review_status !== "none" ? "primary" : "") + '" onclick="openReview(\'' + it.id + '\')">Review</button>' +
+        renderBtn +
+      "</div></td></tr>";
+  }).join("");
+}
+
+function pickLibrary(lib) { selectedLibrary = lib; loadLibrary(); }
+
+async function refreshLibrary() {
+  await api("/api/library/refresh", { method: "POST" });
+  toast("Library rescanned");
+  loadLibrary();
+}
+
+async function openReview(videoId) {
+  currentVideoId = videoId;
+  dirty = false;
+  playingSegId = null;
+  switchTab("review");
+  const data = await api("/api/review/" + videoId);
+  currentVideo = data.video;
+  currentReview = data.review;
+  renderReviewScreen();
+}
+
+function renderReviewScreen() {
+  document.getElementById("reviewEmpty").style.display = "none";
+  document.getElementById("reviewContent").style.display = "block";
+  document.getElementById("revTitle").textContent = currentVideo.name;
+  document.getElementById("revPath").textContent = currentVideo.rel_path;
+
+  const st = currentReview ? currentReview.status : "none";
+  const stEl = document.getElementById("revStatusBadge");
+  stEl.className = "pill " + (st === "approved" ? "ok" : st === "pending_review" ? "warn" : "");
+  stEl.textContent = st === "approved" ? "Approved" : st === "pending_review" ? "Pending review" : "Not scanned";
+
+  document.getElementById("revCleanBadge").style.display = currentVideo.has_clean_edition ? "inline-block" : "none";
+  document.getElementById("noReviewBanner").style.display = currentReview ? "none" : "block";
+  document.getElementById("reviewGrid").style.display = currentReview ? "grid" : "none";
+  document.getElementById("approveBtn").disabled = !currentReview;
+  document.getElementById("saveBtn").disabled = !currentReview;
+  document.getElementById("renderBtn").disabled = !(currentReview && currentReview.status === "approved" && !dirty);
+  document.getElementById("saveBtn").className = dirty ? "primary" : "";
+  document.getElementById("saveBtn").textContent = dirty ? "Save Changes *" : "Save Changes";
+
+  if (currentReview) renderSegments();
+}
+
+function setSegFilter(cat) {
+  segFilter = cat;
+  document.querySelectorAll("#segFilterChips .chip").forEach(function(c) { c.classList.toggle("active", c.dataset.cat === cat); });
+  renderSegments();
+}
+
+function renderSegments() {
+  const segs = currentReview.segments || [];
+  const counts = { mute: 0, cut: 0, blur: 0, keep: 0 };
+  for (const s of segs) if (counts[s.action] !== undefined) counts[s.action]++;
+  document.getElementById("segSummary").textContent =
+    segs.length + " segments (" + counts.mute + " mute · " + counts.cut + " cut · " + counts.blur + " blur · " + counts.keep + " keep)";
+
+  const filtered = segs.map(function(s, idx) { return { s: s, idx: idx }; })
+    .filter(function(x) { return segFilter === "all" || x.s.category === segFilter; });
+  const el = document.getElementById("segmentsList");
+  if (!filtered.length) {
+    el.innerHTML = '<div class="empty">No segments in this filter.</div>';
+    return;
+  }
+  el.innerHTML = filtered.map(function(x) {
+    const s = x.s, idx = x.idx;
+    const dur = Math.max(0, s.end - s.start).toFixed(2);
+    const conf = Math.round((s.confidence == null ? 1 : s.confidence) * 100);
+    const catCls = s.category === "nudity" ? "purple" : s.category === "profanity" ? "info" : "";
+    const pills = ["mute", "cut", "blur", "keep"].map(function(a) {
+      return '<button class="' + (s.action === a ? "sel-" + a : "") + '" onclick="setAction(' + idx + ", '" + a + "')">" + a + "</button>";
+    }).join("");
+    return '<div class="seg-row ' + (s.action === "keep" ? "is-keep " : "") + (playingSegId === s.id ? "active-seg" : "") + '">' +
+      '<button class="sm primary" onclick="playSegment(' + idx + ')" title="Play preview clip">&#9654;</button>' +
+      '<div><div class="time-inputs">' +
+        '<button class="sm" onclick="nudge(' + idx + ", 'start', -0.5)">-0.5</button>" +
+        '<input type="number" step="0.1" min="0" value="' + Number(s.start).toFixed(2) + '" onchange="editTime(' + idx + ", 'start', this.value)">" +
+        '<button class="sm" onclick="nudge(' + idx + ", 'start', 0.5)">+0.5</button>" +
+        '<span class="subtext">to</span>' +
+        '<button class="sm" onclick="nudge(' + idx + ", 'end', -0.5)">-0.5</button>" +
+        '<input type="number" step="0.1" min="0.1" value="' + Number(s.end).toFixed(2) + '" onchange="editTime(' + idx + ", 'end', this.value)">" +
+        '<button class="sm" onclick="nudge(' + idx + ", 'end', 0.5)">+0.5</button>" +
+        '<span class="subtext">' + fmtTime(s.start) + " &ndash; " + fmtTime(s.end) + " (" + dur + "s)</span>" +
+      '</div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+        '<span class="pill ' + catCls + '">' + esc(s.category || "manual") + "</span>" +
+        '<span class="subtext">' + conf + "%</span>" +
+        '<span style="font-size:13px;">' + esc(s.reason || s.label || "") + "</span>" +
+      "</div></div>" +
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<div class="action-pills">' + pills + "</div>" +
+        '<button class="sm danger" onclick="deleteSegment(' + idx + ')" title="Delete segment">&times;</button>' +
+      "</div></div>";
+  }).join("");
+}
+
+function markDirty() { dirty = true; renderReviewScreen(); }
+function setAction(idx, action) { currentReview.segments[idx].action = action; markDirty(); }
+function editTime(idx, field, val) {
+  const num = parseFloat(val);
+  if (isNaN(num) || num < 0) return;
+  currentReview.segments[idx][field] = Math.round(num * 1000) / 1000;
+  markDirty();
+}
+function nudge(idx, field, delta) {
+  const cur = Number(currentReview.segments[idx][field]) || 0;
+  currentReview.segments[idx][field] = Math.max(0, Math.round((cur + delta) * 1000) / 1000);
+  markDirty();
+}
+function deleteSegment(idx) { currentReview.segments.splice(idx, 1); markDirty(); }
+function toggleAddSegForm() { document.getElementById("addSegForm").classList.toggle("open"); }
+
+function addSegment() {
+  const start = parseFloat(document.getElementById("newStart").value);
+  const end = parseFloat(document.getElementById("newEnd").value);
+  const action = document.getElementById("newAction").value;
+  const reason = document.getElementById("newReason").value.trim() || "manual segment";
+  if (isNaN(start) || isNaN(end) || end <= start) {
+    toast("End time must be greater than start time");
+    return;
+  }
+  currentReview.segments.push({
+    id: null, start: start, end: end, action: action, suggested_action: action,
+    category: "manual", confidence: 1.0, reason: reason,
+  });
+  currentReview.segments.sort(function(a, b) { return a.start - b.start; });
+  document.getElementById("newReason").value = "";
+  toggleAddSegForm();
+  markDirty();
+}
+
+function playSegment(idx) {
+  const s = currentReview.segments[idx];
+  playingSegId = s.id;
+  renderSegments();
+  const mode = document.getElementById("playMode").value;
+  const pad = parseFloat(document.getElementById("padSelect").value) || 3;
+  const player = document.getElementById("previewPlayer");
+  const clipStart = Math.max(0, s.start - pad);
+  const clipDur = Math.min(45, Math.max(1, (s.end + pad) - clipStart));
+
+  const bar = document.getElementById("timelineBar");
+  const hl = document.getElementById("timelineHighlight");
+
+  if (mode === "clip") {
+    player.src = "/api/media/" + currentVideoId + "/clip?start=" + s.start + "&end=" + s.end + "&pad=" + pad;
+    player.play().catch(function() {});
+    bar.style.display = "block";
+    const leftPct = Math.max(0, Math.min(100, ((s.start - clipStart) / clipDur) * 100));
+    const widthPct = Math.max(2, Math.min(100 - leftPct, ((s.end - s.start) / clipDur) * 100));
+    hl.style.left = leftPct + "%";
+    hl.style.width = widthPct + "%";
+    document.getElementById("clipMeta").textContent =
+      "Clip " + fmtTime(clipStart) + " – " + fmtTime(clipStart + clipDur) +
+      " | Segment " + fmtTime(s.start) + " – " + fmtTime(s.end) + " (" + s.action + "): " + (s.reason || "");

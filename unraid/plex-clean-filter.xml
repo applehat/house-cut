@@ -1,0 +1,33 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>plex-clean-filter</Name>
+  <Repository>ghcr.io/applehat/plex-clean-filter:latest</Repository>
+  <Registry>https://ghcr.io/applehat/plex-clean-filter</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/applehat/plex-clean-filter</Support>
+  <Project>https://github.com/applehat/plex-clean-filter</Project>
+  <Overview>Local, free content filter for your Plex library. Pick a movie or episode in the web UI, scan it for profanity (including taking the Lord's name in vain) and nudity, review each detected segment (mute, cut, blur or keep) with a short preview clip, then approve and render a cleaned Plex edition "Title {edition-Clean}.mkv" next to the original, with matching re-timed and masked subtitles. Originals are never modified. Uses an NVIDIA GPU for NVENC encoding (and CUDA for detection on supported GPUs). No login: keep it on your LAN or tailnet.</Overview>
+  <Category>MediaApp:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8787]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/applehat/plex-clean-filter/main/unraid/plex-clean-filter.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/applehat/plex-clean-filter/main/unraid/plex-clean-filter.png</Icon>
+  <ExtraParams>--runtime=nvidia</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>NVIDIA GPU with the Nvidia Driver plugin installed. Mount the same media path Plex uses.</Requires>
+  <Config Name="WebUI Port" Target="8787" Default="8787" Mode="tcp" Description="Port for the review web UI" Type="Port" Display="always" Required="true" Mask="false">8787</Config>
+  <Config Name="Media" Target="/data" Default="/mnt/user/Media" Mode="rw" Description="Media root, mounted exactly as in your Plex container (Plex: /mnt/user/Media -&gt; /data). Read-write so Clean editions can be written next to originals." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/Media</Config>
+  <Config Name="Appdata" Target="/config" Default="/mnt/user/appdata/cleanfilter" Mode="rw" Description="Settings, editable wordlist (profanity.txt) and model cache" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/cleanfilter</Config>
+  <Config Name="Libraries" Target="CLEANFILTER_LIBRARIES" Default="/data/Movies,/data/TV Series" Description="Comma-separated library folders (container paths) shown in the web UI" Type="Variable" Display="always" Required="false" Mask="false">/data/Movies,/data/TV Series</Config>
+  <Config Name="Output Mode" Target="CLEANFILTER_OUTPUT_MODE" Default="same-folder" Description="same-folder: write Title {edition-Clean}.mkv next to the original. separate-dir: write to CLEANFILTER_OUTPUT_DIR." Type="Variable" Display="always" Required="false" Mask="false">same-folder</Config>
+  <Config Name="NVIDIA_VISIBLE_DEVICES" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Description="NVIDIA GPU(s) to expose" Type="Variable" Display="always" Required="false" Mask="false">all</Config>
+  <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Description="NVIDIA driver capabilities (compute + video/NVENC)" Type="Variable" Display="always" Required="false" Mask="false">all</Config>
+  <Config Name="Plex URL" Target="PLEX_URL" Default="" Description="Optional. Plex server URL (e.g. http://PLEX-IP:32400) to trigger a library scan after a render" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Plex Token" Target="PLEX_TOKEN" Default="" Description="Optional. Plex token used with Plex URL" Type="Variable" Display="advanced" Required="false" Mask="true"/>
+</Container>

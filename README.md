@@ -1,0 +1,225 @@
+# plex-clean-filter
+
+Local, free VidAngel-style content filter for a Plex library. It finds profanity
+(including taking the Lord's name in vain) and nudity, writes a **review file per
+title**, and after you approve it renders a cleaned **Plex edition**
+`Title (Year) {edition-Clean}.mkv` next to the original, with matching retimed
+and masked subtitles. Original files are never modified or deleted.
+
+Everything runs locally: FFmpeg, faster-whisper, NudeNet, OpenCV. No cloud services.
+Released under the MIT license.
+
+## Workflow (review-first)
+
+1. **Analyze** runs the detectors and writes `<video>.cleanfilter.json` with
+   `"status": "pending_review"`.
+2. **Review**: change a segment's `action` to `mute`, `cut`, `blur` or `keep`,
+   adjust `start`/`end`, add or delete segments.
+3. **Approve** marks the review approved.
+4. **Render** writes the cleaned edition. It refuses to run unless the review is approved.
+
+You can do all of this from the web UI, or from the command line.
+
+## Web UI (port 8787)
+
+The Docker image starts the web UI by default.
+
+- Browse and search the mounted libraries (movies and TV), with badges for titles that
+  already have a review file or a Clean edition.
+- Start **Analyze** as a background job (one at a time) with live progress and logs.
+- Review screen: every segment with time, action, category, confidence and reason.
+  Play a short preview around each segment (a small transcoded clip, or the original
+  streamed with HTTP Range/seek). Change the action, adjust start and end, add or
+  delete segments, and save back to the JSON.
+- **Approve**, then **Render** with progress. If `PLEX_URL` and `PLEX_TOKEN` are set,
+  a Plex library scan can be triggered after the render.
+- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original) or
+  `separate-dir` (into `CLEANFILTER_OUTPUT_DIR`).
+
+**Security note:** the web UI has no login. It is meant for your LAN or tailnet only;
+do not expose port 8787 to the internet.
+
+Run it locally:
+
+```bash
+./cleanfilter serve --host 0.0.0.0 --port 8787 --library /data/Movies --library "/data/TV Series"
+```
+
+## Install on Unraid
+
+The image is published at `ghcr.io/applehat/plex-clean-filter:latest` (NVIDIA/CUDA 12 build).
+
+1. Install the **Nvidia Driver** plugin and make sure your NVIDIA GPU is working.
+2. Download the template into Unraid's user templates folder (Unraid terminal):
+
+   ```bash
+   mkdir -p /boot/config/plugins/dockerMan/templates-user
+   curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-plex-clean-filter.xml \
+     https://raw.githubusercontent.com/applehat/plex-clean-filter/main/unraid/plex-clean-filter.xml
+   ```
+
+3. In the Unraid web UI go to **Docker → Add Container**, pick **plex-clean-filter**
+   from the *Template* dropdown, check the values below, and click **Apply**.
+
+| Field | Value |
+| --- | --- |
+| Name | `plex-clean-filter` |
+| Repository | `ghcr.io/applehat/plex-clean-filter:latest` |
+| Network Type | `bridge` |
+| Extra Parameters | `--runtime=nvidia` |
+| WebUI Port | `8787` → `8787` |
+| Media (Path) | `/data` → `/mnt/user/Media`, read/write (same mount Plex uses) |
+| Appdata (Path) | `/config` → `/mnt/user/appdata/cleanfilter` |
+| Libraries | `CLEANFILTER_LIBRARIES=/data/Movies,/data/TV Series` |
+| Output Mode | `CLEANFILTER_OUTPUT_MODE=same-folder` |
+| NVIDIA_VISIBLE_DEVICES | `all` |
+| NVIDIA_DRIVER_CAPABILITIES | `all` |
+| Plex URL / Plex Token (optional) | `PLEX_URL`, `PLEX_TOKEN` |
+
+Then open the WebUI (`http://<server>:8787/`) and pick a title.
+
+Without the template, use **Add Container**, switch to *advanced view*, and enter the
+same values: repository, network bridge, extra parameters `--runtime=nvidia`, port
+8787, the two paths, and the variables.
+
+The container must mount the media at the same container path Plex uses (`/data`),
+so paths line up if you use the optional Plex scan.
+
+### GPU notes (older NVIDIA cards)
+
+* **Encoding** uses NVENC when available (`h264_nvenc` first), otherwise the CPU.
+* **NudeNet** uses CUDA through onnxruntime-gpu 1.20, which still includes Maxwell
+  (sm_52) kernels. Newer onnxruntime-gpu releases dropped them.
+* **Whisper** uses CTranslate2, whose wheels only include kernels for sm_53 and newer.
+  On sm_52 cards such as the Quadro M4000, Whisper runs on the CPU automatically.
+* The CUDA 12.6 base image is used because CUDA 13 dropped Maxwell.
+
+## Install from source
+
+```bash
+git clone https://github.com/applehat/plex-clean-filter
+cd plex-clean-filter
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+sudo apt-get install -y ffmpeg          # plus espeak-ng and flite only to rebuild the synthetic test clip
+./cleanfilter info                      # shows detected GPU / working encoders
+```
+
+## Command line
+
+```bash
+CF=./cleanfilter
+V="/data/Movies/Movie (2010)/Movie (2010).mkv"
+
+$CF analyze "$V"                    # -> Movie (2010).cleanfilter.json, status pending_review
+$CF analyze "/data/Movies/Some Folder" --recursive --limit 5
+$CF show "Movie (2010).cleanfilter.json"
+$CF approve "Movie (2010).cleanfilter.json" --by me
+$CF render "$V"                     # finds the review file next to the video
+$CF render "$V" --bleep             # 1 kHz bleep instead of silence
+$CF render "$V" --force             # skip the approval check
+$CF render "$V" --dry-run           # print the ffmpeg command
+$CF serve                           # web UI on port 8787
+
+# individual detectors (write detector JSON, not review files)
+$CF detect-profanity "$V" [--source whisper|subs|auto|both] [--model small|base|medium] [--tiers strong,blasphemy|all]
+$CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
+
+# EDL export for review in other tools
+$CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combined.json
+```
+
+Useful options: `--review-dir`, `--work-dir`, `--out-dir`, `--edition Name`,
+`--encoder auto|nvenc|qsv|vaapi|software`, `--codec auto|h264|hevc`,
+`--blur-method gaussian|box|pixelate`, `--blur-boxes interpolate|hold`,
+`--no-subtitles`, `--no-mask-subs`, `--overwrite`, `--device auto|cpu|cuda`.
+
+Environment variables: `CLEANFILTER_CONFIG` (folder holding `profanity.txt`, default
+`/config` in Docker), `CLEANFILTER_LIBRARIES`, `CLEANFILTER_OUTPUT_MODE`,
+`CLEANFILTER_REVIEW_DIR`, `CLEANFILTER_WORK_DIR`, `CLEANFILTER_OUTPUT_DIR`,
+`CLEANFILTER_WHISPER_MODEL`, `CLEANFILTER_THREADS`, `CLEANFILTER_DEVICE`,
+`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `PLEX_URL`, `PLEX_TOKEN`.
+
+In Docker, CLI commands work too, e.g.
+`docker exec plex-clean-filter python3 -m cleanfilter info`.
+
+## Docker images
+
+* `Dockerfile.cuda`: NVIDIA image (CUDA 12.6 + NVENC). This is the published
+  `ghcr.io/applehat/plex-clean-filter` image.
+* `Dockerfile`: CPU image with Intel QSV/VAAPI support (`/dev/dri`). Built in CI but not published.
+* `docker-compose.yml`: example for non-Unraid hosts.
+
+## Review JSON schema (`cleanfilter-review` v1)
+
+```json
+{
+  "schema": "cleanfilter-review",
+  "version": 1,
+  "status": "pending_review",
+  "video": {"path": "...", "name": "...", "duration": 734.167, "size": 123, "mtime": 123},
+  "created_at": "...", "updated_at": "...", "approved_at": null, "approved_by": null,
+  "analysis": { "...detector settings and timings..." },
+  "segments": [
+    {"id": "s0001", "start": 360.15, "end": 360.59, "action": "mute", "suggested_action": "mute",
+     "category": "profanity", "confidence": 0.977, "reason": "moderate language: \"dick.\" (whisper)",
+     "label": "dick.", "tier": "moderate"},
+    {"id": "s0002", "start": 391.25, "end": 392.75, "action": "blur", "suggested_action": "blur",
+     "category": "nudity", "confidence": 0.453, "reason": "nudity: FEMALE_BREAST_EXPOSED ...",
+     "samples": [{"t": 392.0, "boxes": [[0.04, 0.12, 0.20, 0.45, "FEMALE_BREAST_EXPOSED", 0.453]]}]}
+  ]
+}
+```
+
+* `status`: `pending_review` or `approved`.
+* `action`: `mute`, `cut`, `blur`, `keep` (keep = ignore this detection).
+* `suggested_action` keeps what the analyzer proposed, so edits are visible.
+* `confidence` 0..1: Whisper word probability for speech; NudeNet score for visuals;
+  0.4 for "subtitles only" suggestions; max 0.6 for subtitle-timed hits.
+* Times are seconds on the original timeline. `samples[].boxes` are normalised 0..1.
+
+## What each step does
+
+**Profanity.** Default is faster-whisper `small` int8 with `word_timestamps=True`
+(CUDA if the GPU supports it). `--source subs` is a fast pass from sidecar/embedded
+subtitles, with word times estimated inside each cue. When Whisper is used and subtitles
+exist, subtitle hits that Whisper missed nearby are added as low-confidence suggestions.
+Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`, `mild` (opt-in),
+`blasphemy` (phrases like "oh my god", "jesus christ", "for god's sake"). Bare "God"
+is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.12 s after.
+
+**Nudity.** Frames sampled at 2 fps through NudeNet (320n). Default classes:
+exposed genitalia, female breast, buttocks, anus. Hits are merged across gaps up to
+1.5 s and padded 0.5 s. Boxes are stored per sampled frame.
+Policy `auto`: cut if an explicit class (genitalia/anus exposed) appears or the
+segment is longer than `--cut-longer-than` (10 s); otherwise blur.
+NudeNet can produce false positives, which is one reason for review-first.
+
+**Render.**
+* mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
+  (or a bleep mixed in).
+* cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded.
+* blur: frames go through OpenCV; only the NudeNet boxes are blurred (Gaussian by
+  default, soft edges), interpolated between samples.
+* Encoder auto-detect order: NVENC, then QSV, then VAAPI, then libx264/libx265.
+  Each is tested with a tiny real encode first. If HEVC NVENC isn't available
+  (some older cards), H.264 NVENC is used before falling back to the CPU.
+* Output: `<name> {edition-Clean}.mkv` next to the original (or `--out-dir`).
+  An existing `{edition-...}` tag in the source name is replaced.
+
+**Subtitles.** All embedded text subtitle tracks and sidecar `.srt`/`.vtt` files are
+collected (sidecars duplicating an embedded track are skipped). Cues inside cuts are
+dropped, cues partly overlapping a cut are clipped, the rest are shifted earlier by
+the cut time before them. Listed words/phrases are masked with `*`. Results are
+embedded in the MKV and written as `<name> {edition-Clean}.srt` (or `.{lang}.srt`
+when there are several tracks). Image-based subtitles (PGS/VobSub) are skipped.
+
+## Tests
+
+```bash
+python3 tests/make_synth.py        # build the synthetic test clip (needs espeak-ng)
+PYTHONPATH=src python -m unittest discover -s tests -v
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
