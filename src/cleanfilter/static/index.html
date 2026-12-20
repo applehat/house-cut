@@ -617,18 +617,18 @@ function renderSegments() {
     const conf = Math.round((s.confidence == null ? 1 : s.confidence) * 100);
     const catCls = s.category === "nudity" ? "purple" : s.category === "profanity" ? "info" : "";
     const pills = ["mute", "cut", "blur", "keep"].map(function(a) {
-      return '<button class="' + (s.action === a ? "sel-" + a : "") + '" onclick="setAction(' + idx + ", '" + a + "')">" + a + "</button>";
+      return '<button class="' + (s.action === a ? "sel-" + a : "") + '" onclick="setAction(' + idx + ', \'' + a + '\')">' + a + "</button>";
     }).join("");
     return '<div class="seg-row ' + (s.action === "keep" ? "is-keep " : "") + (playingSegId === s.id ? "active-seg" : "") + '">' +
       '<button class="sm primary" onclick="playSegment(' + idx + ')" title="Play preview clip">&#9654;</button>' +
       '<div><div class="time-inputs">' +
-        '<button class="sm" onclick="nudge(' + idx + ", 'start', -0.5)">-0.5</button>" +
-        '<input type="number" step="0.1" min="0" value="' + Number(s.start).toFixed(2) + '" onchange="editTime(' + idx + ", 'start', this.value)">" +
-        '<button class="sm" onclick="nudge(' + idx + ", 'start', 0.5)">+0.5</button>" +
+        '<button class="sm" onclick="nudge(' + idx + ', \'start\', -0.5)">-0.5</button>' +
+        '<input type="number" step="0.1" min="0" value="' + Number(s.start).toFixed(2) + '" onchange="editTime(' + idx + ', \'start\', this.value)">' +
+        '<button class="sm" onclick="nudge(' + idx + ', \'start\', 0.5)">+0.5</button>' +
         '<span class="subtext">to</span>' +
-        '<button class="sm" onclick="nudge(' + idx + ", 'end', -0.5)">-0.5</button>" +
-        '<input type="number" step="0.1" min="0.1" value="' + Number(s.end).toFixed(2) + '" onchange="editTime(' + idx + ", 'end', this.value)">" +
-        '<button class="sm" onclick="nudge(' + idx + ", 'end', 0.5)">+0.5</button>" +
+        '<button class="sm" onclick="nudge(' + idx + ', \'end\', -0.5)">-0.5</button>' +
+        '<input type="number" step="0.1" min="0.1" value="' + Number(s.end).toFixed(2) + '" onchange="editTime(' + idx + ', \'end\', this.value)">' +
+        '<button class="sm" onclick="nudge(' + idx + ', \'end\', 0.5)">+0.5</button>' +
         '<span class="subtext">' + fmtTime(s.start) + " &ndash; " + fmtTime(s.end) + " (" + dur + "s)</span>" +
       '</div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
         '<span class="pill ' + catCls + '">' + esc(s.category || "manual") + "</span>" +
@@ -701,3 +701,246 @@ function playSegment(idx) {
     document.getElementById("clipMeta").textContent =
       "Clip " + fmtTime(clipStart) + " – " + fmtTime(clipStart + clipDur) +
       " | Segment " + fmtTime(s.start) + " – " + fmtTime(s.end) + " (" + s.action + "): " + (s.reason || "");
+  } else {
+    const streamUrl = "/api/media/" + currentVideoId + "/stream";
+    const seekTo = function() {
+      try { player.currentTime = clipStart; } catch (e) {}
+      player.play().catch(function() {});
+    };
+    if (player.getAttribute("src") === streamUrl && player.readyState >= 1) {
+      seekTo();
+    } else {
+      player.src = streamUrl;
+      player.addEventListener("loadedmetadata", seekTo, { once: true });
+      player.load();
+    }
+    bar.style.display = "none";
+    document.getElementById("clipMeta").textContent =
+      "Stream from " + fmtTime(clipStart) +
+      " | Segment " + fmtTime(s.start) + " – " + fmtTime(s.end) + " (" + s.action + "): " + (s.reason || "");
+  }
+}
+
+async function saveReview() {
+  if (!currentReview || !currentVideoId) return;
+  for (const s of currentReview.segments) {
+    if (!(Number(s.end) > Number(s.start))) {
+      toast("Segment end must be greater than start (" + fmtTime(s.start) + ")");
+      return;
+    }
+  }
+  try {
+    const data = await api("/api/review/" + currentVideoId, {
+      method: "PUT",
+      body: JSON.stringify({ segments: currentReview.segments }),
+    });
+    currentVideo = data.video;
+    currentReview = data.review;
+    dirty = false;
+    renderReviewScreen();
+    toast("Review saved");
+  } catch (e) {
+    toast("Save failed: " + e.message);
+  }
+}
+
+async function approveReview() {
+  if (!currentReview || !currentVideoId) return;
+  try {
+    if (dirty) {
+      await saveReview();
+      if (dirty) return;
+    }
+    const data = await api("/api/review/" + currentVideoId + "/approve", {
+      method: "POST",
+      body: JSON.stringify({ by: "web-ui" }),
+    });
+    currentVideo = data.video;
+    currentReview = data.review;
+    dirty = false;
+    renderReviewScreen();
+    toast("Review approved. You can render the Clean edition now.");
+  } catch (e) {
+    toast("Approve failed: " + e.message);
+  }
+}
+
+function findVideoName(videoId) {
+  if (currentVideo && currentVideo.id === videoId) return currentVideo.name;
+  const it = libraryItems.find(function(x) { return x.id === videoId; });
+  return it ? it.name : videoId;
+}
+
+function closeModals() {
+  document.querySelectorAll(".modal-backdrop").forEach(function(m) { m.classList.remove("open"); });
+  modalVideoId = null;
+}
+
+function openAnalyzeModal(videoId) {
+  modalVideoId = videoId;
+  document.getElementById("analyzeTargetName").textContent = findVideoName(videoId);
+  document.getElementById("analyzeModal").classList.add("open");
+}
+
+function openRenderModal(videoId) {
+  modalVideoId = videoId;
+  document.getElementById("renderTargetName").textContent = findVideoName(videoId);
+  if (sysInfo) {
+    document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
+    document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
+  }
+  document.getElementById("renderModal").classList.add("open");
+}
+
+async function submitAnalyze() {
+  const videoId = modalVideoId;
+  if (!videoId) return;
+  const body = {
+    video_id: videoId,
+    source: document.getElementById("anSource").value,
+    model: document.getElementById("anModel").value,
+    tiers: document.getElementById("anTiers").value,
+    policy: document.getElementById("anPolicy").value,
+    fps: parseFloat(document.getElementById("anFps").value) || 2,
+    threshold: parseFloat(document.getElementById("anThreshold").value) || 0.45,
+    no_profanity: !document.getElementById("anProfanity").checked,
+    no_nudity: !document.getElementById("anNudity").checked,
+    overwrite: true,
+  };
+  try {
+    const job = await api("/api/jobs/analyze", { method: "POST", body: JSON.stringify(body) });
+    closeModals();
+    toast("Analyze job queued");
+    selectedJobId = job.id;
+    switchTab("jobs");
+  } catch (e) {
+    toast("Analyze failed: " + e.message);
+  }
+}
+
+async function submitRender() {
+  const videoId = modalVideoId;
+  if (!videoId) return;
+  const body = {
+    video_id: videoId,
+    bleep: document.getElementById("rnBleep").checked,
+    encoder: document.getElementById("rnEncoder").value,
+    codec: document.getElementById("rnCodec").value,
+    blur_method: document.getElementById("rnBlur").value,
+    output_mode: document.getElementById("rnOutputMode").value,
+    overwrite: document.getElementById("rnOverwrite").checked,
+    plex_scan: document.getElementById("rnPlex").checked,
+  };
+  try {
+    const job = await api("/api/jobs/render", { method: "POST", body: JSON.stringify(body) });
+    closeModals();
+    toast("Render job queued");
+    selectedJobId = job.id;
+    switchTab("jobs");
+  } catch (e) {
+    toast("Render failed: " + e.message);
+  }
+}
+
+function jobStatusClass(status) {
+  if (status === "done") return "ok";
+  if (status === "error") return "err";
+  if (status === "running") return "warn";
+  return "info";
+}
+
+function selectJob(jobId) {
+  selectedJobId = jobId;
+  loadJobs();
+}
+
+async function loadJobs() {
+  let jobs;
+  try {
+    jobs = (await api("/api/jobs")).jobs || [];
+  } catch (e) {
+    return;
+  }
+  const active = jobs.filter(function(j) { return j.status === "queued" || j.status === "running"; }).length;
+  const badge = document.getElementById("activeJobBadge");
+  badge.style.display = active ? "inline-block" : "none";
+  badge.textContent = active;
+
+  const list = document.getElementById("jobsList");
+  if (!jobs.length) {
+    list.className = "empty";
+    list.innerHTML = "No jobs yet.";
+  } else {
+    list.className = "";
+    list.innerHTML = jobs.slice().reverse().map(function(j) {
+      const pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
+      const fillCls = j.status === "done" ? " done" : j.status === "error" ? " error" : "";
+      return '<div class="job-item" onclick="selectJob(\'\'' + esc(j.id) + '\'\')" style="padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;' +
+          (j.id === selectedJobId ? "background:var(--surface-2);" : "") + '">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+          '<div style="font-weight:600;font-size:13px;">' + esc(j.kind) + " &middot; " + esc(j.video_name) + "</div>" +
+          '<span class="pill ' + jobStatusClass(j.status) + '">' + esc(j.status) + "</span>" +
+        "</div>" +
+        '<div class="subtext">' + esc(j.stage || "") + " &middot; " + pct.toFixed(0) + "%</div>" +
+        '<div class="progress-track"><div class="progress-fill' + fillCls + '" style="width:' + pct + '%;"></div></div>' +
+        (j.error ? '<div class="subtext" style="color:var(--red);">' + esc(j.error) + "</div>" : "") +
+      "</div>";
+    }).join("");
+  }
+
+  if (selectedJobId) await loadJobDetail(selectedJobId);
+}
+
+async function loadJobDetail(jobId) {
+  let j;
+  try {
+    j = await api("/api/jobs/" + jobId);
+  } catch (e) {
+    return;
+  }
+  document.getElementById("selectedJobTitle").textContent = j.kind + " · " + j.video_name;
+  const st = document.getElementById("selectedJobStatus");
+  st.style.display = "inline-block";
+  st.className = "pill " + jobStatusClass(j.status);
+  st.textContent = j.status + (j.stage ? " · " + j.stage : "") + " · " + (Number(j.progress) || 0).toFixed(0) + "%";
+  const box = document.getElementById("jobLogBox");
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 20;
+  let text = (j.logs || []).join("\n");
+  if (j.error) text += (text ? "\n" : "") + "ERROR: " + j.error;
+  if (j.status === "done" && j.result && j.result.output) text += "\nOutput: " + j.result.output;
+  box.textContent = text || "(no log output yet)";
+  if (atBottom) box.scrollTop = box.scrollHeight;
+  return j;
+}
+
+async function pollJobs() {
+  try {
+    await loadJobs();
+    if (document.getElementById("view-library").classList.contains("active")) {
+      const anyActive = document.getElementById("activeJobBadge").style.display !== "none";
+      if (anyActive || pollJobs._wasActive) loadLibrary();
+      pollJobs._wasActive = anyActive;
+    }
+  } catch (e) {}
+}
+
+async function init() {
+  document.querySelectorAll(".modal-backdrop").forEach(function(m) {
+    m.addEventListener("click", function(ev) { if (ev.target === m) closeModals(); });
+  });
+  document.addEventListener("keydown", function(ev) { if (ev.key === "Escape") closeModals(); });
+  loadInfo();
+  try {
+    await loadLibrary();
+  } catch (e) {
+    document.getElementById("libraryBody").innerHTML =
+      '<tr><td colspan="5" class="empty">Could not load library: ' + esc(e.message) + "</td></tr>";
+  }
+  loadJobs();
+  setInterval(pollJobs, 2000);
+}
+
+init();
+</script>
+</body>
+</html>
