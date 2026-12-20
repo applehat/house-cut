@@ -19,7 +19,7 @@ ARG CUDA_VERSION=12.6.3
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS whispercpp
 ARG WHISPER_CPP_TAG=v1.9.6
 ARG CUDA_ARCHS=52;61;75;86
-RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential \
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential binutils \
     && rm -rf /var/lib/apt/lists/*
 RUN git clone --depth 1 --branch "${WHISPER_CPP_TAG}" https://github.com/ggml-org/whisper.cpp.git /src
 WORKDIR /src
