@@ -83,7 +83,7 @@ def cmd_detect_profanity(a) -> int:
                  threads=a.threads, language=None if a.language == "auto" else a.language,
                  wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                  pad_before=a.pad_before, pad_after=a.pad_after, audio_stream=a.audio_stream,
-                 device=a.device)
+                 device=a.device, backend=a.backend, vad=a.vad)
     out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.profanity.json"
     write_json(out, res)
     dur = res["duration"] or 1
@@ -121,7 +121,8 @@ def analyze_one(video: Path, a) -> Path:
         prof = profanity.detect(video, source=a.source, model=a.model, compute_type=a.compute_type,
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
-                                pad_before=a.pad_before, pad_after=a.pad_after, device=a.device)
+                                pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
+                                backend=a.backend, vad=a.vad)
     if not a.no_nudity:
         nud = nudity.detect(video, fps=a.fps, threshold=a.threshold, include_suggestive=a.include_suggestive,
                             pad=a.nudity_pad, merge_gap=a.merge_gap, min_hits=a.min_hits,
@@ -142,6 +143,17 @@ def analyze_one(video: Path, a) -> Path:
         "tiers": _tiers(a.tiers),
         "wordlist": wordlist_path(a.wordlist),
     }
+    if prof and "whisper" in prof:
+        w = prof["whisper"]
+        d = doc_dur = float(prof.get("duration") or 0) or 1.0
+        analysis["transcription"] = {
+            "backend": w.get("backend"), "model": w.get("model"), "device": w.get("device"),
+            "vad": w.get("vad"), "model_load_s": w.get("model_load_s"),
+            "transcribe_s": w.get("transcribe_s"), "profanity_elapsed_s": prof.get("elapsed_s"),
+            "audio_duration_s": round(doc_dur, 3),
+            "transcribe_s_per_min": round(float(w.get("transcribe_s") or 0) / d * 60, 2),
+            "profanity_s_per_min": round(float(prof.get("elapsed_s") or 0) / d * 60, 2),
+        }
     doc = review.build(video, prof, nud, analysis)
     rd = review_dir(a.review_dir) or wd
     rd.mkdir(parents=True, exist_ok=True)
@@ -267,7 +279,43 @@ def cmd_info(a) -> int:
             "config_dir": str(config_dir()), "wordlist": wordlist_path(None)}
     chosen = encoders.choose("h264", "auto")
     info["auto_encoder_h264"] = chosen["encoder"]
+    from .profanity import choose_backend, default_model
+    choice = choose_backend("auto")
+    be = choice["backend"]
+    info["whisper"] = whisper_status()
     _print(info)
+    return 0
+
+
+def whisper_status() -> dict:
+    """Which transcription backend/model 'auto' resolves to, plus whisper.cpp availability."""
+    from . import whispercpp
+    from .profanity import choose_backend, default_model
+    choice = choose_backend("auto")
+    be = choice["backend"]
+    exe = whispercpp.binary()
+    st = {"backend": be, "device": choice["device"], "reason": choice["reason"],
+          "requested": os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto",
+          "model": default_model(be), "whispercpp_bin": exe,
+          "models_dir": str(whispercpp.models_dir()),
+          "downloaded_models": sorted(p.name for p in whispercpp.models_dir().glob("ggml-*.bin"))
+          if whispercpp.models_dir().is_dir() else []}
+    if exe:
+        bi = whispercpp.binary_info(exe)
+        st["whispercpp_cuda_build"] = bi["cuda_build"]
+        st["whispercpp_vad"] = bi["vad"]
+    return st
+
+
+def cmd_compare_reviews(a) -> int:
+    from .compare import compare, format_report
+    res = compare(read_json(a.a), read_json(a.b), tolerance=a.tolerance)
+    if a.json:
+        _print(res)
+    else:
+        print(format_report(res, a.a, a.b))
+    if a.output:
+        write_json(Path(a.output), res)
     return 0
 
 
@@ -305,7 +353,16 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("--source", choices=["auto", "whisper", "subs", "both"], default="whisper",
                        help="whisper (default, accurate word timing); subs = fast subtitle pass; "
                             "auto = subs if present else whisper; both = whisper + subtitle comparison")
-        q.add_argument("--model", default=os.environ.get("CLEANFILTER_WHISPER_MODEL", "small"))
+        q.add_argument("--backend", choices=["auto", "whispercpp", "faster-whisper"],
+                       default=os.environ.get("CLEANFILTER_WHISPER_BACKEND", "auto"),
+                       help="transcription backend: auto (default) = faster-whisper on CUDA if the GPU is sm_53+, "
+                            "else whisper.cpp on CUDA if an NVIDIA GPU and a CUDA whisper-cli exist, "
+                            "else faster-whisper on CPU")
+        q.add_argument("--model", default=os.environ.get("CLEANFILTER_WHISPER_MODEL") or None,
+                       help="model (default: large-v3-turbo for whisper.cpp, small for faster-whisper). "
+                            "whisper.cpp also accepts e.g. large-v3-turbo-q5_0 / -q8_0 or a ggml .bin path")
+        q.add_argument("--vad", action=argparse.BooleanOptionalAction, default=True,
+                       help="voice activity detection during transcription (default: on)")
         q.add_argument("--compute-type", default="int8")
         q.add_argument("--threads", type=int, default=int(os.environ.get("CLEANFILTER_THREADS", "0")))
         q.add_argument("--language", default="en")
@@ -402,6 +459,14 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--wordlist")
     q.add_argument("--report", help="write render report JSON here")
     q.set_defaults(func=cmd_render)
+
+    q = sp.add_parser("compare-reviews", help="compare two analysis results (review or profanity JSON) of the same title")
+    q.add_argument("a")
+    q.add_argument("b")
+    q.add_argument("--tolerance", type=float, default=3.0, help="max start-time distance (s) for matching segments")
+    q.add_argument("--json", action="store_true")
+    q.add_argument("-o", "--output", help="write comparison JSON here")
+    q.set_defaults(func=cmd_compare_reviews)
 
     q = sp.add_parser("info", help="show detected devices and working encoders")
     q.set_defaults(func=cmd_info)

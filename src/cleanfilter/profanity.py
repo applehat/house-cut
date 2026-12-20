@@ -1,6 +1,7 @@
 """Profanity / language detection with word-level timestamps."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 
@@ -125,8 +126,10 @@ def extract_audio(video: Path, wav: Path, stream: int = 0) -> None:
 def words_from_whisper(video: Path, model_name: str = "small", compute_type: str = "int8",
                        threads: int = 0, language: str | None = "en", beam_size: int = 5,
                        audio_stream: int = 0, vad: bool = True,
-                       model_dir: str | None = None, device: str = "auto") -> tuple[list[Word], dict]:
+                       model_dir: str | None = None, device: str = "auto",
+                       duration: float | None = None, log=sys.stderr) -> tuple[list[Word], dict]:
     from faster_whisper import WhisperModel
+    from .whispercpp import ProgressReporter
 
     t0 = time.time()
     from .devices import pick
@@ -156,7 +159,10 @@ def words_from_whisper(video: Path, model_name: str = "small", compute_type: str
                                       condition_on_previous_text=False)
         words: list[Word] = []
         transcript = []
+        reporter = ProgressReporter("faster-whisper", model_name, duration or len(audio) / 16000.0, log)
+        reporter.update(0.0, force=True)
         for s in segs:
+            reporter.update(float(s.end))
             transcript.append({"start": round(s.start, 3), "end": round(s.end, 3), "text": s.text.strip()})
             for w in s.words or []:
                 n = normalize(w.word)
@@ -169,10 +175,74 @@ def words_from_whisper(video: Path, model_name: str = "small", compute_type: str
                 elif n:
                     words.append(Word(w.start, w.end, n, w.word.strip(), float(w.probability)))
         t_tx = time.time() - t1
-    meta = {"model": model_name, "device": dev, "compute_type": compute_type, "language": info.language,
+        reporter.update(reporter.duration, force=True)
+    meta = {"backend": "faster-whisper", "model": model_name, "device": dev, "compute_type": compute_type,
+            "language": info.language, "vad": bool(vad),
             "model_load_s": round(t_load, 2), "transcribe_s": round(t_tx, 2),
             "transcript": transcript}
     return words, meta
+
+
+BACKENDS = ("auto", "whispercpp", "faster-whisper")
+
+
+def choose_backend(backend: str | None = None) -> dict:
+    """Resolve the transcription backend and explain the choice.
+
+    auto priority:
+      1. faster-whisper (CTranslate2) on CUDA, when the GPU supports it (compute capability >= 5.3)
+      2. whisper.cpp on CUDA, on any NVIDIA GPU (including sm_52 such as the Quadro M4000),
+         when a CUDA whisper-cli build is installed
+      3. faster-whisper on the CPU
+    Returns {"requested", "backend", "device", "reason"}.
+    """
+    from . import devices, whispercpp
+    b = (backend or os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto").strip().lower()
+    b = {"whisper.cpp": "whispercpp", "whisper-cpp": "whispercpp", "faster_whisper": "faster-whisper",
+         "fasterwhisper": "faster-whisper"}.get(b, b)
+    if b not in BACKENDS:
+        raise SystemExit(f"Unknown whisper backend {backend!r}; choose from {', '.join(BACKENDS)}")
+    gpu = devices.cuda_available()
+    cc = devices.compute_capability()
+    cc_s = f"{cc[0]}.{cc[1]}" if cc else "unknown"
+    exe = whispercpp.binary()
+    wcpp_cuda = bool(exe and whispercpp.binary_info(exe)["cuda_build"])
+    if b == "auto":
+        if devices.whisper_cuda_available():
+            return {"requested": b, "backend": "faster-whisper", "device": "cuda",
+                    "reason": f"NVIDIA GPU (compute capability {cc_s}) supports CTranslate2 CUDA (>= 5.3)"}
+        if gpu and wcpp_cuda:
+            why = (f"compute capability {cc_s} is below 5.3, so CTranslate2 has no GPU kernels"
+                   if cc and cc < devices.MIN_CC_WHISPER else "CTranslate2 CUDA is not usable")
+            return {"requested": b, "backend": "whispercpp", "device": "cuda",
+                    "reason": f"NVIDIA GPU present but {why}; whisper.cpp CUDA build available"}
+        if gpu and exe:
+            reason = "NVIDIA GPU present but whisper-cli is a CPU-only build; faster-whisper on CPU"
+        elif gpu:
+            reason = "NVIDIA GPU present but whisper-cli not installed; faster-whisper on CPU"
+        else:
+            reason = "no NVIDIA GPU; faster-whisper on CPU"
+        return {"requested": b, "backend": "faster-whisper", "device": "cpu", "reason": reason}
+    if b == "whispercpp":
+        if not exe:
+            raise SystemExit("whisper.cpp backend requested but whisper-cli was not found")
+        dev = "cuda" if (gpu and wcpp_cuda) else "cpu"
+        return {"requested": b, "backend": b, "device": dev, "reason": "forced by --backend/UI"}
+    dev = "cuda" if devices.whisper_cuda_available() else "cpu"
+    return {"requested": b, "backend": "faster-whisper", "device": dev, "reason": "forced by --backend/UI"}
+
+
+def resolve_backend(backend: str | None = None) -> str:
+    return choose_backend(backend)["backend"]
+
+
+def default_model(backend: str) -> str:
+    """Model when --model is not given: $CLEANFILTER_WHISPER_MODEL, else large-v3-turbo for
+    whisper.cpp and small for faster-whisper (CPU-friendly, the previous default)."""
+    env = os.environ.get("CLEANFILTER_WHISPER_MODEL")
+    if env:
+        return env
+    return "large-v3-turbo" if backend == "whispercpp" else "small"
 
 
 # ---------------------------------------------------------------- matching
@@ -208,7 +278,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
            threads: int = 0, language: str | None = "en", wordlist: str | None = None,
            tiers: list[str] | None = None, pad_before: float = 0.08, pad_after: float = 0.12,
            audio_stream: int = 0, vad: bool = True, log=sys.stderr, device: str = "auto",
-           cross_check_subs: bool = True) -> dict:
+           cross_check_subs: bool = True, backend: str | None = None) -> dict:
     video = Path(video)
     dur = media.duration(video)
     wl = WordList.load(wordlist, tiers)
@@ -236,8 +306,22 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
         raise SystemExit("No sidecar or embedded text subtitles found; use --source whisper.")
 
     if source == "whisper" or (source == "auto" and sub_text is None) or source == "both":
-        words, meta = words_from_whisper(video, model, compute_type, threads, language,
-                                         audio_stream=audio_stream, vad=vad, device=device)
+        choice = choose_backend(backend)
+        be = choice["backend"]
+        if not model or model == "auto":
+            model = default_model(be)
+        print(f"[whisper] backend={be} model={model} ({choice['reason']})", file=log, flush=True)
+        if be == "whispercpp":
+            from . import whispercpp
+            words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
+                                                audio_stream=audio_stream, vad=vad, device=device,
+                                                duration=dur, log=log)
+        else:
+            words, meta = words_from_whisper(video, model, compute_type, threads, language,
+                                             audio_stream=audio_stream, vad=vad, device=device,
+                                             duration=dur, log=log)
+        meta["backend_requested"] = choice["requested"]
+        meta["backend_reason"] = choice["reason"]
         used = "whisper"
     else:
         words = words_from_cues(parse_srt(sub_text or ""))
@@ -260,6 +344,13 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
     }
     if used == "whisper":
         result["whisper"] = {k: v for k, v in meta.items() if k != "transcript"}
+        result["whisper"]["elapsed_s"] = round(elapsed, 2)
+        if dur:
+            result["whisper"]["transcribe_s_per_min"] = round(float(meta.get("transcribe_s") or 0) / dur * 60, 2)
+            result["whisper"]["elapsed_s_per_min"] = round(elapsed / dur * 60, 2)
+        result["backend"] = meta.get("backend")
+        result["model"] = meta.get("model")
+        result["device"] = meta.get("device")
         result["transcript"] = meta["transcript"]
         result["words"] = [{"start": round(w.start, 3), "end": round(w.end, 3), "word": w.raw} for w in words]
     else:

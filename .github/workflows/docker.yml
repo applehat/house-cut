@@ -81,3 +81,20 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=cuda
           cache-to: type=gha,mode=max,scope=cuda
+      - name: Check whisper.cpp CUDA build (sm_52 SASS present, libs resolve)
+        run: |
+          IMG=ghcr.io/applehat/plex-clean-filter:sha-$(echo "${GITHUB_SHA}" | cut -c1-7)
+          docker pull "$IMG"
+          echo "image: $IMG"
+          docker image inspect "$IMG" --format 'size: {{.Size}} bytes'
+          docker run --rm --entrypoint sh "$IMG" -c 'cat /usr/local/share/whisper.cpp-version; ldd /usr/local/bin/whisper-cli; whisper-cli --help 2>&1 | grep -E -- "--vad|--dtw|-ojf"'
+          cid=$(docker create "$IMG")
+          docker cp "$cid":/usr/local/bin/whisper-cli /tmp/whisper-cli
+          docker rm "$cid"
+          docker run --rm -v /tmp:/chk --entrypoint bash nvidia/cuda:12.6.3-devel-ubuntu24.04 -c '
+            cuobjdump -lelf /chk/whisper-cli | sort | uniq -c
+            echo "--- PTX:"
+            cuobjdump -lptx /chk/whisper-cli | sort | uniq -c || true
+            cuobjdump -lelf /chk/whisper-cli | grep -q "sm_52" && echo "OK: sm_52 cubins present"
+          '
+          docker run --rm --entrypoint sh "$IMG" -c 'python3 -m cleanfilter info'

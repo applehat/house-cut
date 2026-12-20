@@ -323,11 +323,23 @@
         </select>
       </div>
       <div class="field">
+        <label>Transcription Backend</label>
+        <select id="anBackend" onchange="updateModelOptions()">
+          <option value="auto" selected>Auto (whisper.cpp on GPU, else faster-whisper)</option>
+          <option value="whispercpp">whisper.cpp</option>
+          <option value="faster-whisper">faster-whisper</option>
+        </select>
+      </div>
+      <div class="field">
         <label>Whisper Model</label>
         <select id="anModel">
-          <option value="small" selected>small (default)</option>
+          <option value="large-v3-turbo" selected>large-v3-turbo (default)</option>
+          <option value="large-v3-turbo-q8_0">large-v3-turbo-q8_0 (whisper.cpp, less VRAM)</option>
+          <option value="large-v3-turbo-q5_0">large-v3-turbo-q5_0 (whisper.cpp, least VRAM)</option>
+          <option value="large-v3">large-v3 (slowest, most accurate)</option>
+          <option value="medium">medium</option>
+          <option value="small">small</option>
           <option value="base">base (faster)</option>
-          <option value="medium">medium (slower)</option>
         </select>
       </div>
       <div class="field">
@@ -489,12 +501,23 @@ async function loadInfo() {
     const hwLabel = cuda ? "CUDA" : (qsv ? "QSV/VAAPI" : "CPU");
     const enc = sysInfo.auto_encoder_h264 || "libx264";
     pills.push('<span class="pill ' + (cuda || qsv ? "ok" : "") + '">' + hwLabel + " &middot; " + esc(enc) + "</span>");
+    const w = sysInfo.whisper || {};
+    if (w.backend) pills.push('<span class="pill info">Whisper: ' + esc(w.backend) + " " + esc(w.device || "") + " &middot; " + esc(w.model || "") + "</span>");
     pills.push('<span class="pill">Output: ' + esc(sysInfo.output_mode) + "</span>");
     if (sysInfo.plex_configured) pills.push('<span class="pill ok">Plex scan: ON</span>');
     document.getElementById("hwPills").innerHTML = pills.join("");
     document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
-    if (sysInfo.whisper_model) document.getElementById("anModel").value = sysInfo.whisper_model;
+    if (sysInfo.whisper_backend_default) document.getElementById("anBackend").value = sysInfo.whisper_backend_default;
+    const envModel = sysInfo.whisper_model && sysInfo.whisper_model !== "small" ? sysInfo.whisper_model : null;
+    if (envModel) {
+      const sel = document.getElementById("anModel");
+      if (!Array.from(sel.options).some(function(o) { return o.value === envModel; })) {
+        sel.add(new Option(envModel, envModel));
+      }
+      sel.value = envModel;
+    }
+    updateModelOptions();
   } catch (e) {
     document.getElementById("hwPills").innerHTML = '<span class="pill err">Info error</span>';
   }
@@ -779,6 +802,19 @@ function closeModals() {
   modalVideoId = null;
 }
 
+function updateModelOptions() {
+  // quantized turbo models only exist for whisper.cpp; hide them for faster-whisper
+  const be = document.getElementById("anBackend").value;
+  const sel = document.getElementById("anModel");
+  Array.from(sel.options).forEach(function(o) {
+    if (o.value.indexOf("-q") !== -1) {
+      o.disabled = (be === "faster-whisper");
+      o.hidden = (be === "faster-whisper");
+    }
+  });
+  if (be === "faster-whisper" && sel.value.indexOf("-q") !== -1) sel.value = "large-v3-turbo";
+}
+
 function openAnalyzeModal(videoId) {
   modalVideoId = videoId;
   document.getElementById("analyzeTargetName").textContent = findVideoName(videoId);
@@ -802,6 +838,7 @@ async function submitAnalyze() {
     video_id: videoId,
     source: document.getElementById("anSource").value,
     model: document.getElementById("anModel").value,
+    backend: document.getElementById("anBackend").value,
     tiers: document.getElementById("anTiers").value,
     policy: document.getElementById("anPolicy").value,
     fps: parseFloat(document.getElementById("anFps").value) || 2,
@@ -878,7 +915,7 @@ async function loadJobs() {
     list.innerHTML = jobs.slice().reverse().map(function(j) {
       const pct = Math.max(0, Math.min(100, Number(j.progress) || 0));
       const fillCls = j.status === "done" ? " done" : j.status === "error" ? " error" : "";
-      return '<div class="job-item" onclick="selectJob(\'\'' + esc(j.id) + '\'\')" style="padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;' +
+      return '<div class="job-item" data-job-id="' + esc(j.id) + '" onclick="selectJob(this.dataset.jobId)" style="padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;' +
           (j.id === selectedJobId ? "background:var(--surface-2);" : "") + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
           '<div style="font-weight:600;font-size:13px;">' + esc(j.kind) + " &middot; " + esc(j.video_name) + "</div>" +

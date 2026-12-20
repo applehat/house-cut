@@ -16,8 +16,30 @@ from typing import Any
 from . import media, plex
 
 FFMPEG_TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
+# '[whisper-progress] <backend> <model> <pos> / <dur> (<pos>s/<dur>s)' printed by both backends
+WHISPER_PROGRESS_RE = re.compile(
+    r"\[whisper-progress\]\s+(\S+)\s+(\S+)\s+\S+\s+/\s+\S+\s+\(([\d.]+)/([\d.]+)s\)"
+)
+WHISPER_START_RE = re.compile(r"\[whisper\] backend=(\S+) model=(\S+)")
+WHISPER_BAND = (20.0, 55.0)  # progress band used by the transcription stage
+
+
+def whisper_band_progress(pos: float, dur: float) -> float:
+    """Map transcription position to the 20..55 % progress band."""
+    lo, hi = WHISPER_BAND
+    if dur <= 0:
+        return lo
+    frac = min(1.0, max(0.0, pos / dur))
+    return lo + (hi - lo) * frac
 MAX_LOG_LINES = 600
 MAX_JOBS_KEPT = 60
+
+
+def _clock(s: float) -> str:
+    s = max(0, int(s))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
 def _iso_now() -> str:
@@ -157,6 +179,19 @@ class JobQueue:
         with self._lock:
             if job.kind == "analyze":
                 low = line.lower()
+                m = WHISPER_PROGRESS_RE.search(line)
+                ms = WHISPER_START_RE.search(line)
+                if m:
+                    backend, model, pos, dur = m.group(1), m.group(2), float(m.group(3)), float(m.group(4))
+                    pct = whisper_band_progress(pos, dur)
+                    if job.progress < WHISPER_BAND[1] + 0.01 or job.stage.startswith("profanity ("):
+                        job.progress = max(job.progress, min(pct, WHISPER_BAND[1]))
+                        job.stage = (f"profanity ({backend} {model}) {_clock(pos)} / {_clock(dur)}")
+                    return
+                if ms:
+                    job.stage = f"profanity ({ms.group(1)} {ms.group(2)})"
+                    job.progress = max(job.progress, WHISPER_BAND[0])
+                    return
                 if "[profanity]" in low:
                     job.stage = "profanity done"
                     job.progress = max(job.progress, 55.0)
@@ -223,8 +258,12 @@ class JobQueue:
         env["PYTHONUNBUFFERED"] = "1"
 
         self._append_log(job, f"$ {' '.join(job.cmd)}")
+        cmd = list(job.cmd)
+        # python -u: stream log lines live even if the environment drops PYTHONUNBUFFERED
+        if len(cmd) >= 3 and Path(cmd[0]).name.startswith("python") and cmd[1] == "-m" and "-u" not in cmd[:2]:
+            cmd.insert(1, "-u")
         proc = subprocess.Popen(
-            job.cmd,
+            cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             env=env,

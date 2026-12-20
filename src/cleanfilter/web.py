@@ -18,7 +18,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field
 
 from . import __version__, devices, encoders, media, plex, review
-from .cli import VIDEO_EXTS, config_dir, wordlist_path
+from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from .render import edition_output_path
 from .segments import read_json
@@ -235,6 +235,7 @@ class AnalyzeRequest(BaseModel):
     video_id: str
     source: str = "whisper"
     model: str | None = None
+    backend: str | None = None  # auto | whispercpp | faster-whisper
     tiers: str = "default"
     no_profanity: bool = False
     no_nudity: bool = False
@@ -314,6 +315,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "output_dir": str(cfg.effective_output_dir("separate-dir")) if cfg.output_dir else None,
             "edition": cfg.edition,
             "whisper_model": cfg.whisper_model,
+            "whisper": whisper_status(),
+            "whisper_backend_default": os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto",
             "plex_configured": plex.is_configured(),
         }
 
@@ -504,11 +507,24 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def api_start_analyze(body: AnalyzeRequest) -> dict[str, Any]:
         item = _require_video(body.video_id)
         video: Path = item["path"]
-        model = body.model or cfg.whisper_model
+        backend = (body.backend or os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto").strip().lower()
+        if backend not in ("auto", "whispercpp", "faster-whisper"):
+            raise HTTPException(status_code=400, detail=f"Unknown backend {backend!r}")
+        model = (body.model or "").strip()
+        if not model or model == "auto":
+            if os.environ.get("CLEANFILTER_WHISPER_MODEL"):
+                model = cfg.whisper_model
+            else:
+                from .profanity import default_model, resolve_backend
+                try:
+                    model = default_model(resolve_backend(backend))
+                except SystemExit:
+                    model = "large-v3-turbo"
 
         cmd = [
             sys.executable, "-m", "cleanfilter", "analyze", str(video),
             "--source", body.source,
+            "--backend", backend,
             "--model", model,
             "--tiers", body.tiers,
             "--fps", str(body.fps),

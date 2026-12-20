@@ -8,9 +8,35 @@
 #   * onnxruntime-gpu 1.20.0: ships sm_52 cubins -> NudeNet on GPU for Maxwell (sm_52) and newer.
 #     1.21 and later dropped sm_52, so this is pinned.
 #   * cuDNN 9.10.x / cuBLAS 12.6.x: still ship sm_50 cubins (Maxwell). Newer cuDNN 9.2x dropped them.
-#   * ctranslate2 (faster-whisper) wheels ship sm_53+ only -> Whisper runs on the CPU on sm_52 GPUs
-#     (cleanfilter detects this from the compute capability and falls back automatically).
-FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04
+#   * whisper.cpp (built below for sm_52;61;75;86): Whisper on the GPU, including Maxwell
+#     (Quadro M4000, sm_52).
+#   * ctranslate2 (faster-whisper) wheels ship sm_53+ only -> faster-whisper runs on the CPU on
+#     sm_52 GPUs and stays available as a fallback backend.
+
+ARG CUDA_VERSION=12.6.3
+
+# ---------------------------------------------------------------- whisper.cpp (CUDA)
+FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS whispercpp
+ARG WHISPER_CPP_TAG=v1.9.6
+ARG CUDA_ARCHS=52;61;75;86
+RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential \
+    && rm -rf /var/lib/apt/lists/*
+RUN git clone --depth 1 --branch "${WHISPER_CPP_TAG}" https://github.com/ggml-org/whisper.cpp.git /src
+WORKDIR /src
+# Static libs: only whisper-cli and its CUDA runtime deps are needed in the final image.
+# GGML_NATIVE=OFF keeps the CPU backend portable (the builder CPU may differ from the host).
+RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
+        -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
+        -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
+        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF \
+    && cmake --build build -j"$(nproc)" --target whisper-cli \
+    && strip build/bin/whisper-cli \
+    && build/bin/whisper-cli --help > /tmp/whisper-help.txt 2>&1 \
+    && grep -q -- '--vad' /tmp/whisper-help.txt \
+    && echo "${WHISPER_CPP_TAG}" > /src/WHISPER_CPP_TAG
+
+# ---------------------------------------------------------------- runtime
+FROM nvidia/cuda:${CUDA_VERSION}-cudnn-runtime-ubuntu24.04
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -20,11 +46,12 @@ ENV PYTHONUNBUFFERED=1 \
     CLEANFILTER_OUTPUT_MODE=same-folder \
     CLEANFILTER_PORT=8787 \
     HF_HOME=/config/models \
+    CLEANFILTER_MODELS_DIR=/config/models \
     NVIDIA_DRIVER_CAPABILITIES=all \
     NVIDIA_VISIBLE_DEVICES=all
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 python3-venv ffmpeg \
+        python3 python3-venv ffmpeg libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
@@ -35,8 +62,16 @@ RUN pip install -r requirements.txt \
     && pip uninstall -y onnxruntime \
     && pip install "onnxruntime-gpu==1.20.0" "nvidia-cublas-cu12==12.6.4.1" "nvidia-cudnn-cu12==9.10.2.21" \
     && python3 -c "import onnxruntime, ctranslate2; print('onnxruntime', onnxruntime.__version__, onnxruntime.get_available_providers()); print('ctranslate2', ctranslate2.__version__)"
-# CTranslate2 (faster-whisper) and onnxruntime load cuBLAS/cuDNN from the pip nvidia-* wheels
+# CTranslate2 (faster-whisper) and onnxruntime load cuBLAS/cuDNN from the pip nvidia-* wheels.
+# whisper-cli links against the CUDA runtime libraries of the base image (libcudart, libcublas,
+# libcublasLt) in /usr/local/cuda/lib64.
 ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/usr/local/cuda/lib64
+
+# whisper.cpp CUDA build (models are downloaded on first use into /config/models, not baked in)
+COPY --from=whispercpp /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=whispercpp /src/WHISPER_CPP_TAG /usr/local/share/whisper.cpp-version
+RUN ldd /usr/local/bin/whisper-cli && ! ldd /usr/local/bin/whisper-cli | grep -q 'not found' \
+    && whisper-cli --help 2>&1 | grep -E -- '--vad|--dtw' | head -3
 
 COPY src/ ./src/
 COPY config/ /app/config-defaults/
@@ -47,3 +82,4 @@ EXPOSE 8787
 VOLUME ["/config", "/data"]
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["serve", "--host", "0.0.0.0", "--port", "8787"]
+
