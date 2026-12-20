@@ -588,4 +588,21 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             target = item["path"]
         return plex.trigger_scan(target)
 
+    # Branding assets (favicon, touch icon, header logo) from the static folder.
+    def _static_asset(name: str, media_type: str):
+        def handler() -> FileResponse:
+            path = STATIC_DIR / name
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail=f"{name} missing")
+            return FileResponse(path, media_type=media_type)
+        return handler
+
+    for _route, _name, _type in (
+        ("/favicon.ico", "favicon.ico", "image/x-icon"),
+        ("/apple-touch-icon.png", "apple-touch-icon.png", "image/png"),
+        ("/apple-touch-icon-precomposed.png", "apple-touch-icon.png", "image/png"),
+        ("/logo-128.png", "logo-128.png", "image/png"),
+    ):
+        app.add_api_route(_route, _static_asset(_name, _type), methods=["GET"], include_in_schema=False)
+
     return app

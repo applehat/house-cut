@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CleanFilter — Plex Content Filter</title>
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
   :root {
     --bg: #0f1218;
@@ -46,6 +48,7 @@
     flex-wrap: wrap;
   }
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
+  .brand-logo { width: 26px; height: 26px; display: block; }
   .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
   nav { display: flex; gap: 6px; }
   .tab-btn {
@@ -159,7 +162,7 @@
 <body>
 
 <header>
-  <div class="brand"><span class="brand-dot"></span> CleanFilter</div>
+  <div class="brand"><img class="brand-logo" src="/logo-128.png" alt="" width="26" height="26"> CleanFilter</div>
   <nav>
     <button class="tab-btn active" data-tab="library" onclick="switchTab('library')">Library</button>
     <button class="tab-btn" data-tab="review" onclick="switchTab('review')" id="reviewTabBtn">Review</button>

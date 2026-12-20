@@ -1,4 +1,12 @@
-# plex-clean-filter
+<p align="center">
+  <img src="assets/branding/banner.png" alt="Plex Clean Filter logo: a teal and gold audio waveform with a pixelated blur block in the middle, next to the title Plex Clean Filter and the tagline Local, free, review-first content filtering for your Plex library" width="100%">
+</p>
+
+<p align="center">
+  <a href="https://github.com/applehat/plex-clean-filter/actions/workflows/docker.yml"><img src="https://github.com/applehat/plex-clean-filter/actions/workflows/docker.yml/badge.svg" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+</p>
+
 
 Local, free VidAngel-style content filter for a Plex library. It finds profanity
 (including taking the Lord's name in vain) and nudity, writes a **review file per
@@ -8,6 +16,10 @@ and masked subtitles. Original files are never modified or deleted.
 
 Everything runs locally: FFmpeg, faster-whisper, NudeNet, OpenCV. No cloud services.
 Released under the MIT license.
+
+## Screenshots
+
+<!-- Screenshots: real screenshots of the live web UI (library, review, jobs) will be added here. -->
 
 ## Workflow (review-first)
 
