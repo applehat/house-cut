@@ -105,6 +105,10 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   [Nudity](#what-each-step-does)), weaker sex-scene blocks and low-scoring crude sentences
   arrive as *unconfirmed* with the action *keep*. They are hidden by default; *Show unconfirmed detections (n)* reveals them so
   you can promote any that are real.
+- **Check mutes.** Listens to the clean audio of the saved review and lists listed words that can still be
+  recognised (see [What each step does](#what-each-step-does)). Each row jumps to that time; **Widen** and
+  **Add mute** fix it in one click. *Muting on surround tracks* (under the title) chooses, per film, between
+  silencing every channel and silencing only the dialogue channel.
 - **Saving.** *Save* writes the review file. Editing an approved review sets it back to
   *pending review*, so it has to be approved again before rendering.
 
@@ -265,6 +269,13 @@ $CF render "$V" --hard-cuts         # old-style hard splices: no snapping, fades
 $CF summarize "Movie (2010).cleanfilter.json"   # write bridge-card text for long cuts (local model)
 $CF render "$V" --subtitle-style clean   # stars (default) | clean | playful | remove
 $CF analyze "$V" --crude            # also flag crude/sexual sentences (experimental)
+$CF analyze "$V" --thorough         # also listen to the centre channel (surround films; on by default with a GPU)
+$CF analyze "$V" --no-thorough      # skip that second pass
+$CF verify "$V"                     # build the clean audio, listen to it, list listed words still audible
+$CF verify "$V" --fix               # widen leaking mutes / add missing ones, repeat up to 3 rounds
+$CF render "$V" --verify            # check the muted audio after rendering (result in the job, never blocks)
+$CF render "$V" --verify-fix        # repair the review first, then render
+$CF render "$V" --mute-mode centre  # surround: silence the dialogue channel, let music and effects play
 $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)
@@ -448,7 +459,45 @@ subtitles, with word times estimated inside each cue. When Whisper is used and s
 exist, subtitle hits that Whisper missed nearby are added as low-confidence suggestions.
 Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`, `mild` (opt-in),
 `blasphemy` (phrases like "oh my god", "jesus christ", "for god's sake"). Bare "God"
-is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.12 s after.
+is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.40 s after
+(`--pad-before`, `--pad-after`). The long end padding is deliberate: whisper.cpp word ends come early,
+and with 0.12 s about 40% of mutes left a listed word that Whisper could still recognise; 0.4 s
+brings that to about 15 to 20% (`docs/multipass-report.md`).
+
+**Thorough analysis (second pass on the dialogue channel).** On a surround soundtrack the speech is in
+the front-centre channel and most of the music and effects are not, so a second transcription of the
+centre channel alone hears words the full mix hides. `analyze --thorough` (the *Thorough dialogue
+pass* selector in the Analyze dialog and in the Auto settings) runs it after the normal pass and adds
+every listed word the normal pass did not find within a second. It is **on automatically when the
+transcription runs on a GPU** (about 2 minutes extra for a 2-hour film on an RTX 3070 Ti) and off on the CPU, where
+it would double the time; `--thorough` / `--no-thorough` (or *On* / *Off* in the dialogs) override that.
+Stereo and mono soundtracks have no centre channel and skip the pass with a log line. Each profanity
+segment records where it was found (`source`: `whisper`, `centre`, `subtitles`, or `verify` for a word
+added by the mute check); the review panel shows it. Not used: vocal separation (Demucs), see the
+ROADMAP.
+
+**Checking the mutes.** `cleanfilter verify` builds the audio of the clean edition without the video
+(the same mute filters the renderer uses; cut ranges are silenced so times stay the original ones),
+transcribes it with Whisper, and lists every listed word it can still recognise, with its time and the
+segment it belongs to (a *leak*: the mute does not cover the word) or *no segment* (a *miss*: the word was
+never listed). Words in segments you set to **keep** are not reported. The result is stored next to the
+review (`<name>.cleanfilter.verify.json`). In the review screen, **Check mutes** runs it as a job on the
+saved review and lists the findings: each time jumps to that moment, **Widen** extends the mute over the word
+and **Add mute** creates a segment for a miss (marked `source: check`). With `--fix` the command does that
+itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are marked `source: verify`. After a
+render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
+pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
+*Repair mutes first* (`--verify-fix`) fixes the review before encoding. The check hears what Whisper hears: a word it cannot recognise may still be
+understood by a person, and it is only as good as the wordlist.
+
+**Muting on surround tracks.** Today's default silences every channel of every audio track. For surround
+tracks you can instead mute **the centre (dialogue) channel always, and the other channels only where they carry
+the word too**, so the music and effects of the scene play on instead of a hole in the sound: `--mute-mode centre`,
+or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog. The other channels are silenced
+over a mute when their level relative to the centre is above -12 dB (`--centre-threshold`), when a transcription of
+just those channels hears a listed word there, or when the segment is marked *mute everything* (the mute check
+does that when a word stays audible). Stereo and mono tracks, and surround layouts without a centre channel, are
+always muted fully, and so are the stereo downmix tracks in the same file.
 
 **Nudity.** Frames sampled at 2 fps through NudeNet. Default classes:
 exposed genitalia, female breast, buttocks, anus. Hits are merged across gaps up to
@@ -496,7 +545,9 @@ experimental and always check its segments in review.
 
 **Render.**
 * mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
-  (or a bleep mixed in).
+  (or a bleep mixed in). With `--mute-mode centre`, surround tracks are split into channels
+  (`channelsplit`), the centre gets the mute filter, the other channels only the spans the plan marks,
+  and the channels are joined again.
 * cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded, with
   gentle joins or bridge cards (see [Cuts and bridge cards](#cuts-and-bridge-cards)).
 * blur: only the NudeNet boxes are blurred (Gaussian by default, soft elliptical edges),

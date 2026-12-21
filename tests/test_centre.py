@@ -125,11 +125,48 @@ class EndToEndTests(unittest.TestCase):
         lv = self.levels(out, 2.2, 2.8)
         self.assertTrue(all(v < 0.01 for v in lv), lv)
 
+    def test_plan_flags_a_word_heard_in_the_other_channels(self):
+        from unittest import mock
+        from cleanfilter import profanity, whispercpp
+        # the window is 1.0-4.0 s of the film (the mute 2.0-3.0 with 1 s of context); the word is at 1.2-1.6 s into it
+        words = [profanity.Word(1.2, 1.6, "shit", "shit")]
+        with mock.patch.object(whispercpp, "transcribe", return_value=(words, {})):
+            pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], threshold_db=20.0, log=self.log)
+        self.assertEqual((pl["level"], pl["heard"]), (0, 1))
+        self.assertIn("listed word", pl["others"][0]["why"])
+        # a word heard far from the mute (another window position) does not count
+        far = [profanity.Word(2.9, 3.2, "shit", "shit")]
+        with mock.patch.object(whispercpp, "transcribe", return_value=(far, {})):
+            pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], threshold_db=20.0, log=self.log)
+        self.assertEqual(pl["heard"], 0)
+
+    def test_plan_without_a_speech_model_uses_the_level_test_alone(self):
+        from unittest import mock
+        from cleanfilter import whispercpp
+        with mock.patch.object(whispercpp, "transcribe", side_effect=RuntimeError("no whisper")):
+            pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], threshold_db=20.0, log=self.log)
+        self.assertEqual((pl["others"], pl["transcribed"]), ([], False))
+
+    def test_plan_memo_skips_known_windows(self):
+        memo = {}
+        centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=-12.0, memo=memo)
+        self.assertEqual(len(memo), 1)
+        with mock_read() as rw:
+            pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=-12.0, memo=memo)
+        rw.assert_not_called()
+        self.assertEqual(len(pl["others"]), 1)
+
     def test_plan_reports_level_ratio(self):
         pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=-12.0)
         self.assertEqual(pl["level"], 1)
         pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=0.0)
         self.assertEqual(pl["others"], [])
+
+
+
+def mock_read():
+    from unittest import mock
+    return mock.patch.object(centre, "read_window")
 
 
 if __name__ == "__main__":

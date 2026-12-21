@@ -57,6 +57,17 @@ def main():
     pl = centre.plan(video, stream, mutes, lay=lay)
     others = pl["others"]
     print({k: v for k, v in pl.items() if k not in ("others", "windows")})
+    import numpy as np
+    allw = [w for w in pl["windows"] if w["mix_db"] > -60]
+    drop = lambda ws: [w["bed_db"] - w["mix_db"] for w in ws]  # noqa: E731  (dB relative to the original downmix)
+    keep = [w for w in allw if not w["others"]]
+    stats = {"mutes": len(pl["windows"]), "audible_spans": len(allw), "silenced_on_all_channels": len(allw) - len(keep),
+             "left_playing": len(keep),
+             "bed_vs_original_db_percentiles_10_50_90": [round(float(x), 1) for x in np.percentile(drop(keep), [10, 50, 90])],
+             "bed_level_dbfs_percentiles_10_50_90": [round(float(x), 1) for x in np.percentile([w["bed_db"] for w in keep], [10, 50, 90])],
+             "full_mute_level_dbfs": "silence (-inf)", "plan": {k: v for k, v in pl.items() if k not in ("others", "windows")}}
+    (out / "levels.json").write_text(json.dumps(stats, indent=1), encoding="utf-8")
+    print(json.dumps(stats))
     wins = [w for w in pl["windows"] if w["end"] - w["start"] <= 2.0 and w["start"] > 5]
     dur = float(doc["video"]["duration"])
     picks = []
