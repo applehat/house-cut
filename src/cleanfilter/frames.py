@@ -42,8 +42,9 @@ TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tone
 # Blu-ray / broadcast GOPs are at most ~1-2 s; 3 s also absorbs the demuxer's seek imprecision.
 UNINDEXED_FORMATS = ("mpegts", "mpeg", "mpegvideo", "hevc", "h264", "vob", "dvd", "m2ts")
 PREROLL_UNINDEXED = 3.0
-# Retries for a frame that still looks corrupt: further back each time.
-RETRY_PREROLLS = (8.0, 20.0)
+# Retry for a frame that still looks corrupt (overcast grey skies trigger this ~1% of the time; a
+# retry only costs time, the result is the same correct frame).
+RETRY_PREROLLS = (8.0,)
 
 
 @dataclass(frozen=True)
@@ -210,7 +211,8 @@ def looks_corrupt(img: np.ndarray, flat_share: float = 0.2, min_level: float = 5
     flat, near-neutral areas too) and its brightness is within 6 levels of the median of such
     blocks. Near-black blocks (letterbox bars) are ignored. On Deadpool & Wolverine (.m2ts) this
     caught 14 of 14 concealed tone-mapped frames (13 of 14 untone-mapped) and flagged 1 of 634
-    correctly decoded frames from both test films; a flagged good frame only costs a retry. Pre-roll,
+    correctly decoded frames from both test films, and 4 of 300 random Deadpool & Wolverine frames (all
+    overcast grey skies); a flagged good frame only costs a retry. Pre-roll,
     not this test, is the real fix; this is the safety net.
     """
     if img is None or img.size == 0:
@@ -242,7 +244,7 @@ def looks_corrupt(img: np.ndarray, flat_share: float = 0.2, min_level: float = 5
 def _run_raw(cmd: list[str], w: int, h: int) -> tuple[list[np.ndarray], int, str]:
     p = subprocess.run(cmd, capture_output=True)
     n = w * h * 3
-    frames = [np.frombuffer(p.stdout[i:i + n], np.uint8).reshape(h, w, 3)
+    frames = [np.frombuffer(p.stdout[i:i + n], np.uint8).reshape(h, w, 3).copy()  # writable
               for i in range(0, len(p.stdout) - n + 1, n)]
     return frames, p.returncode, p.stderr.decode("utf-8", "replace")[-500:]
 
