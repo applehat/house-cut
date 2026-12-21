@@ -322,7 +322,7 @@
               <label class="rv-lead" title="Seconds of lead-in before a segment"><span>Lead</span>
                 <select id="tpLead" onchange="rvSetLead(this.value)"><option value="2">2 s</option><option value="3" selected>3 s</option><option value="5">5 s</option></select>
               </label>
-              <label class="rv-toggle" title="Apply mute / blur / cut while playing"><input type="checkbox" id="tpPreview" checked onchange="rvSetPreview(this.checked)"> <span>Preview filter</span></label>
+              <span class="rv-seg-switch rv-ocswitch" role="group" aria-label="Audio and picture"><button type="button" id="tpOrig" onclick="rvSetPreview(false)" title="The film as it is: nothing muted, blurred or cut">Original</button><button type="button" id="tpClean" class="active" onclick="rvSetPreview(true)" title="What the clean edition will sound like: the same mute graph as the render, with your current keep / mute choices">Clean</button></span>
             </div>
             <div class="rv-queue" id="rvQueue"></div>
             <div class="rv-ov" id="rvOv" title="Whole movie: tap or drag to seek"><div id="rvOvTrack"></div><div class="rv-playhead" id="rvOvHead"></div></div>

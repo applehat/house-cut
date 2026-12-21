@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import __version__, autoanalyze, devices, encoders, media, plex, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
+from . import render as render_mod
 from .render import edition_output_path
 from .segments import read_json
 
@@ -69,6 +70,8 @@ class WebSettings:
 
 # ------------------------------------------------------------------ Browser playback helpers
 # Containers/codecs that mainstream browsers (Chrome, Firefox, Safari, Edge) play natively.
+CLIP_PREROLL = 12.0  # seconds decoded before a preview clip and trimmed off (open-GOP safe)
+
 _BROWSER_CONTAINERS = {
     ".mp4": {"video": {"h264", "av1", "vp9"}, "audio": {"aac", "mp3", "opus", "flac", None}},
     ".m4v": {"video": {"h264"}, "audio": {"aac", "mp3", None}},
@@ -730,14 +733,32 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         mime, _ = mimetypes.guess_type(str(p))
         return FileResponse(p, media_type=mime or "application/octet-stream", filename=p.name)
 
+    def review_mute_mode(p: Path) -> str:
+        try:
+            doc = read_json(review.review_path_for(p, cfg.review_dir))
+            m = str((doc.get("audio") or {}).get("mute_mode") or "")
+            return m if m in ("all", "centre") else render_mod.DEFAULT_MUTE_MODE
+        except Exception:
+            return render_mod.DEFAULT_MUTE_MODE
+
     @app.get("/api/media/{video_id}/clip")
     def api_media_clip(
         video_id: str,
         start: float = Query(ge=0.0),
         end: float = Query(gt=0.0),
         pad: float = Query(default=3.0, ge=0.0, le=15.0),
+        clean: bool = Query(default=False),
+        mutes: str | None = Query(default=None, max_length=8000),
+        mode: str | None = Query(default=None),
     ) -> FileResponse:
-        """Generate (and cache) a short browser-playable H.264/AAC MP4 preview clip around a segment."""
+        """Generate (and cache) a short browser-playable H.264/AAC MP4 preview clip around a segment.
+
+        clean=1 returns the same clip with its audio run through the renderer's mute graph: `mutes` lists
+        the spans to silence ("start-end", comma separated, movie seconds, "-a" suffix = silence every
+        channel) exactly as currently set in the review (unsaved changes included), `mode` is the film's
+        mute mode (all | centre). The audio comes from the film's main track with its real channel layout
+        and is downmixed to stereo; the video is copied from the cached original clip, so only the audio
+        is re-encoded."""
         item = _require_video(video_id)
         p: Path = item["path"]
         clip_start = max(0.0, round(start - pad, 2))
@@ -751,16 +772,22 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             except Exception:
                 clip_audio[akey] = 0
         aidx = clip_audio[akey]
-        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}.mp4"
+        pre = min(clip_start, CLIP_PREROLL)
+        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}_v2.mp4"
         out = cfg.preview_dir / key
+        headers = {"X-Clip-Start": f"{clip_start:.3f}", "X-Clip-Duration": f"{clip_dur:.3f}",
+                   "X-Audio-Stream": str(aidx), "Cache-Control": "public, max-age=3600"}
         if not out.exists():
             with clip_lock:
                 if not out.exists():
                     tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{key}"
                     cmd = [
                         "ffmpeg", "-hide_banner", "-v", "error", "-y",
-                        "-ss", f"{clip_start:.3f}",
+                        # decode from a little earlier and trim: a plain fast seek lands on a keyframe of
+                        # an open GOP (.m2ts, HEVC remuxes) and leaves broken leading frames
+                        "-ss", f"{clip_start - pre:.3f}",
                         "-i", str(p),
+                        "-ss", f"{pre:.3f}",
                         "-t", f"{clip_dur:.3f}",
                         "-map", "0:v:0",
                         "-map", f"0:a:{aidx}?",
@@ -780,15 +807,48 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                         )
                     tmp.replace(out)
 
-        return FileResponse(
-            out,
-            media_type="video/mp4",
-            headers={
-                "X-Clip-Start": f"{clip_start:.3f}",
-                "X-Clip-Duration": f"{clip_dur:.3f}",
-                "Cache-Control": "public, max-age=3600",
-            },
-        )
+        if not clean:
+            return FileResponse(out, media_type="video/mp4", headers=headers)
+
+        try:
+            spans = render_mod.parse_preview_mutes(mutes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        mm = (mode or review_mute_mode(p)).lower()
+        if mm not in ("all", "centre"):
+            raise HTTPException(status_code=400, detail="mode must be 'all' or 'centre'")
+        inside = [s for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur]
+        sig = hashlib.sha1(json.dumps([mm, [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
+                                            for s in sorted(inside, key=lambda s: s["start"])]]).encode()).hexdigest()[:12]
+        cout = cfg.preview_dir / f"{key[:-4]}_clean_{sig}.mp4"
+        if not cout.exists():
+            with clip_lock:
+                if not cout.exists():
+                    try:
+                        graph, _notes = render_mod.preview_audio_filter(p, aidx, clip_start, clip_dur, inside, mm, pre=pre)
+                    except Exception as exc:
+                        raise HTTPException(status_code=500, detail=f"Preview audio failed: {exc}")
+                    tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{cout.name}"
+                    cmd = [
+                        "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                        "-i", str(out),
+                        "-ss", f"{clip_start - pre:.3f}", "-i", str(p),
+                        "-filter_complex", graph,
+                        "-map", "0:v:0", "-map", "[a]",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-t", f"{clip_dur:.3f}",
+                        "-movflags", "+faststart", str(tmp),
+                    ]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
+                    if res.returncode != 0 or not tmp.exists():
+                        tmp.unlink(missing_ok=True)
+                        raise HTTPException(
+                            status_code=500,
+                            detail=f"Clean preview failed: {(res.stderr or 'ffmpeg error').strip()[:300]}",
+                        )
+                    tmp.replace(cout)
+        headers["X-Clean"] = "1"
+        headers["X-Mute-Mode"] = mm
+        return FileResponse(cout, media_type="video/mp4", headers=headers)
 
     # ---------------------------------------------------------- Review UI support
     frame_dir = cfg.preview_dir / "frames"

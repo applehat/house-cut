@@ -68,9 +68,24 @@ def window_levels(win: np.ndarray, centre: int, lfe: int | None, weights: list[f
     return out
 
 
-def others_mono(win: np.ndarray, centre: int, lfe: int | None) -> np.ndarray:
+NORMALISE_DB = -20.0   # level the channel-group windows are brought to before transcribing
+MAX_GAIN_DB = 40.0
+
+
+def others_mono(win: np.ndarray, centre: int, lfe: int | None, weights: list[float] | None = None) -> np.ndarray:
+    """Mono mix of the channels other than the centre (stereo-downmix weights), brought to a fixed level:
+    a word that leaks into the front or surround channels is faint next to the centre, but a speech model
+    hears it once it is as loud as normal speech."""
     cols = [k for k in range(win.shape[1]) if k != centre and k != lfe]
-    return win[:, cols].mean(axis=1) if cols else np.zeros(len(win), np.float32)
+    if not cols:
+        return np.zeros(len(win), np.float32)
+    w = np.array([(weights[k] if weights else 1.0) for k in cols], np.float32)
+    x = (win[:, cols] * w).sum(axis=1)
+    lvl = level_db(x)
+    if lvl < -75:
+        return np.zeros(len(win), np.float32)
+    gain = 10 ** (min(NORMALISE_DB - lvl, MAX_GAIN_DB) / 20)
+    return np.clip(x * gain, -1, 1).astype(np.float32)
 
 
 def _write_wav(path: Path, x: np.ndarray) -> None:
@@ -124,7 +139,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     rest = [(m, lv) for m, _w, lv in windows if not any(x["start"] == m["start"] for x in marked)]
     if transcribe and rest:
         try:
-            heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log)
+            heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log, wts)
             did_transcribe = True
         except Exception as e:  # no whisper, no GPU, anything: the level test alone then decides
             print(f"[centre] channel-group transcription skipped ({e}); using the level test only",
@@ -159,7 +174,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
                         for m, _w, lv in windows]}
 
 
-def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log) -> set[int]:
+def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights=None) -> set[int]:
     """ids of the mutes in whose window a listed word is heard in the non-centre channels."""
     from . import whispercpp
     from .profanity import match_words
@@ -170,7 +185,7 @@ def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log) -> set[
     for m in mutes:
         t0 = max(0.0, float(m["start"]) - CONTEXT)
         win = read_window(video, stream, t0, float(m["end"]) + CONTEXT - t0, nch)
-        x = others_mono(win, centre, lfe).astype(np.float32)
+        x = others_mono(win, centre, lfe, weights)
         offsets.append((pos, pos + len(x) / RATE, t0, m))
         parts += [x, sil]
         pos += len(x) / RATE + GAP

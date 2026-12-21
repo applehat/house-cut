@@ -15,7 +15,7 @@ def a(codec, ch, br=0, **tags):
 class PickAudioTests(unittest.TestCase):
     def pick(self, streams):
         with mock.patch.object(media, "streams", return_value=streams):
-            return media.pick_audio_stream("x.mkv")
+            return media.pick_audio_stream("x.mkv", detect=False)
 
     def test_single_or_first(self):
         self.assertEqual(self.pick([a("ac3", 6)]), 0)
@@ -29,6 +29,39 @@ class PickAudioTests(unittest.TestCase):
         s = [a("ac3", 2, language="eng", title="Director's Commentary"), a("dts", 6, language="fre"),
              a("ac3", 6, language="eng")]
         self.assertEqual(self.pick(s), 2)
+
+    def test_detected_language_beats_channel_guess(self):
+        # untagged Russian dub first; detection says stream 0 is Russian, 1 and 2 English
+        s = [a("truehd", 8), a("ac3", 6, 640000), a("ac3", 2, 192000)]
+        det = {0: "ru", 1: "en", 2: "en"}
+
+        def fake(path, i, dur, log):
+            return det[i], 0.95, {det[i]: 1}
+        with mock.patch.object(media, "streams", return_value=s), \
+                mock.patch.object(media, "duration", return_value=7000.0), \
+                mock.patch.object(media, "_cache_file", return_value=Path(self._tmp) / "c.json"), \
+                mock.patch.object(media, "detect_language_of", side_effect=fake) as d:
+            self.assertEqual(media.pick_audio_stream(self._vid, language="en"), 1)
+            self.assertEqual(d.call_count, 3)
+            # cached: no second detection
+            self.assertEqual(media.pick_audio_stream(self._vid, language="en"), 1)
+            self.assertEqual(d.call_count, 3)
+            self.assertEqual(media.pick_audio_stream(self._vid, language="ru"), 0)
+
+    def setUp(self):
+        import tempfile
+        self._td = tempfile.TemporaryDirectory()
+        self._tmp = self._td.name
+        self._vid = str(Path(self._tmp) / "x.mkv")
+        Path(self._vid).write_bytes(b"x")
+        self.addCleanup(self._td.cleanup)
+
+    def test_lang_code(self):
+        self.assertEqual(media.lang_code("eng"), "en")
+        self.assertEqual(media.lang_code("rus"), "ru")
+        self.assertEqual(media.lang_code("en"), "en")
+        self.assertIsNone(media.lang_code(None))
+        self.assertIsNone(media.lang_code("und"))
 
 
 if __name__ == "__main__":
