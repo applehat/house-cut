@@ -22,6 +22,11 @@ WHISPER_PROGRESS_RE = re.compile(
 )
 WHISPER_START_RE = re.compile(r"\[whisper\] backend=(\S+) model=(\S+)")
 WHISPER_BAND = (20.0, 55.0)  # progress band used by the transcription stage
+# '[nudity-progress] <n>/<total> frames <pos> / <dur> (<pos>s/<dur>s)'
+NUDITY_PROGRESS_RE = re.compile(
+    r"\[nudity-progress\]\s+(\d+)/(\S+)\s+frames\s+(\S+)\s+/\s+(\S+)\s+\(([\d.]+)/([\d.]+)s\)"
+)
+NUDITY_BAND = (55.0, 92.0)  # progress band used by the nudity scan
 
 
 def whisper_band_progress(pos: float, dur: float) -> float:
@@ -191,6 +196,22 @@ class JobQueue:
                 if ms:
                     job.stage = f"profanity ({ms.group(1)} {ms.group(2)})"
                     job.progress = max(job.progress, WHISPER_BAND[0])
+                    return
+                mn = NUDITY_PROGRESS_RE.search(line)
+                if mn:
+                    n, total, pos_s, dur_s = mn.group(1), mn.group(2), mn.group(3), mn.group(4)
+                    pos, dur = float(mn.group(5)), float(mn.group(6))
+                    lo, hi = NUDITY_BAND
+                    frac = min(1.0, max(0.0, pos / dur)) if dur > 0 else 0.0
+                    job.progress = max(job.progress, lo + (hi - lo) * frac)
+                    job.stage = f"nudity (nudenet) {pos_s} / {dur_s} ({n}/{total} frames)"
+                    return
+                if line.startswith("[nudity-start]") or line.startswith("[nudity-decoder]"):
+                    if line.startswith("[nudity-decoder]"):
+                        job.stage = "nudity (nudenet, " + line.split("decoder=", 1)[-1].split(" ", 1)[0] + ")"
+                    else:
+                        job.stage = "nudity (nudenet)"
+                    job.progress = max(job.progress, NUDITY_BAND[0])
                     return
                 if "[profanity]" in low:
                     job.stage = "profanity done"

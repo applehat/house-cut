@@ -87,14 +87,27 @@ jobs:
           docker pull "$IMG"
           echo "image: $IMG"
           docker image inspect "$IMG" --format 'size: {{.Size}} bytes'
-          docker run --rm --entrypoint sh "$IMG" -c 'cat /usr/local/share/whisper.cpp-version; ldd /usr/local/bin/whisper-cli; whisper-cli --help 2>&1 | grep -E -- "--vad|--dtw|-ojf"'
+          # libcuda.so.1 comes from the host driver (absent on the runner); use the CUDA compat
+          # libcuda just for this smoke test so whisper-cli can start.
+          docker run --rm --entrypoint sh "$IMG" -c 'cat /usr/local/share/whisper.cpp-version; ldd /usr/local/bin/whisper-cli; LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/local/cuda/compat" whisper-cli --help 2>&1 | grep -E -- "--vad|--dtw|-ojf"'
           cid=$(docker create "$IMG")
-          docker cp "$cid":/usr/local/bin/whisper-cli /tmp/whisper-cli
+          mkdir -p /tmp/wcpp && rm -f /tmp/wcpp/*
+          # whisper-cli is now a symlink into the prebuilt /opt/whispercpp tree; the CUDA
+          # kernels live in the shared libggml-cuda.so, so check the binary and all its libs.
+          docker cp "$cid":/opt/whispercpp/bin/whisper-cli /tmp/wcpp/whisper-cli
+          docker cp "$cid":/opt/whispercpp/lib/. /tmp/wcpp/
           docker rm "$cid"
+          ls -la /tmp/wcpp
           docker run --rm -v /tmp:/chk --entrypoint bash nvidia/cuda:12.6.3-devel-ubuntu24.04 -c '
-            cuobjdump -lelf /chk/whisper-cli | sort | uniq -c
-            echo "--- PTX:"
-            cuobjdump -lptx /chk/whisper-cli | sort | uniq -c || true
-            cuobjdump -lelf /chk/whisper-cli | grep -q "sm_52" && echo "OK: sm_52 cubins present"
+            for f in /chk/wcpp/*; do
+              [ -f "$f" ] || continue
+              echo "== $f"
+              cuobjdump -lelf "$f" 2>/dev/null | sort | uniq -c || true
+            done
+            found=0
+            for f in /chk/wcpp/*; do
+              cuobjdump -lelf "$f" 2>/dev/null | grep -q "sm_52" && found=1
+            done
+            [ "$found" = 1 ] && echo "OK: sm_52 cubins present" || { echo "FAIL: no sm_52 cubins"; exit 1; }
           '
           docker run --rm --entrypoint sh "$IMG" -c 'python3 -m cleanfilter info'

@@ -163,6 +163,24 @@ In Docker, CLI commands work too, e.g.
 * `Dockerfile.cuda`: NVIDIA image (CUDA 12.6 + NVENC). This is the published
   `ghcr.io/applehat/plex-clean-filter` image.
 * `Dockerfile`: CPU image with Intel QSV/VAAPI support (`/dev/dri`). Built in CI but not published.
+
+`Dockerfile.cuda` does not compile whisper.cpp. It copies the prebuilt CUDA build from
+`ghcr.io/applehat/whispercpp-cuda:v1.9.6` (whisper.cpp v1.9.6, CUDA 12.6, sm_52/61/75/86,
+built on Ubuntu 24.04 to match the runtime base). The recipe is
+`docker/whispercpp.Dockerfile`; the manual **whispercpp-prebuilt** workflow can rebuild and
+push it, or build it locally:
+
+```sh
+docker build -f docker/whispercpp.Dockerfile -t ghcr.io/applehat/whispercpp-cuda:v1.9.6 docker
+docker push ghcr.io/applehat/whispercpp-cuda:v1.9.6
+```
+
+**NudeNet frame decoding.** Frame sampling uses NVIDIA NVDEC (`ffmpeg -hwaccel cuda`) when an
+NVIDIA GPU is present and the codec is one every NVDEC generation decodes (H.264, MPEG-2,
+VC-1, MPEG-1). HEVC and other codecs stay on the CPU in auto mode, because Maxwell GPUs
+(Quadro M4000) cannot decode HEVC. If CUDA decoding fails before any frame is produced, the
+scan falls back to CPU decoding. `CLEANFILTER_HWDECODE=auto|cuda|cpu` overrides this. The
+nudity JSON records `decoder` and `decoder_reason`.
 * `docker-compose.yml`: example for non-Unraid hosts.
 
 ## Transcription backends
@@ -222,6 +240,8 @@ only one run, and matched segments with start/end timing differences.
 **Progress.** Both backends print `[whisper-progress]` lines while transcribing, and
 the Jobs page maps them to the 20-55% band with a stage such as
 `profanity (whisper.cpp large-v3-turbo) 34:10 / 1:52:00`.
+The nudity scan prints `[nudity-start]` and `[nudity-progress]` lines and gets its own
+stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13440 frames)`.
 
 ## Review JSON schema (`cleanfilter-review` v1)
 

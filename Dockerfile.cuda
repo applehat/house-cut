@@ -5,38 +5,22 @@
 #
 # GPU support on older cards (verified by inspecting the shipped cubins with cuobjdump):
 #   * NVENC encoding (h264_nvenc): works on Maxwell and newer.
+#   * NVDEC decoding (-hwaccel cuda) for NudeNet frame sampling: H.264 on Maxwell GM204.
 #   * onnxruntime-gpu 1.20.0: ships sm_52 cubins -> NudeNet on GPU for Maxwell (sm_52) and newer.
 #     1.21 and later dropped sm_52, so this is pinned.
 #   * cuDNN 9.10.x / cuBLAS 12.6.x: still ship sm_50 cubins (Maxwell). Newer cuDNN 9.2x dropped them.
-#   * whisper.cpp (built below for sm_52;61;75;86): Whisper on the GPU, including Maxwell
-#     (Quadro M4000, sm_52).
+#   * whisper.cpp: prebuilt with CUDA for sm_52;61;75;86 in ghcr.io/applehat/whispercpp-cuda
+#     (see docker/whispercpp.Dockerfile), so Whisper runs on the GPU on Maxwell too.
 #   * ctranslate2 (faster-whisper) wheels ship sm_53+ only -> faster-whisper runs on the CPU on
 #     sm_52 GPUs and stays available as a fallback backend.
+#
+# Layer order: heavy, rarely changing layers (apt, pip, whisper.cpp) first; app source last,
+# so a code-only change rebuilds in seconds on top of the cached layers.
 
-ARG CUDA_VERSION=12.6.3
+ARG WHISPERCPP_IMAGE=ghcr.io/applehat/whispercpp-cuda:v1.9.6
+FROM ${WHISPERCPP_IMAGE} AS whispercpp
 
-# ---------------------------------------------------------------- whisper.cpp (CUDA)
-FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS whispercpp
-ARG WHISPER_CPP_TAG=v1.9.6
-ARG CUDA_ARCHS=52;61;75;86
-RUN apt-get update && apt-get install -y --no-install-recommends git cmake build-essential binutils \
-    && rm -rf /var/lib/apt/lists/*
-RUN git clone --depth 1 --branch "${WHISPER_CPP_TAG}" https://github.com/ggml-org/whisper.cpp.git /src
-WORKDIR /src
-# Static libs: only whisper-cli and its CUDA runtime deps are needed in the final image.
-# GGML_NATIVE=OFF keeps the CPU backend portable (the builder CPU may differ from the host).
-RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
-        -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES="${CUDA_ARCHS}" \
-        -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
-        -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF \
-    && cmake --build build -j"$(nproc)" --target whisper-cli \
-    && strip build/bin/whisper-cli \
-    && build/bin/whisper-cli --help > /tmp/whisper-help.txt 2>&1 \
-    && grep -q -- '--vad' /tmp/whisper-help.txt \
-    && echo "${WHISPER_CPP_TAG}" > /src/WHISPER_CPP_TAG
-
-# ---------------------------------------------------------------- runtime
-FROM nvidia/cuda:${CUDA_VERSION}-cudnn-runtime-ubuntu24.04
+FROM nvidia/cuda:12.6.3-cudnn-runtime-ubuntu24.04
 
 ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
@@ -64,15 +48,22 @@ RUN pip install -r requirements.txt \
     && python3 -c "import onnxruntime, ctranslate2; print('onnxruntime', onnxruntime.__version__, onnxruntime.get_available_providers()); print('ctranslate2', ctranslate2.__version__)"
 # CTranslate2 (faster-whisper) and onnxruntime load cuBLAS/cuDNN from the pip nvidia-* wheels.
 # whisper-cli links against the CUDA runtime libraries of the base image (libcudart, libcublas,
-# libcublasLt) in /usr/local/cuda/lib64.
-ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/usr/local/cuda/lib64
+# libcublasLt) in /usr/local/cuda/lib64, and finds its own libs through its install RPATH.
+ENV LD_LIBRARY_PATH=/opt/venv/lib/python3.12/site-packages/nvidia/cublas/lib:/opt/venv/lib/python3.12/site-packages/nvidia/cudnn/lib:/usr/local/cuda/lib64:/opt/whispercpp/lib
 
-# whisper.cpp CUDA build (models are downloaded on first use into /config/models, not baked in)
-COPY --from=whispercpp /src/build/bin/whisper-cli /usr/local/bin/whisper-cli
-COPY --from=whispercpp /src/WHISPER_CPP_TAG /usr/local/share/whisper.cpp-version
-RUN ldd /usr/local/bin/whisper-cli && ! ldd /usr/local/bin/whisper-cli | grep -q 'not found' \
-    && whisper-cli --help 2>&1 | grep -E -- '--vad|--dtw' | head -3
+# Prebuilt whisper.cpp CUDA build (models are downloaded on first use into /config/models)
+COPY --from=whispercpp /opt/whispercpp /opt/whispercpp
+# libcuda.so.1 (the NVIDIA driver library) is injected by the NVIDIA container runtime only on
+# GPU hosts, so it is expected to be "not found" at build time. The CUDA forward-compat
+# libcuda in /usr/local/cuda/compat lets whisper-cli start for this smoke test only; it is not
+# added to LD_LIBRARY_PATH, so GPU hosts still use the real driver library.
+RUN ln -sf /opt/whispercpp/bin/whisper-cli /usr/local/bin/whisper-cli \
+    && cp /opt/whispercpp/WHISPER_CPP_TAG /usr/local/share/whisper.cpp-version \
+    && ldd /usr/local/bin/whisper-cli \
+    && ! ldd /usr/local/bin/whisper-cli | grep 'not found' | grep -v 'libcuda\.so\.1' \
+    && LD_LIBRARY_PATH="$LD_LIBRARY_PATH:/usr/local/cuda/compat" whisper-cli --help 2>&1 | grep -E -- '--vad|--dtw' | head -3
 
+# App source last
 COPY src/ ./src/
 COPY config/ /app/config-defaults/
 COPY docker/entrypoint.sh /entrypoint.sh

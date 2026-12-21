@@ -7,6 +7,7 @@ a "blur".
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -38,18 +39,43 @@ DEFAULT_CUT_CLASSES = [
 ]
 
 
-def sample_frames(video: Path, fps: float, width: int = 640):
-    """Yield (t_seconds, bgr_ndarray) for frames sampled at the given fps via ffmpeg."""
-    vf = f"fps={fps},scale='min({width},iw)':-2"
-    cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "csv=p=0", str(video)], check=True, capture_output=True, text=True).stdout.strip()
-    w0, h0 = (int(x) for x in probe.split(",")[:2])
-    w = min(width, w0)
-    h = int(round(h0 * w / w0 / 2) * 2)
-    frame_bytes = w * h * 3
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+# Codecs NVIDIA NVDEC can decode depend on the GPU generation. Maxwell GM204 (Quadro M4000)
+# decodes MPEG-2, VC-1 and H.264 (and MPEG-4 ASP partially) but not HEVC/VP9/AV1.
+# With CLEANFILTER_HWDECODE=auto we only try CUDA for codecs every NVDEC generation supports;
+# =cuda tries CUDA for any codec (falls back to CPU if ffmpeg fails).
+NVDEC_SAFE_CODECS = {"h264", "mpeg2video", "vc1", "mpeg1video"}
+
+
+def _video_codec(video: Path) -> str | None:
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
+             "-of", "csv=p=0", str(video)], check=True, capture_output=True, text=True).stdout.strip()
+        return out.splitlines()[0].strip() if out else None
+    except Exception:
+        return None
+
+
+def choose_hwdecode(video: Path, mode: str | None = None) -> tuple[bool, str]:
+    """Return (use_cuda, reason)."""
+    from . import devices
+    mode = (mode or os.environ.get("CLEANFILTER_HWDECODE") or "auto").strip().lower()
+    if mode in ("cpu", "off", "none", "0"):
+        return False, "disabled (CLEANFILTER_HWDECODE=cpu)"
+    if not devices.cuda_available():
+        return False, "no NVIDIA GPU"
+    codec = _video_codec(video)
+    if mode == "cuda":
+        return True, f"forced (codec {codec})"
+    if codec in NVDEC_SAFE_CODECS:
+        return True, f"codec {codec} supported by NVDEC"
+    return False, f"codec {codec} not tried on NVDEC in auto mode"
+
+
+def _frames_from_ffmpeg(cmd: list[str], frame_bytes: int, w: int, h: int, fps: float, stats: dict):
+    """Run ffmpeg and yield frames. stats['frames'] counts yielded frames; raises on failure
+    before the first frame so the caller can fall back."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     i = 0
     try:
         while True:
@@ -57,12 +83,61 @@ def sample_frames(video: Path, fps: float, width: int = 640):
             if len(buf) < frame_bytes:
                 break
             arr = np.frombuffer(buf, np.uint8).reshape(h, w, 3)
-            # ffmpeg fps filter emits frame i at time i/fps
-            yield i / fps, arr
             i += 1
+            stats["frames"] = i
+            # ffmpeg fps filter emits frame i at time i/fps
+            yield (i - 1) / fps, arr
     finally:
         proc.stdout.close()
-        proc.wait()
+        err = proc.stderr.read().decode("utf-8", "replace")
+        proc.stderr.close()
+        rc = proc.wait()
+        stats["rc"] = rc
+        stats["stderr"] = err[-800:]
+
+
+def sample_frames(video: Path, fps: float, width: int = 640, hwdecode: str | None = None,
+                 stats: dict | None = None):
+    """Yield (t_seconds, bgr_ndarray) for frames sampled at the given fps via ffmpeg.
+
+    Tries NVIDIA NVDEC (-hwaccel cuda) when appropriate and falls back to CPU decoding if
+    ffmpeg fails before producing frames (e.g. unsupported codec on this GPU).
+    """
+    vf = f"fps={fps},scale='min({width},iw)':-2"
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+         "-of", "csv=p=0", str(video)], check=True, capture_output=True, text=True).stdout.strip()
+    w0, h0 = (int(x) for x in probe.split(",")[:2])
+    w = min(width, w0)
+    h = int(round(h0 * w / w0 / 2) * 2)
+    frame_bytes = w * h * 3
+    stats = stats if stats is not None else {}
+    cpu_cmd = ["ffmpeg", "-v", "error", "-i", str(video), "-vf", vf, "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+    use_cuda, reason = choose_hwdecode(video, hwdecode)
+    if use_cuda:
+        # Record the choice up front so callers can log it as soon as the first frame arrives.
+        stats.update(decoder="nvdec", reason=reason)
+        cuda_cmd = ["ffmpeg", "-v", "error", "-hwaccel", "cuda", "-i", str(video), "-vf", vf,
+                    "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+        st: dict = {"frames": 0}
+        failed = False
+        try:
+            for item in _frames_from_ffmpeg(cuda_cmd, frame_bytes, w, h, fps, st):
+                yield item
+        except Exception as e:  # pragma: no cover
+            st["stderr"] = str(e)
+            failed = True
+        if st.get("frames", 0) > 0 and st.get("rc", 0) == 0 and not failed:
+            stats.update(decoder="nvdec", reason=reason)
+            return
+        if st.get("frames", 0) > 0:
+            # Failed part-way: do not restart (would duplicate frames); report it.
+            stats.update(decoder="nvdec", reason=reason, warning=f"NVDEC decode ended early: {st.get('stderr', '')[-300:]}")
+            return
+        reason = f"NVDEC failed ({(st.get('stderr') or '').strip()[-200:] or 'no frames'}); CPU decode"
+    stats.update(decoder="cpu", reason=reason)
+    st = {"frames": 0}
+    yield from _frames_from_ffmpeg(cpu_cmd, frame_bytes, w, h, fps, st)
 
 
 def apply_policy(segments: list[dict], policy: str = "auto", cut_longer_than: float = 10.0,
@@ -98,8 +173,9 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
            batch: int = 8, resolution: int = 320, width: int = 640,
            policy: str = "auto", cut_longer_than: float = 10.0,
            cut_classes: list[str] | None = None,
-           log=sys.stderr, device: str = "auto") -> dict:
+           log=sys.stderr, device: str = "auto", hwdecode: str | None = None) -> dict:
     from nudenet import NudeDetector
+    from .whispercpp import fmt_clock
     from .devices import pick
 
     dev = pick(device, "onnx")
@@ -158,12 +234,30 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
         buf_img.clear()
 
     t1 = time.time()
-    for t, img in sample_frames(video, fps, width):
+    dec: dict = {}
+    expected = int(dur * fps) if dur else 0
+    print(f"[nudity-start] scanning {video.name} at {fps} fps"
+          + (f" (~{expected} frames, {fmt_clock(dur)})" if expected else ""), file=log, flush=True)
+    last_report = time.time()
+    k = 0
+    for t, img in sample_frames(video, fps, width, hwdecode=hwdecode, stats=dec):
+        if k == 0:
+            print(f"[nudity-decoder] decoder={dec.get('decoder', '?')} ({dec.get('reason', '')})", file=log, flush=True)
+        k += 1
         buf_t.append(t)
         buf_img.append(np.ascontiguousarray(img))
         if len(buf_img) >= batch:
             flush()
+            now = time.time()
+            if now - last_report >= 2.0:
+                last_report = now
+                print(f"[nudity-progress] {n_frames}/{expected or '?'} frames {fmt_clock(t)} / "
+                      f"{fmt_clock(dur or t)} ({t:.1f}/{dur or t:.1f}s)", file=log, flush=True)
     flush()
+    if dec.get("warning"):
+        print(f"warning: {dec['warning']}", file=log, flush=True)
+    print(f"[nudity-progress] {n_frames}/{expected or n_frames} frames {fmt_clock(dur or 0)} / "
+          f"{fmt_clock(dur or 0)} ({(dur or 0):.1f}/{(dur or 0):.1f}s)", file=log, flush=True)
     elapsed = time.time() - t1
 
     # group hits separated by <= merge_gap into segments
@@ -197,6 +291,8 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
         "duration": round(dur, 3),
         "fps": fps,
         "device": dev,
+        "decoder": dec.get("decoder"),
+        "decoder_reason": dec.get("reason"),
         "threshold": threshold,
         "classes": classes,
         "policy": {"mode": policy, "cut_longer_than": cut_longer_than,

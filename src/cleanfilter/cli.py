@@ -123,11 +123,15 @@ def analyze_one(video: Path, a) -> Path:
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
                                 backend=a.backend, vad=a.vad)
+        print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
+              f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
         nud = nudity.detect(video, fps=a.fps, threshold=a.threshold, include_suggestive=a.include_suggestive,
                             pad=a.nudity_pad, merge_gap=a.merge_gap, min_hits=a.min_hits,
                             policy=a.policy, cut_longer_than=a.cut_longer_than,
                             cut_classes=_csv(a.cut_classes), device=a.device)
+        print(f"[nudity] {video.name}: {len(nud['segments'])} segments from {nud['frames_sampled']} frames "
+              f"in {nud['elapsed_s']}s (decoder {nud.get('decoder')})", file=sys.stderr, flush=True)
     wd = work_dir(video, a.work_dir)
     if prof and a.keep_detector_json:
         write_json(wd / f"{video.stem}.profanity.json", prof)
@@ -138,7 +142,7 @@ def analyze_one(video: Path, a) -> Path:
         "profanity": None if not prof else {k: prof.get(k) for k in ("source", "tiers", "padding", "elapsed_s")}
         | ({"whisper": prof["whisper"]} if "whisper" in prof else {"subtitles": prof.get("subtitles")}),
         "nudity": None if not nud else {k: nud.get(k) for k in
-                                        ("fps", "device", "threshold", "classes", "policy", "padding",
+                                        ("fps", "device", "decoder", "threshold", "classes", "policy", "padding",
                                          "merge_gap", "frames_sampled", "elapsed_s")},
         "tiers": _tiers(a.tiers),
         "wordlist": wordlist_path(a.wordlist),
