@@ -93,6 +93,42 @@ def cmd_evidence(a) -> None:
     print(info, Counter(t.timing for t in targets), file=sys.stderr)
 
 
+def cmd_redecide(a) -> None:
+    """Re-run the close pass's decision on stored evidence with other settings (no Whisper, no aligner),
+    and write the resulting segments (merged) for `metrics`."""
+    from cleanfilter.closepass import Alignment, Target
+    for k in ("AGREE_TOL", "PAD_BEFORE", "PAD_AFTER", "BRACKET_PAD", "CTC_OK", "LINE_MARGIN", "STEADY_PAD"):
+        v = getattr(a, k.lower())
+        if v is not None:
+            setattr(closepass, k, v)
+    ev = json.loads(Path(a.evidence).read_text(encoding="utf-8"))
+    audio = closepass.FilmAudio(Path(a.mix), Path(a.fc) if a.fc else None)
+    targets = []
+    for r in ev["targets"]:
+        t = Target(id=r["id"], entry=r["entry"], tier=r["tier"], label=r["label"], origin=r["origin"],
+                   expect=tuple(r["expect"]), cue=r["cue"], heard=tuple(r["heard"]) if r["heard"] else None)
+        e = r["evidence"]
+        als = []
+        for key, ch in (("ctc_centre", "fc"), ("ctc_mix", "mix")):
+            if e.get(key):
+                x = e[key]
+                als.append(Alignment(ch, x[0], x[1], x[2], tuple(x[3]) if x[3] else None, tuple(x[4]) if x[4] else None))
+        wins = [(h[0], h[1]) for key in ("whisper_centre", "whisper_mix") for h in e.get(key, [])]
+        t.evidence = e
+        closepass._decide(t, als, wins, audio)
+        if t.timing == "line" and e.get("steady") and not a.no_steady:
+            closepass._make_steady(t, tuple(e["steady"]))
+        targets.append(t)
+    segs = closepass.segments(targets, audio.duration)
+    from collections import Counter
+    print(Counter(t.timing for t in targets))
+    rec = closepass.reconcile(targets, closepass.merge_segments(sorted(segs, key=lambda s: s["start"])))
+    print("subtitle words", rec["subtitle_words"], "unmuted", len(rec["unmuted"]))
+    Path(a.output).write_text(json.dumps({"segments": segs, "targets": [
+        {"id": t.id, "label": t.label, "timing": t.timing, "word": t.word, "start": t.start, "end": t.end}
+        for t in targets]}, indent=1), encoding="utf-8")
+
+
 def _bar(db: float) -> str:
     return "#" * int(max(0.0, db + 60) / 2.5)
 
@@ -121,48 +157,66 @@ def cmd_show(a) -> None:
 
 
 def cmd_mutetest(a) -> None:
-    """For each truth word: silence [start, end] in a +-4 s window of the mix (and of the centre) and
-    ask Whisper whether the word is still there; also the window unmuted (control)."""
+    """For each truth word (and each alternative interval of an unsure one): silence the interval in a
+    window of the mix and count how often Whisper still hears the word inside the word's region
+    (default: the interval +-1 s), against the same window unmuted (control). An interval holds the
+    word when muting it lowers the count."""
     from cleanfilter.closepass import whisper_windows, related
     truth = json.loads(Path(a.truth).read_text(encoding="utf-8"))
     rows = [r for r in truth["words"] if r["film"] == a.film]
+    if a.ids:
+        keep = {x for x in a.ids.split(",")}
+        rows = [r for r in rows if str(r["id"]) in keep]
     audio = closepass.FilmAudio(Path(a.mix), Path(a.fc) if a.fc else None)
     wl = WordList.load(None, None)
 
     class Muted:
+        """Hands out window k with cut k silenced (whisper_windows asks for the windows in order)."""
         def __init__(self, base, cuts):
-            self.base, self.cuts = base, cuts
+            self.base, self.cuts, self.k = base, cuts, 0
             self.has_centre = base.has_centre
             self.duration = base.duration
 
         def window(self, s, e, ch="mix"):
             x = self.base.window(s, e, ch).copy()
-            for (ma, mb) in self.cuts:
-                i0, i1 = int(max(0, (ma - s)) * 16000), int(max(0, (mb - s)) * 16000)
-                x[i0:i1] = 0
+            ma, mb = self.cuts[self.k]
+            self.k += 1
+            i0, i1 = int(max(0.0, ma - s) * 16000), int(max(0.0, mb - s) * 16000)
+            x[i0:i1] = 0
             return x
-    wins, keys = [], []
+
+    tests = []  # (row, tag, interval, region)
     for r in rows:
-        a0, b0 = r["start"] - 4.0, r["end"] + 4.0
-        wins.append((a0, b0, "mix"))
-        keys.append((r["id"], "control"))
-    res_c = whisper_windows(audio, wins, backend=a.backend, model=a.model)
+        ivs = [("truth", (r["start"], r["end"]))] if r.get("start") is not None else []
+        ivs += [(f"alt{k}", tuple(x)) for k, x in enumerate(r.get("alts", []))]
+        allx = [x for _, x in ivs]
+        region = tuple(r.get("region") or (min(x[0] for x in allx) - 1.0, max(x[1] for x in allx) + 1.0))
+        for tag, iv in ivs:
+            tests.append((r, tag, iv, region))
+    win = lambda reg: (reg[0] - 3.0, reg[1] + 3.0, a.channel)
+
+    def heard(ws, r, region):
+        return [(round(h["start"], 2), h["label"]) for h in match_words(ws, wl, 0, 0)
+                if h["end"] >= region[0] and h["start"] <= region[1]
+                and (h["matched"] == r["entry"] or related(h["label"], r["label"]))]
+    regions = list(dict.fromkeys((str(r["id"]), reg) for r, _, _, reg in tests))
+    res_c = whisper_windows(audio, [win(reg) for _, reg in regions], backend=a.backend, model=a.model)
+    ctl = {k: res_c[i] for i, k in enumerate(regions)}
+    res_m = whisper_windows(Muted(audio, [iv for _, _, iv, _ in tests]), [win(reg) for _, _, _, reg in tests],
+                            backend=a.backend, model=a.model)
     out = []
-    muted = Muted(audio, [(r["start"], r["end"]) for r in rows])
-    res_m = whisper_windows(muted, wins, backend=a.backend, model=a.model)
-    for k, r in enumerate(rows):
-        def heard(ws):
-            return [(round(h["start"], 2), h["label"]) for h in match_words(ws, wl, 0, 0)
-                    if h["end"] >= r["start"] - 1.0 and h["start"] <= r["end"] + 1.0
-                    and (h["matched"] == r["entry"] or related(h["label"], r["label"]))]
-        out.append({"id": r["id"], "label": r["label"], "control": heard(res_c[k]), "muted": heard(res_m[k])})
+    for (r, tag, iv, reg), wm in zip(tests, res_m):
+        c = heard(ctl[(str(r["id"]), reg)], r, reg)
+        m = heard(wm, r, reg)
+        out.append({"id": r["id"], "label": r["label"], "test": tag, "interval": list(iv), "region": list(reg),
+                    "control": c, "muted": m, "holds": len(m) < len(c), "unheard": not c})
+        print(f"#{r['id']} {r['label']!r} {tag} {iv[0]:.2f}-{iv[1]:.2f}: control {len(c)} muted {len(m)}"
+              f" -> {'HOLDS' if len(m) < len(c) else ('NOT HEARD IN CONTROL' if not c else 'still heard')} {m}")
+        sys.stdout.flush()
     Path(a.output).write_text(json.dumps(out, indent=1), encoding="utf-8")
-    ctl = sum(1 for o in out if o["control"])
-    still = sum(1 for o in out if o["muted"])
-    print(f"{len(out)} words: heard in control {ctl}, still heard with the truth interval silenced {still}")
-    for o in out:
-        if o["muted"]:
-            print("  still heard:", o)
+    t = [o for o in out if o["test"] == "truth"]
+    print(f"{len(t)} truth intervals: hold {sum(o['holds'] for o in t)}, not heard in control "
+          f"{sum(o['unheard'] for o in t)}, still heard {sum(1 for o in t if not o['holds'] and not o['unheard'])}")
 
 
 def covers(seg_list, a, b):
@@ -227,10 +281,22 @@ def main() -> None:
     q.add_argument("--fc")
     q.add_argument("--truth", required=True)
     q.add_argument("--film", required=True)
+    q.add_argument("--ids")
+    q.add_argument("--channel", default="mix", choices=("mix", "fc"))
     q.add_argument("--backend", default="whispercpp")
     q.add_argument("--model", default="large-v3-turbo")
     q.add_argument("-o", "--output", required=True)
     q.set_defaults(func=cmd_mutetest)
+    q = sp.add_parser("redecide")
+    q.add_argument("evidence")
+    q.add_argument("--mix", required=True)
+    q.add_argument("--fc")
+    q.add_argument("--no-steady", action="store_true")
+    for k in ("agree_tol", "pad_before", "pad_after", "bracket_pad", "ctc_ok", "line_margin", "steady_pad"):
+        q.add_argument("--" + k.replace("_", "-"), dest=k, type=float)
+    q.add_argument("-o", "--output", required=True)
+    q.set_defaults(func=cmd_redecide)
+
     q = sp.add_parser("metrics")
     q.add_argument("--truth", required=True)
     q.add_argument("--film", required=True)
