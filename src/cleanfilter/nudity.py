@@ -8,6 +8,7 @@ a "blur".
 from __future__ import annotations
 
 import functools
+import json
 import os
 import shutil
 import subprocess
@@ -308,19 +309,20 @@ NVDEC_MIN_CC = {"hevc": (7, 5), "vp9": (7, 5), "av1": (8, 0)}
 
 @functools.lru_cache(maxsize=32)
 def _video_dims(video: str) -> tuple[int, int]:
-    probe = subprocess.run(
+    # JSON output: an .m2ts lists every stream twice in csv mode (once inside its program)
+    out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "csv=p=0", video], check=True, capture_output=True, text=True).stdout.strip()
-    w, h = (int(x) for x in probe.split(",")[:2])
-    return w, h
+         "-of", "json", video], check=True, capture_output=True, text=True).stdout
+    s = (json.loads(out).get("streams") or [{}])[0]
+    return int(s["width"]), int(s["height"])
 
 
 def _video_codec(video: Path) -> str | None:
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name",
-             "-of", "csv=p=0", str(video)], check=True, capture_output=True, text=True).stdout.strip()
-        return out.splitlines()[0].strip() if out else None
+             "-of", "json", str(video)], check=True, capture_output=True, text=True).stdout
+        return (json.loads(out).get("streams") or [{}])[0].get("codec_name")
     except Exception:
         return None
 
