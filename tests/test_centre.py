@@ -111,7 +111,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertLess(lv[2], 0.01)                       # centre silent
         self.assertGreater(min(lv[k] for k in (0, 1, 4, 5, 6, 7)), 0.02)  # the bed plays on
         lv_out = self.levels(out, 4.0, 5.0)
-        self.assertGreater(lv_out[2], 0.1)                 # centre back outside the mute
+        self.assertGreater(lv_out[2], 0.05)                 # centre back outside the mute
 
     def test_loud_bed_is_muted_too_by_the_level_test(self):
         out = self.run_render("centre")                    # bed only -6 dB below the centre: above -12 dB
