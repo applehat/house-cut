@@ -53,6 +53,15 @@ def transcribe(wav: Path, model: str, vad=True):
                    "transcribe_s": meta["transcribe_s"]}
 
 
+def pad_end(word_end, pad_after, next_start):
+    """Experiment (negative result, see docs/multipass-report.md): stop the end padding where the next
+    word starts. It made the leaks much worse, so the product does not do this."""
+    end = word_end + pad_after
+    if next_start is not None and next_start >= word_end - 1e-6:
+        end = min(end, max(word_end + min(pad_after, 0.12), next_start + 0.05))
+    return end
+
+
 def hits_of(words, wl):
     return merge(match_words(words, wl, PAD_B, PAD_A), gap=0.05)
 
@@ -126,7 +135,6 @@ def main():
             print("muted-pass hits", len(r["hits"]), r["info"])
         elif step.startswith("padg:"):
             # padg:0.08:0.4 -- as pad:, but the end padding stops where the next word starts (pad_end)
-            from cleanfilter.profanity import pad_end
             pb, pa = (float(x) for x in step.split(":")[1:3])
             base = jload(work / "pass-baseline.json")
             starts = sorted(w[0] for w in base["words"])

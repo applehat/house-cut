@@ -134,5 +134,16 @@ class CliFlagTests(unittest.TestCase):
         self.assertEqual((b.fix, b.verify_rounds), (True, 2))
 
 
+
+class PaddingDefaultTests(unittest.TestCase):
+    def test_end_padding_default_is_0_4(self):
+        import inspect
+        from cleanfilter import cli
+        sig = inspect.signature(P.detect)
+        self.assertEqual((sig.parameters["pad_before"].default, sig.parameters["pad_after"].default), (0.08, 0.40))
+        a = cli.build_parser().parse_args(["analyze", "v.mkv"])
+        self.assertEqual((a.pad_before, a.pad_after), (0.08, 0.40))
+
+
 if __name__ == "__main__":
     unittest.main()

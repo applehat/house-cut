@@ -25,9 +25,10 @@ def main():
     print(f"{'padding':>12} {'leaks':>6} {'start':>6} {'end':>5} {'inside':>7} {'muted s':>8} {'neighbour words':>16}")
     rows = []
     starts = sorted(w[0] for w in words)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
     from bisect import bisect_left
-    from cleanfilter.profanity import pad_end
+    from multipass import pad_end
     for p in sorted(work.glob("pass-pad-*.json")) + sorted(work.glob("pass-padg-*.json")) + [work / "pass-muted.json"]:
         if not p.exists():
             continue

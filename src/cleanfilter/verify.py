@@ -22,7 +22,7 @@ from .segments import merge, read_json, write_json
 SCHEMA = "cleanfilter-verify"
 NEAR = 1.5          # a word this close to a mute (seconds) belongs to that mute
 KEEP_GRACE = 0.5    # a word this close to a kept segment is the reviewer's choice
-PAD_BEFORE, PAD_AFTER = 0.08, 0.12  # the padding a fix puts around the word it heard
+PAD_BEFORE, PAD_AFTER = 0.08, 0.40  # the padding a fix puts around the word it heard
 MAX_WIDEN = 4.0     # a mute that would grow beyond this many seconds gets a separate segment instead
 
 
