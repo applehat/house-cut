@@ -151,6 +151,38 @@ def cmd_detect_scenes(a) -> int:
     return 0
 
 
+def cmd_detect_crude(a) -> int:
+    from . import crude
+    src = Path(a.input)
+    words = cues = None
+    video = None
+    if src.suffix.lower() in (".srt", ".vtt"):
+        from .subtitles import parse_cues
+        cues = parse_cues(src.read_text(encoding="utf-8", errors="replace"))
+    elif src.suffix.lower() == ".json":
+        data = read_json(src)
+        words = data.get("words")  # a profanity JSON from Whisper (--keep-detector-json)
+        if a.subs:
+            from .subtitles import parse_cues
+            cues = parse_cues(Path(a.subs).read_text(encoding="utf-8", errors="replace"))
+        else:
+            cues = []
+    else:
+        video = src
+        if a.subs:
+            from .subtitles import parse_cues
+            cues = parse_cues(Path(a.subs).read_text(encoding="utf-8", errors="replace"))
+    res = crude.detect(video, words=words, cues=cues, wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
+                       device=a.device, mute_threshold=a.mute_threshold, review_threshold=a.review_threshold)
+    out = Path(a.output) if a.output else src.with_name(f"{src.stem}.crude.json")
+    write_json(out, res)
+    i = res["info"]
+    print(f"[crude] {src.name}: {i['segments']} crude-sentence segments ({i['muted']} muted) from "
+          f"{i['lines']['transcript']} transcript + {i['lines']['subtitles']} subtitle lines in {i['elapsed_s']}s -> {out}",
+          file=sys.stderr)
+    return 0
+
+
 def analyze_one(video: Path, a) -> Path:
     from . import profanity, nudity, review
     t0 = time.time()
@@ -210,10 +242,26 @@ def analyze_one(video: Path, a) -> Path:
         if a.keep_detector_json:
             write_json(wd / f"{video.stem}.scenes.json", sc)
         analysis["elapsed_s"] = round(time.time() - t0, 2)
+    cr = None
+    if getattr(a, "crude", False):
+        from . import crude, media as _media
+        cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
+                          tiers=_tiers(a.tiers), device=a.device,
+                          duration=float((prof or nud or {}).get("duration") or 0) or _media.duration(video))
+        ci = cr["info"]
+        print(f"[crude] {video.name}: {ci['segments']} crude-sentence segments ({ci['muted']} muted, "
+              f"rest review-only) from {ci['lines']['transcript']} transcript + {ci['lines']['subtitles']} "
+              f"subtitle lines in {ci['elapsed_s']}s", file=sys.stderr, flush=True)
+        if a.keep_detector_json:
+            write_json(wd / f"{video.stem}.crude.json", cr)
+        analysis["elapsed_s"] = round(time.time() - t0, 2)
     doc = review.build(video, prof, nud, analysis)
     if sc is not None:
         from . import scenes
         scenes.merge_into_review(doc, sc["segments"], sc["info"])
+    if cr is not None:
+        from . import crude
+        crude.merge_into_review(doc, cr["segments"], cr["info"])
     rd = review_dir(a.review_dir) or wd
     rd.mkdir(parents=True, exist_ok=True)
     rp = review.review_path_for(video, rd)
@@ -312,8 +360,9 @@ def cmd_render(a) -> int:
                  force=a.overwrite, dry_run=a.dry_run, encoder=a.encoder, out_codec=a.codec,
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
                  blur_margin=a.blur_margin, subtitles=not a.no_subtitles, mask_subs=not a.no_mask_subs,
-                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
-                 force_unapproved=a.force)
+                 wordlist=wordlist_path(a.wordlist),
+                 tiers=None if (a.tiers or "default").strip().lower() == "default" else _tiers(a.tiers),
+                 force_unapproved=a.force, subtitle_style=a.subtitle_style, substitutions=a.substitutions)
     if a.dry_run:
         print(res["command"])
         _print({k: v for k, v in res.items() if k != "command"})
@@ -322,7 +371,8 @@ def cmd_render(a) -> int:
           f"mutes={res['mutes']} cuts={res['skips']} blurs={res['blurs']})", file=sys.stderr)
     for s in res["subtitles"]:
         print(f"  subs {s['origin']}: {s['input_cues']} cues, dropped {s['dropped_in_cut']}, "
-              f"clipped {s['clipped']}, masked {s['masked_words']}", file=sys.stderr)
+              f"clipped {s['clipped']}, cleaned {s['masked_words']} words ({s.get('style', '-')}), "
+              f"kept {s.get('kept_words', 0)}, sentences {s.get('sentences_replaced', 0)}", file=sys.stderr)
     for s in res["sidecars"]:
         print(f"  sidecar {s}", file=sys.stderr)
     if a.report:
@@ -492,6 +542,17 @@ def build_parser() -> argparse.ArgumentParser:
     common_paths(q)
     q.set_defaults(func=cmd_detect_scenes)
 
+    q = sp.add_parser("detect-crude", help="flag sexual/crude lines (local text model) in a video, .srt or Whisper JSON")
+    q.add_argument("input", help="video file, .srt/.vtt subtitle file, or profanity JSON with Whisper words")
+    q.add_argument("-o", "--output")
+    q.add_argument("--subs", help="subtitle file to score as well (with a video or JSON input)")
+    q.add_argument("--wordlist")
+    q.add_argument("--tiers", default="default")
+    q.add_argument("--mute-threshold", type=float, default=0.5)
+    q.add_argument("--review-threshold", type=float, default=0.25)
+    q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    q.set_defaults(func=cmd_detect_crude)
+
     q = sp.add_parser("analyze", help="run detectors and write <video>.cleanfilter.json (status pending_review)")
     q.add_argument("video", help="video file or folder")
     q.add_argument("--recursive", action="store_true")
@@ -504,6 +565,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--scenes", action=argparse.BooleanOptionalAction, default=False,
                    help="sex-scene detection with a zero-shot image model (default: off; experimental)")
     q.add_argument("--scene-prompts", help="prompt file (default: $CLEANFILTER_CONFIG/scene-prompts.txt)")
+    q.add_argument("--crude", action=argparse.BooleanOptionalAction, default=False,
+                   help="crude-sentence filter: flag sexual/crude lines with a local text model "
+                        "(default: off; experimental)")
     prof_opts(q)
     nud_opts(q, prefix=True)
     common_paths(q)
@@ -547,8 +611,14 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--blur-margin", type=float, default=0.15)
     q.add_argument("--no-subtitles", action="store_true")
     q.add_argument("--no-mask-subs", action="store_true")
-    q.add_argument("--tiers", default="default")
+    q.add_argument("--tiers", default="default",
+                   help="wordlist tiers for subtitle cleaning (default: the tiers the film was analysed with)")
     q.add_argument("--wordlist")
+    q.add_argument("--subtitle-style", choices=["stars", "clean", "playful", "remove"],
+                   help="how muted words look in subtitles (default: the film's review setting, else "
+                        "$CLEANFILTER_SUBTITLE_STYLE, else stars)")
+    q.add_argument("--substitutions",
+                   help="substitution map for clean/playful subtitles (default: $CLEANFILTER_CONFIG/subtitle-substitutions.txt)")
     q.add_argument("--report", help="write render report JSON here")
     q.set_defaults(func=cmd_render)
 

@@ -233,6 +233,9 @@ class JobQueue:
                 if line.startswith("[scenes"):
                     self._scenes_progress(job, line)
                     return
+                if line.startswith("[crude] "):
+                    self._crude_progress(job, line)
+                    return
                 if "[profanity]" in low:
                     job.stage = "profanity done"
                     job.progress = max(job.progress, 55.0)
@@ -257,6 +260,23 @@ class JobQueue:
                 elif "[render]" in line.lower():
                     job.stage = "finalizing"
                     job.progress = max(job.progress, 98.0)
+
+    @staticmethod
+    def _crude_progress(job: Job, line: str) -> None:
+        """Stage for crude.detect lines (optional, seconds long; runs before writing the review)."""
+        rest = line[len("[crude] "):]
+        pct = re.search(r":\s*(\d+)%", rest)
+        if rest.startswith("downloading model"):
+            job.stage = "crude sentences (downloading model" + (f" {pct.group(1)}%" if pct else "") + ")"
+        elif rest.startswith("reading subtitles"):
+            job.stage = "crude sentences (reading subtitles)"
+        elif rest.startswith("scoring"):
+            job.stage = "crude sentences (" + rest + ")"
+        elif "crude-sentence segments" in rest:
+            job.stage = "crude sentences done"
+        else:
+            return
+        job.progress = max(job.progress, SCENES_BAND[1])
 
     @staticmethod
     def _scenes_progress(job: Job, line: str) -> None:
