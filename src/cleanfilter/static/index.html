@@ -37,9 +37,9 @@
   header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 16px;
-    padding: 12px 20px;
+    padding: 12px max(20px, calc((100% - 1240px) / 2));
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     position: sticky;
@@ -50,7 +50,7 @@
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
   .brand-logo { width: 26px; height: 26px; display: block; }
   .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
-  nav { display: flex; gap: 6px; }
+  nav { display: flex; gap: 6px; margin-right: auto; }
   .tab-btn {
     background: transparent; color: var(--muted); border: 1px solid transparent;
     padding: 7px 14px; border-radius: var(--radius); cursor: pointer; font-size: 14px; font-weight: 500;
