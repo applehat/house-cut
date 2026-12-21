@@ -299,3 +299,4 @@ main:has(#view-review.active) { max-width: 1560px; }
 .rv-check-w { font-weight: 600; }
 .rv-check-n { flex: 1 1 140px; margin: 0; }
 #rvCheckList { max-height: 260px; overflow-y: auto; }
+.rv-check .subtext { word-break: normal; overflow-wrap: anywhere; }

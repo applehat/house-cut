@@ -427,7 +427,8 @@ class JobQueue:
                 job.status = "error"
                 job.stage = "failed"
                 job.finished_at = _iso_now()
-                last = job.logs[-1] if job.logs else f"exit code {rc}"
+                shown = [x for x in job.logs if not x.startswith("[verify-result]")]
+                last = shown[-1] if shown else f"exit code {rc}"
                 job.error = f"Command failed (exit {rc}): {last}"
             return
 
