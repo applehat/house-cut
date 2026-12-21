@@ -88,12 +88,17 @@ DEFAULT_MODEL = "qwen3-4b"
 
 SYSTEM_PROMPT = (
     "You write the short card shown on a family TV when a scene is skipped from a film. "
-    "From the dialogue of the skipped part, tell the viewer in one or two short, plain sentences "
-    "what they missed for the story: who is involved, what changes between them, time passing, "
-    "decisions, or where they go next. Use the character names you are given when it is clear who "
-    "is involved. The card must suit young children: never mention or hint at sex, bed, nudity, "
-    "bodies, undressing, strip clubs, drugs or swearing, and do not quote the dialogue. "
-    "Write in the present tense. Reply with the sentences only."
+    "You get the dialogue from before the skipped part, the dialogue inside the skipped part, and "
+    "the dialogue after it. Tell the viewer in one short, plain sentence (at most 20 words) what happens in the "
+    "skipped part, for the story: who is involved, what changes between them, time passing, or where "
+    "they go. State only what the dialogue clearly supports. Use a name only if it is in the list of "
+    "names you are given and the dialogue makes clear that person is in the skipped part; otherwise "
+    "say 'they', 'the couple' or 'he'/'she'. Do not invent names, places, jobs or events, and do not "
+    "turn a word from the dialogue into a name. Do not say who says which line. If the skipped part has little dialogue (mostly "
+    "music), describe it briefly as a montage, for example 'A montage of the two of them over a "
+    "year together.' The card must suit young children: never mention or hint at sex, bed, nudity, "
+    "bodies, undressing, strip clubs, drugs or swearing, and do not quote the dialogue. Write in the "
+    "present tense. Reply with the sentences only."
 )
 
 # Words that must never appear on a card (in addition to the profanity list).
@@ -274,7 +279,7 @@ def load_model(key: str | None = None, device: str = "auto", log=sys.stderr) -> 
 _TAGS = re.compile(r"<[^>]+>|\{[^}]*\}")
 _SOUND = re.compile(r"[\(\[][^\)\]]*[\)\]]")
 _SPEAKER = re.compile(r"^\s*-\s*|^\s*([A-Z][A-Za-z.' ]{1,20}):\s*", re.M)
-_COMMON = set("""I I'm I'll I've I'd A An The And But Or So Oh Ah Uh Um Hey Yeah Yes No Okay Ok Well What Who Why
+_COMMON = set("""Huh Hmm Whoa Wow Ooh Aww Ugh Ew Yay Yep Nope Nah Uh-oh I I'm I'll I've I'd A An The And But Or So Oh Ah Uh Um Hey Yeah Yes No Okay Ok Well What Who Why
 How Where When Is Are Was Were Do Does Did Don't Can Could Would Should Will It It's That This There
 Here Then Now Just Please Thanks Thank You Your We Our They He She His Her My Me Mr Mrs Ms Miss Sir
 Happy Day Year New Not Let Come Go Look Wait Stop Sorry Good God Lord Man Woman Boy Girl Baby
@@ -321,26 +326,53 @@ def dialogue_in(cues: list[dict], start: float, end: float, wl=None) -> list[str
     return out
 
 
-def names_near(cues: list[dict], start: float, end: float, window: float = 300.0, limit: int = 6) -> list[str]:
-    """Character names heard around a span: SDH speaker labels ("Vanessa: ...") and capitalised
-    words that are not at the start of a sentence, seen at least twice within `window` seconds."""
+_FAMILY = {"Daddy", "Mommy", "Mom", "Mum", "Dad", "Papa", "Mama", "Uncle", "Uncles", "Aunt", "Auntie",
+           "Grandma", "Grandpa", "Granny", "Honey", "Sweetie", "Darling", "Dude", "Bro", "Buddy", "Mister"}
+_NUMBERS = set("One Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Twenty Hundred Thousand "
+               "First Second Third Last Next Every All Some Any Many Much More Most Only Also Even Still".split())
+
+
+def _context_text(cues: list[dict], a: float, b: float) -> list[str]:
+    """Raw (tag-free) cue texts overlapping [a, b]."""
+    return [_TAGS.sub("", str(c.get("text", ""))) for c in cues if float(c["end"]) > a and float(c["start"]) < b]
+
+
+def names_in(texts: list[str]) -> list[str]:
+    """Character names in a stretch of dialogue: SDH speaker labels ("Vanessa: ..."), and
+    capitalised words seen at least twice and never written in lower case there ("Merchandise?"
+    / "merchandise" is not a name; "Hollywood" said once is not taken)."""
     from collections import Counter
     cnt: Counter = Counter()
-    for c in cues:
-        a, b = float(c["start"]), float(c["end"])
-        if b < start - window or a > end + window / 3:
-            continue
-        near = 3 if (b > start - 90 and a < end + 30) else 1   # names close to the span count more
-        text = _TAGS.sub("", str(c.get("text", "")))
+    labels: set[str] = set()
+    lower: set[str] = set()
+    mid: set[str] = set()
+    for text in texts:
         for m in _SPEAKER.finditer(text):
-            if m.group(1) and m.group(1).strip().lower() not in _ROLES:
-                cnt[m.group(1).strip()] += 2 * near
+            g = (m.group(1) or "").strip()
+            if g and g.lower() not in _ROLES and g.split()[0] not in _COMMON:
+                labels.add(g.split()[0])
         body = _SOUND.sub(" ", _SPEAKER.sub("", text))
-        for m in re.finditer(r"(?<![.!?:\n]\s)(?<!^)\b([A-Z][a-z]{2,})\b", body):
-            w = m.group(1)
-            if w not in _COMMON and w.lower() not in _ROLES:
-                cnt[w] += near
-    return [w for w, n in cnt.most_common(limit * 2) if n >= 2][:limit]
+        for w in re.findall(r"[A-Za-z][a-z']+", body):
+            if w[0].islower():
+                lower.add(w.lower())
+        for m in re.finditer(r"\b[A-Z][a-z]{2,}\b", body):
+            w = m.group(0)
+            cnt[w] += 1
+            if re.search(r"[A-Za-z0-9,;]\s*$", body[:m.start()]):   # mid-sentence, not after . ! ? or at the start
+                mid.add(w)
+    skip = _COMMON | _FAMILY | _NUMBERS
+    names = [w for w, n in cnt.most_common() if n >= 2 and w in mid and w not in skip
+             and w.lower() not in lower and w.lower() not in _ROLES]
+    for lab in labels:
+        if lab not in names and lab not in skip:
+            names.append(lab)
+    return names
+
+
+def names_near(cues: list[dict], start: float, end: float, window: float = 180.0, after_s: float = 120.0,
+               limit: int = 8) -> list[str]:
+    """names_in() over the dialogue from `window` s before the span to `after_s` after it."""
+    return names_in(_context_text(cues, start - window, end + after_s))[:limit]
 
 
 def film_title(video_name: str | None) -> str:
@@ -354,21 +386,117 @@ def film_title(video_name: str | None) -> str:
 
 
 def build_user_prompt(title: str, seconds: float, before: list[str], inside: list[str], after: list[str],
-                      names: list[str] | None = None) -> str:
+                      names: list[str] | None = None, avoid: list[str] | None = None) -> str:
     from .cutplan import fmt_skipped
     parts = []
     if title:
         parts.append(f"Film: {title}")
-    if names:
-        parts.append("Character names heard around this part: " + ", ".join(names))
-    parts.append(f"Length of the skipped part: {fmt_skipped(seconds)}")
+    parts.append("Names you may use: " + (", ".join(names) if names else "none (do not name anyone)"))
+    words = sum(len(x.split()) for x in inside)
+    sparse = words < max(12.0, seconds * 0.8)
+    parts.append(f"The skipped part lasts {fmt_skipped(seconds)} and has {len(inside)} lines of dialogue"
+                 + (" (it is mostly music, probably a montage)." if sparse else "."))
     if before:
-        parts.append("Dialogue just before (not skipped):\n" + "\n".join(f"- {x}" for x in before))
-    parts.append("Dialogue in the skipped part:\n" + "\n".join(f"- {x}" for x in inside))
+        parts.append("=== DIALOGUE BEFORE THE SKIPPED PART (the viewer sees this) ===\n" + "\n".join(before))
+    parts.append("=== DIALOGUE INSIDE THE SKIPPED PART (summarise this) ===\n" + "\n".join(inside))
     if after:
-        parts.append("Dialogue just after (not skipped):\n" + "\n".join(f"- {x}" for x in after))
-    parts.append("Write the card text now: one or two short sentences about what happens in the skipped part.")
+        parts.append("=== DIALOGUE AFTER THE SKIPPED PART (the viewer sees this) ===\n" + "\n".join(after))
+    ask = "Write the card text now: one short sentence about what happens in the skipped part only."
+    if avoid:
+        ask += " Do not use these words: " + ", ".join(avoid) + "."
+    parts.append(ask)
     return "\n\n".join(parts)
+
+
+# ------------------------------------------------------------------ grounding check
+_STOP = set("""a an the and or but so of to in on at by for with from into onto over under about after before
+during while as than then there here this that these those it its they them their he him his she her
+hers we us our you your i me my is are was were be been being has have had do does did can could will
+would should may might must not no nor all any both each few more most other some such only own same
+too very just also again once out up down off now when where why how what who whom which while until
+one two three four five six seven eight nine ten first second last next new old other another every
+very really still even ever never always""".split())
+# words a card may use without them being in the dialogue (they describe, they do not add facts)
+_GENERIC = set("""montage scene scenes moment moments time times together year years month months week weeks
+day days night nights evening morning later soon long short while life lives love loves loving loved
+couple pair two both friend friends relationship each another people person someone everyone
+spend spends spending spent share shares sharing shared celebrate celebrates celebrating celebration
+celebrations holiday holidays happy happily fun funny laugh laughs laughing joke jokes joking smile
+smiles smiling talk talks talking chat chats tell tells telling say says saying ask asks asking meet
+meets meeting get gets getting go goes going come comes coming keep keeps keeping look looks looking
+find finds finding search searches searching watch watches watching wait waits waiting try tries
+trying grow grows growing closer close become becomes becoming feel feels feeling start starts
+starting continue continues continuing make makes making take takes taking enjoy enjoys enjoying
+show shows showing play plays playing hope hopes many several various different special together
+playful playfully lively busy crowded loud quiet music song songs dance dancing party room place
+""".split())
+
+
+_PLACE_OK = {"crowd", "middle", "end", "meantime", "time", "love", "moment", "turn", "front", "search", "hope"}
+
+
+def _stem(w: str) -> str:
+    w = w.lower().strip("'")
+    for suf in ("ings", "ing", "edly", "ed", "ies", "es", "s", "ly"):
+        if w.endswith(suf) and len(w) - len(suf) >= 4:
+            return w[: len(w) - len(suf)][:6]
+    return w[:6]
+
+
+def _words(text: str) -> list[str]:
+    return [re.sub(r"'s$", "", w) for w in re.findall(r"[A-Za-z][A-Za-z']+", text.replace("\u2019", "'"))]
+
+
+def grounded(text: str, source: list[str], names: list[str], inside: list[str] | None = None) -> tuple[bool, str, list[str]]:
+    """Does the summary only use names and key words that the dialogue supports?
+
+    * a capitalised word must be an allowed name, or written capitalised in the skipped part's
+      own dialogue ("Happy Valentine's day" allows Valentine's), or a common word such as a
+      holiday said there; "Irony" from "call her irony" and "Hollywood" said before the cut fail;
+    * at most one content word (4+ letters, not a generic describing word) may be missing from
+      the dialogue around and inside the cut.
+    Returns (ok, reason, offending words)."""
+    src_words = _words(" ".join(source))
+    in_words = _words(" ".join(inside if inside is not None else source))
+    in_caps = {w for w in in_words if w[0].isupper()}
+    in_lower = {w.lower() for w in in_words}
+    src_lower = {w.lower() for w in src_words}
+    src_stems = {_stem(w) for w in src_words}
+    allowed = {n.lower() for n in names}
+    bad_names, bad_words, bad_places = [], [], []
+    for sent in re.findall(r"[^.!?]+[.!?]*", text):
+        toks = re.findall(r"[A-Za-z][A-Za-z']*", sent)
+        for i, w in enumerate(toks):
+            # a place ("in the theater", "at a party") must come from the dialogue
+            prev = [t.lower() for t in toks[max(0, i - 3):i]]
+            if (w[0].islower() and len(w) >= 4 and w.lower() not in _STOP and w.lower() not in _PLACE_OK
+                    and any(p in ("in", "at", "into", "inside") for p in prev[-3:-1] + prev[-1:])
+                    and (prev[-1:] and prev[-1] in ("the", "a", "an", "in", "at", "into", "inside", "their", "his", "her"))):
+                if w.lower() not in src_lower and _stem(w) not in src_stems:
+                    bad_places.append(w.lower())
+                    continue
+            base = re.sub(r"'s$", "", w)
+            lw = base.lower()
+            if base[0].isupper() and (i > 0 or lw not in _STOP | _GENERIC):
+                if lw in allowed or base in in_caps:
+                    continue
+                if lw in _STOP or (i == 0 and lw in _GENERIC):
+                    continue
+                if base in _COMMON and lw in in_lower:    # "New Year" from "happy new year"
+                    continue
+                if i == 0 and lw in src_lower and lw not in {x.lower() for x in src_words if x[0].isupper()}:
+                    continue                              # an ordinary word that starts the sentence
+                bad_names.append(base)
+            elif len(lw) >= 4 and lw not in _STOP and lw not in _GENERIC:
+                if lw not in src_lower and _stem(lw) not in src_stems:
+                    bad_words.append(lw)
+    if bad_places:
+        return False, "place not in the dialogue: " + ", ".join(dict.fromkeys(bad_places)), list(dict.fromkeys(bad_places))
+    if bad_names:
+        return False, "names not in the dialogue: " + ", ".join(dict.fromkeys(bad_names)), list(dict.fromkeys(bad_names))
+    if len(bad_words) > 1:
+        return False, "words not in the dialogue: " + ", ".join(dict.fromkeys(bad_words)), list(dict.fromkeys(bad_words))
+    return True, "", []
 
 
 def tidy(text: str, max_sentences: int = 2, max_chars: int = 170) -> str:
@@ -376,7 +504,14 @@ def tidy(text: str, max_sentences: int = 2, max_chars: int = 170) -> str:
     t = t.strip().split("\n\n")[0]
     t = re.sub(r"^\s*(card( text)?|summary|answer)\s*:\s*", "", t, flags=re.I)
     t = re.sub(r"\s+", " ", t).strip().replace("\u2019", "'").replace("\u2018", "'")
-    t = re.sub(r"[\"\u201c\u201d]", "", t).strip("' ")
+    t = re.sub(r"[\u201c\u201d]", '"', t).strip()
+    if len(t) > 1 and t[0] in "\"'" and t[-1] in "\"'" and t[0] == t[-1]:   # the whole answer in quotes
+        t = t[1:-1].strip()
+    m = re.match(r'^"([^"]+[.!?])"\s*(.*)$', t)                    # the first sentence in quotes
+    if m:
+        t = f"{m.group(1)} {m.group(2)}".strip()
+    if t.count('"') % 2:                                          # an unbalanced quote: drop them all
+        t = t.replace('"', "")
     sents = re.findall(r"[^.!?]+[.!?]+", t) or ([t] if t else [])
     out = ""
     for s in sents[:max_sentences]:
@@ -402,11 +537,15 @@ def is_safe(text: str, wl=None) -> tuple[bool, str]:
 
 
 def summarize(cues: list[dict], start: float, end: float, video_name: str | None = None, wl=None,
-              model: str | None = None, device: str = "auto", context_s: float = 20.0,
-              allow_download: bool = True, log=sys.stderr) -> dict:
+              model: str | None = None, device: str = "auto", before_s: float = 180.0, after_s: float = 120.0,
+              max_before: int = 20, max_after: int = 12, allow_download: bool = True, log=sys.stderr) -> dict:
     """Card text for the span [start, end] from dialogue cues (subtitle cues or transcript
     segments: dicts with start, end, text). Returns {"text", "source", ...}; source is "model" or
-    "fallback" (text is then "" and the renderer prints the plain card)."""
+    "fallback" (text is then "" and the renderer prints the plain card).
+
+    The model sees up to `before_s` s of dialogue before and `after_s` s after the cut, separated
+    from the skipped part, and only names found in that text. An answer with a name or key word
+    the dialogue does not contain is retried once with those words banned, then dropped."""
     from .cutplan import FALLBACK_TEXT
     inside = dialogue_in(cues, start, end, wl)
     res: dict = {"text": "", "source": "fallback", "fallback": FALLBACK_TEXT, "dialogue_lines": len(inside)}
@@ -417,23 +556,41 @@ def summarize(cues: list[dict], start: float, end: float, video_name: str | None
     if not is_installed(key) and not (allow_download and download_enabled()):
         res["reason"] = f"summary model {key} not installed"
         return res
-    before = dialogue_in(cues, max(0.0, start - context_s), start, wl)[-4:]
-    after = dialogue_in(cues, end, end + context_s, wl)[:3]
-    user = build_user_prompt(film_title(video_name), end - start, before, inside, after,
-                             names_near(cues, start, end))
+    before = dialogue_in(cues, max(0.0, start - before_s), start, wl)[-max_before:]
+    after = dialogue_in(cues, end, end + after_s, wl)[:max_after]
+    names = names_near(cues, start, end, before_s, after_s)
+    source = _context_text(cues, start - before_s, end + after_s)
+    title = film_title(video_name)
+    res["names"] = names
     try:
         lm = load_model(key, device, log)
-        raw, stats = lm.generate(SYSTEM_PROMPT, user)
     except Exception as e:  # missing weights, offline, bad export... never block the review
         res["reason"] = f"summary model unavailable: {e}"
         return res
-    text = tidy(raw)
-    ok, why = is_safe(text, wl)
-    res.update(model=key, device=lm.device, raw=raw.strip(), stats=stats)
-    if not text or not ok:
-        res["reason"] = f"model answer rejected ({why or 'empty'})"
-        return res
-    res.update(text=text, source="model")
+    res.update(model=key, device=lm.device, attempts=[])
+    avoid: list[str] = []
+    why = ""
+    for attempt in range(2):
+        user = build_user_prompt(title, end - start, before, inside, after, names, avoid)
+        try:
+            raw, stats = lm.generate(SYSTEM_PROMPT, user, max_new_tokens=50)
+        except Exception as e:
+            res["reason"] = f"summary model failed: {e}"
+            return res
+        text = tidy(raw)
+        ok, why = is_safe(text, wl)
+        bad: list[str] = []
+        if ok and text:
+            ok, why, bad = grounded(text, source, names, _context_text(cues, start, end))
+        res["attempts"].append({"raw": raw.strip(), "text": text, "ok": bool(ok and text), "reason": why})
+        res.update(raw=raw.strip(), stats=stats)
+        if ok and text:
+            res.update(text=text, source="model")
+            return res
+        if not bad:
+            break  # unsafe or empty: a retry is unlikely to help
+        avoid = list(dict.fromkeys(avoid + bad))
+    res["reason"] = f"model answer rejected ({why or 'empty'})"
     return res
 
 

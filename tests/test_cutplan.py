@@ -258,6 +258,7 @@ CUES = [
     {"start": 110, "end": 111, "text": "<i>Happy Valentine's day.</i>"},
     {"start": 112, "end": 113, "text": "What the fuck, Vanessa?"},
     {"start": 120, "end": 121, "text": "Vanessa: I love you."},
+    {"start": 135, "end": 136, "text": "Good night, Wade."},
     {"start": 140, "end": 141, "text": "That sweater is terrible."},
 ]
 
@@ -351,6 +352,55 @@ class TestSummary(unittest.TestCase):
         self.assertEqual([r["id"] for r in res], ["s1"])     # plain cut and filled card skipped
         self.assertEqual(doc["segments"][0]["card_text"], "Wade and Vanessa spend a year together.")
         self.assertEqual(doc["segments"][2]["card_text"], "Kept.")
+
+    def test_names_need_two_mentions(self):
+        cues = [{"start": 10, "end": 11, "text": "Sex object peddled by Hollywood."},
+                {"start": 12, "end": 13, "text": "Merchandise? Hands off the merchandise, Wade."},
+                {"start": 14, "end": 15, "text": "Huh. Huh."},
+                {"start": 16, "end": 17, "text": "I love you, Wade."},
+                {"start": 18, "end": 19, "text": "Francis: Hello."}]
+        self.assertEqual(summary.names_in([c["text"] for c in cues]), ["Wade", "Francis"])
+
+    def test_grounding(self):
+        src = ["Wade. Vanessa.", "Vanessa: Balls in holes.", "Happy Valentine's day.", "Happy Halloween.",
+               "Or as I like to call her, irony.", "Sex object peddled by Hollywood.", "I love you, Wade."]
+        inside = ["Happy Valentine's day.", "Happy Halloween.", "Or as I like to call her, irony."]
+        names = summary.names_in(src)
+        self.assertEqual(sorted(names), ["Vanessa", "Wade"])
+        ok = lambda t: summary.grounded(t, src, names, inside)[0]
+        self.assertTrue(ok("A montage of Wade and Vanessa celebrating holidays together over a year."))
+        self.assertTrue(ok("Wade and Vanessa celebrate Valentine's Day and Halloween together."))
+        self.assertFalse(ok("Vanessa and Hollywood celebrate many holidays together."))     # said once, before
+        self.assertFalse(ok("Wade spots a quick-witted girl named Irony."))                 # a word, not a name
+        self.assertFalse(ok("Wade and Vanessa are at a party."))                              # invented place
+        self.assertFalse(ok("Wade and Vanessa adopt three puppies and repaint the kitchen.")) # invented events
+
+    def test_retry_bans_bad_words(self):
+        answers = ["Wade and Hollywood spend a year together.", "Wade and Vanessa spend a year together."]
+        seen = []
+
+        class FakeLM:
+            device = "cpu"
+
+            def generate(self, system, user, max_new_tokens=70):
+                seen.append(user)
+                return answers[len(seen) - 1], {}
+        with mock.patch.object(summary, "is_installed", return_value=True), \
+                mock.patch.object(summary, "load_model", return_value=FakeLM()):
+            r = summary.summarize(CUES, 101, 130, "Deadpool (2016).mkv", self.wl)
+        self.assertEqual(r["text"], "Wade and Vanessa spend a year together.")
+        self.assertIn("Do not use these words: Hollywood", seen[1])
+        self.assertIn("=== DIALOGUE INSIDE THE SKIPPED PART", seen[0])
+        self.assertIn("Names you may use: ", seen[0])
+        self.assertEqual(len(r["attempts"]), 2)
+
+    def test_sparse_span_is_called_a_montage(self):
+        p = summary.build_user_prompt("X", 78, ["Hi."], ["Happy Halloween.", "I love you."], [], ["Wade"])
+        self.assertIn("mostly music", p)
+        p = summary.build_user_prompt("X", 10, [], ["We need to talk about what happened at the lake last summer, "
+                                                    "because I still do not understand why you left."], [], [])
+        self.assertNotIn("mostly music", p)
+        self.assertIn("none (do not name anyone)", p)
 
     def test_registry(self):
         self.assertIn(summary.DEFAULT_MODEL, summary.MODELS)
