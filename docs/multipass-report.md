@@ -176,7 +176,7 @@ runs on a GPU, off on the CPU. Demucs vocal separation was measured earlier and 
 | film | mutes checked | recognisable | after `--fix` |
 |---|---|---|---|
 | Deadpool (2016) | 157 segments | 19 (16 leaks, 3 misses), 331 s | 19, 12, 4 over three checks, 31 changes, 822 s |
-| D&W, stream 1, all-channel muting | 239 merged mutes | 15 (12 leaks, 3 misses), 449 s | 15, then 6 after the first round |
+| D&W, stream 1, all-channel muting | 239 merged mutes | 15 (12 leaks, 3 misses), 449 s | 15, then 6 (5 leaks, 1 miss) after round 1's 15 fixes; round 3 crashed (see below), so no final number |
 
 Round times were 4 to 5 minutes per check on both films (a check is one full transcription of the clean audio, 2 hours on
 D&W; it was 21 minutes when the GPU was shared with another job). The first D&W repair run crashed in whisper.cpp
@@ -184,6 +184,8 @@ in round 3 (exit code 0xC0000409, while two other GPU jobs were running), which 
 `verify --fix` saves each round's fixes before the next check runs. Check results are stored in
 `<name>.cleanfilter.verify.json`; a render's own check is the same pass on the filters the render uses (it does not decode the
 finished file).
+
+A second D&W repair run on the final code was started and stopped after 17 minutes of its first transcription because three GPU jobs were sharing the card (it would have taken about 100 minutes); it is not part of these numbers.
 
 ### Centre-aware muting against full muting (the decision)
 The question was whether silencing only the centre channel (plus other channels where they carry the word) leaves
