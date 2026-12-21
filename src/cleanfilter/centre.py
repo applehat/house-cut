@@ -72,7 +72,7 @@ def _lfe_index(layout: str | None) -> int | None:
 
 def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None, threshold_db: float = THRESHOLD_DB,
          transcribe: bool = True, model: str | None = None, forced: list[dict] | None = None,
-         log=sys.stderr) -> dict:
+         log=sys.stderr, memo: dict | None = None) -> dict:
     """Which mutes need the non-centre channels silenced too.
 
     Returns {"others": [ {"start","end","why"}...], "segments": n, "level": n, "heard": n,
@@ -84,8 +84,11 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     centre, lfe, nch = lay["centre"], _lfe_index(lay.get("ffmpeg_layout")), lay["channels"]
     marked: list[dict] = []
     windows: list[tuple[dict, np.ndarray, dict]] = []
+    memo = memo if memo is not None else {}   # (start, end) -> why it needs the other channels, or None
     for m in mutes:
         a, b = float(m["start"]), float(m["end"])
+        if (round(a, 3), round(b, 3)) in memo:
+            continue
         win = read_window(video, stream, a, b - a, nch)
         if win.shape[0] < 16:
             continue
@@ -94,7 +97,9 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
         if lv["others_db"] < SILENT_DB and lv["centre_db"] < SILENT_DB:
             continue
         if lv["ratio_db"] > threshold_db:
-            marked.append({"start": a, "end": b, "why": f"level {lv['ratio_db']:+.0f} dB vs centre"})
+            why = f"level {lv['ratio_db']:+.0f} dB vs centre"
+            marked.append({"start": a, "end": b, "why": why})
+            memo[(round(a, 3), round(b, 3))] = why
     n_level = len(marked)
 
     n_heard = 0
@@ -109,10 +114,18 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
                   file=log, flush=True)
             heard = set()
         for m, _lv in rest:
+            key = (round(float(m["start"]), 3), round(float(m["end"]), 3))
             if id(m) in heard:
                 n_heard += 1
-                marked.append({"start": float(m["start"]), "end": float(m["end"]),
-                               "why": "a listed word is heard in the other channels"})
+                why = "a listed word is heard in the other channels"
+                marked.append({"start": float(m["start"]), "end": float(m["end"]), "why": why})
+                memo[key] = why
+            elif did_transcribe:
+                memo[key] = None
+    n_level = sum(1 for x in marked if x["why"].startswith("level"))
+    for k, why in memo.items():    # decisions made in an earlier round
+        if why and not any(abs(x["start"] - k[0]) < 1e-6 and abs(x["end"] - k[1]) < 1e-6 for x in marked):
+            marked.append({"start": k[0], "end": k[1], "why": why})
     n_forced = 0
     for f in forced or []:
         if not any(x["start"] <= f["start"] and f["end"] <= x["end"] for x in marked):

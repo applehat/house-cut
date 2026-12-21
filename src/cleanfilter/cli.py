@@ -354,6 +354,47 @@ def cmd_make_edl(a) -> int:
     return 0
 
 
+def _run_verify(video: Path, review_json: str, a, fix: bool) -> dict | None:
+    """Verification pass for render/verify commands; prints one machine-readable result line.
+    Never raises: a failed check must not stop a render."""
+    import json
+    from . import verify
+    try:
+        res = verify.run(video, review_json, fix=fix, rounds=a.verify_rounds, mute_mode=getattr(a, "mute_mode", None),
+                         stream=getattr(a, "audio_stream", None), model=getattr(a, "model", None),
+                         device=getattr(a, "device", "auto"), backend=getattr(a, "backend", None),
+                         threshold_db=getattr(a, "centre_threshold", -12.0))
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        print(f"[verify] could not run: {e}", file=sys.stderr, flush=True)
+        print("[verify-result] " + json.dumps({"error": str(e)}), file=sys.stderr, flush=True)
+        return None
+    short = {k: res[k] for k in ("initial_count", "remaining", "fix", "mute_mode", "elapsed_s")}
+    short["rounds"] = len(res["rounds"])
+    short["changes"] = len(res["changes"])
+    short["by_kind"] = {k: sum(1 for i in res["items"] if i["kind"] == k) for k in ("leak", "miss")}
+    short["path"] = str(verify.verify_path_for(Path(review_json)))
+    print(f"[verify] {verify.summary_line(res)}", file=sys.stderr, flush=True)
+    print("[verify-result] " + json.dumps(short), file=sys.stderr, flush=True)
+    return res
+
+
+def cmd_verify(a) -> int:
+    video = Path(a.video)
+    rj = a.review
+    if not rj:
+        from .review import review_path_for
+        rj = str(review_path_for(video, review_dir(a.review_dir)))
+        if not Path(rj).exists():
+            raise SystemExit(f"No --review given and no review file at {rj}")
+    res = _run_verify(video, rj, a, a.fix)
+    if res is None:
+        return 1
+    for it in res["items"]:
+        where = (f"segment {it['segment_id']} ({it['side']})" if it["kind"] == "leak" else "no segment")
+        print(f"  {it['start']:9.3f}  {str(it['word'])[:24]:24s} {where}", file=sys.stderr)
+    return 0
+
+
 def cmd_render(a) -> int:
     from .render import render
     video = Path(a.video)
@@ -364,6 +405,8 @@ def cmd_render(a) -> int:
         if not cand.exists():
             raise SystemExit(f"No --edl given and no review file at {cand}")
         edl = str(cand)
+    if a.verify_fix and not a.dry_run and str(edl).lower().endswith(".json"):
+        _run_verify(video, str(edl), a, True)   # fixes the review first; the result is the final state
     res = render(video, edl, out=a.output, edition=a.edition, out_dir=out_dir(a.out_dir), bleep=a.bleep,
                  force=a.overwrite, dry_run=a.dry_run, encoder=a.encoder, out_codec=a.codec,
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
@@ -388,6 +431,8 @@ def cmd_render(a) -> int:
     for c in res.get("cuts", []):
         card = f"  card {c['card_s']}s: {c['card_title']}. {c['card_text']}" if c.get("card_title") else ""
         print(f"  cut {c['start']:.3f}-{c['end']:.3f} {c['treatment']}{card}", file=sys.stderr)
+    if a.verify and not a.verify_fix and str(edl).lower().endswith(".json"):
+        _run_verify(video, str(edl), a, False)   # after the output exists; never changes the exit code
     if a.report:
         write_json(a.report, res)
     return 0
@@ -665,6 +710,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="old-style hard splices: no snapping, no fades, no bridge cards")
     q.add_argument("--no-snap", action="store_true",
                    help="keep cut edges exactly as reviewed (fades and bridge cards still apply)")
+    q.add_argument("--verify", action="store_true",
+                   help="after rendering, listen to the clean audio and report listed words still recognisable "
+                        "(the output is never blocked by this)")
+    q.add_argument("--verify-fix", action="store_true",
+                   help="before rendering, verify and repair the review: widen mutes that leak a word and add "
+                        "mutes for words nobody listed, up to --verify-rounds rounds; new segments are "
+                        "marked source=verify")
+    q.add_argument("--verify-rounds", type=int, default=3)
     q.add_argument("--mute-mode", choices=["all", "centre"], default=None,
                    help="all: silence every channel over a mute. centre: on surround tracks silence the centre "
                         "(dialogue) channel, and the other channels only where they carry the word too, so music "
@@ -673,6 +726,20 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--mute-mode centre: silence the other channels too where their level relative to the "
                         "centre channel is above this many dB (default -12)")
     q.set_defaults(func=cmd_render)
+
+    q = sp.add_parser("verify", help="listen to a review's clean audio and report listed words still recognisable")
+    q.add_argument("video")
+    q.add_argument("--review", help="review JSON (default: the video's review file)")
+    q.add_argument("--fix", action="store_true", help="widen leaking mutes / add missing ones and repeat")
+    q.add_argument("--verify-rounds", type=int, default=3, help="most rounds with --fix (default 3)")
+    q.add_argument("--mute-mode", choices=["all", "centre"], default=None, help="as for render (default: the review's)")
+    q.add_argument("--centre-threshold", type=float, default=-12.0)
+    q.add_argument("--audio-stream", type=int, default=None)
+    q.add_argument("--model", default=os.environ.get("CLEANFILTER_WHISPER_MODEL") or None)
+    q.add_argument("--backend", choices=["auto", "whispercpp", "faster-whisper"], default=None)
+    q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    q.add_argument("--review-dir")
+    q.set_defaults(func=cmd_verify)
 
     q = sp.add_parser("summarize", help="write bridge-card text for long cuts in a review file (local model)")
     q.add_argument("review", help="review JSON (<video>.cleanfilter.json)")
