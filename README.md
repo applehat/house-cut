@@ -191,13 +191,13 @@ It only ever *analyses*: nothing is rendered until you review and approve the ti
 Plex is only used to read age ratings and to ask your server to rescan after a render. You can
 connect it two ways; either way you never have to find a token by hand.
 
-- **Sign in with Plex** (Auto tab, *Plex connection*): press the button, approve the sign-in
+- **Sign in with Plex** (Settings tab, *Plex connection*): press the button, approve the sign-in
   in the Plex page that opens in a new tab, then pick your server and a connection (local
   addresses are listed first; you can also type a URL). The app then shows a connection test:
   the server name, each library with its folder, and whether that folder matches one of the
   app's library folders.
 - **Environment variables** `PLEX_URL` and `PLEX_TOKEN` still work. When both are set they
-  take precedence over the signed-in connection, and the Auto tab says so.
+  take precedence over the signed-in connection, and the Settings tab says so.
 
 **Path mapping.** Plex and this app often see the same media at different paths (for example
 `/data/movies` in Plex and `/media/Movies` here). The connection test points out folders that
