@@ -40,7 +40,7 @@ function rvClamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
 
 const rv = {
   sel: null,
-  fCat: "", fTier: "", unrev: false, view: "time",
+  fCat: "", fTier: "", fStr: "", unrev: false, view: "time",
   lead: Number(rvLoad("rv_lead", "3")) || 3,
   preview: rvLoad("rv_preview", "1") !== "0",
   expanded: new Set(),
@@ -107,17 +107,65 @@ function rvIndex() {
 }
 function rvNewId() { rv.idCounter++; return "m" + Date.now().toString(36) + rv.idCounter; }
 function rvReviewedCount() { let n = 0; for (const s of rvSegs()) if (s.reviewed) n++; return n; }
-function rvPass(s) {
-  if (rv.fCat && (s.category || "manual") !== rv.fCat) return false;
-  if (rv.fTier && (s.tier || "") !== rv.fTier) return false;
-  if (rv.unrev && s.reviewed) return false;
-  if (!rv.unconf && rvIsUnconfirmed(s)) return false;
+/* ---- kinds, tiers and strength ----
+   The list is filtered by the kind of content first (Language, Nudity, Sex scenes, ...). Word tiers
+   only exist for Language. Every item is a machine suggestion; the analyzer marks the ones it is
+   unsure about with confirmed=false and suggests leaving them alone ("keep"). The UI calls those
+   "less certain" and shows them faded in place, never hidden. */
+const RV_KIND_LABEL = { "profanity": "Language", "nudity": "Nudity", "sex scene": "Sex scenes", "crude sentence": "Crude sentences", "manual": "Manual" };
+const RV_KIND_ORDER = ["profanity", "nudity", "sex scene", "crude sentence", "manual"];
+function rvKindOf(s) { return s.category || "manual"; }
+function rvKindLabel(k) { return RV_KIND_LABEL[k] || rvCap(k); }
+function rvKindPill(k) { return k === "profanity" ? "language" : k; }
+function rvKindNoun(k) { return k === "profanity" ? "language" : k === "nudity" || k === "manual" ? k : k + "s"; }
+function rvTiers(s) { return String(s.tier || "").split(",").map(function(t) { return t.trim().toLowerCase(); }).filter(Boolean); }
+function rvLessCertain(s) { return s.confirmed === false; }
+// less certain and still at the suggested "keep": the review queue skips these
+function rvParked(s) { return rvLessCertain(s) && s.action === "keep"; }
+function rvKindKeys(m) {
+  return Object.keys(m).sort(function(a, b) {
+    const ia = RV_KIND_ORDER.indexOf(a), ib = RV_KIND_ORDER.indexOf(b);
+    return (ia < 0 ? 50 : ia) - (ib < 0 ? 50 : ib) || a.localeCompare(b);
+  });
+}
+// the kind the list is showing: the chosen one, or the only kind in the film
+function rvCatNow() {
+  if (rv.fCat) return rv.fCat;
+  const ks = new Set(rvSegs().map(rvKindOf));
+  return ks.size === 1 ? Array.from(ks)[0] : "";
+}
+function rvMatch(s, f) {
+  if (f.unrev && s.reviewed) return false;
+  if (f.cat && rvKindOf(s) !== f.cat) return false;
+  if (f.tier && rvTiers(s).indexOf(f.tier) === -1) return false;
+  if (f.str && (f.str === "less") !== rvLessCertain(s)) return false;
   return true;
 }
-// A detection the analyzer could not confirm across neighbouring frames. It stays in the review as
-// "keep" so nothing is lost, but is hidden unless asked for; promoting it to an action shows it again.
-function rvIsUnconfirmed(s) { return s.confirmed === false && s.action === "keep" && !s.reviewed; }
-function rvToggleUnconfirmed() { rv.unconf = !rv.unconf; rvRenderFilters(); rvRenderList(); rvRenderOverview(); }
+function rvFilt(skip) {
+  const f = { cat: rvCatNow(), tier: rv.fTier, str: rv.fStr, unrev: rv.unrev };
+  if (skip) f[skip] = "";
+  return f;
+}
+function rvPass(s) { return rvMatch(s, rvFilt()); }
+// "Why it was flagged", in plain words, from what the detector stored
+function rvWhy(s) {
+  const c = Array.isArray(s.confirm) ? s.confirm[0] : s.confirm;
+  if (c && c.frames) return "seen in " + (c.hit_frames || 0) + " of " + c.frames + " nearby frames";
+  const r = String(s.reason || "");
+  if (s.category === "sex scene") {
+    const m = r.match(/(\d+) of (\d+) shots clearly look/), p = r.match(/peak ([01](?:\.\d+)?)/);
+    if (m) return m[1] + " of " + m[2] + " shots clearly look sexual or nude to the image model" + (p ? ", strongest frame " + Math.round(Number(p[1]) * 100) + "%" : "");
+  }
+  if (s.category === RV_CRUDE && s.crude && s.crude.score != null) return "crude-language score " + Math.round(Number(s.crude.score) * 100) + "%" + (rvLessCertain(s) ? ", below the mute threshold" : "");
+  return "";
+}
+function rvPretty(label) {
+  return String(label).split(",").map(function(p) { return p.trim().replace(/_/g, " ").toLowerCase().replace(/^./, function(c) { return c.toUpperCase(); }); }).join(", ");
+}
+function rvLabel(s) {
+  const raw = s.label != null && s.label !== "" ? String(s.label) : (s.reason || "");
+  return s.category === "nudity" ? rvPretty(raw) : raw;
+}
 function rvSnapshotNow() { return JSON.stringify(rvSegs()); }
 
 /* ================= player abstraction ================= */
@@ -394,9 +442,8 @@ async function loadPending() {
         const cls = a === "mute" ? "info" : a === "cut" ? "err" : a === "blur" ? "purple" : "ok";
         return '<span class="pill ' + cls + '">' + c[a] + " " + a + "</span>";
       }).join("");
-      const tc = it.tier_counts || {}, cc = it.category_counts || {};
-      const bits = Object.keys(tc).map(function(k) { return esc(k) + " " + tc[k]; })
-        .concat(Object.keys(cc).filter(function(k) { return k !== "profanity"; }).map(function(k) { return esc(k) + " " + cc[k]; }));
+      const cc = it.category_counts || {};
+      const bits = rvKindKeys(cc).map(function(k) { return esc(rvKindLabel(k)) + " " + cc[k]; });
       let when = "";
       if (it.updated_at) {
         const dt = new Date(it.updated_at);
@@ -452,7 +499,7 @@ function rvTeardown() {
   RvPlayer.reset();
   rv.q = { active: false, order: [], pos: 0, stopAt: null, done: false };
   rv.sel = null; rv.drag = null; rv.scrub = null; rv.undoSnap = null; rv.saveErr = "";
-  rv.fCat = ""; rv.fTier = ""; rv.unrev = false; rv.unconf = false; rv.expanded = new Set();
+  rv.fCat = ""; rv.fTier = ""; rv.fStr = ""; rv.unrev = false; rv.expanded = new Set(); rvPopClose();
   rv.byId = new Map(); rv.sorted = []; rv.fxKey = "";
   rvEl("rvFx").innerHTML = "";
   rvEl("rvMuted").style.display = "none";
@@ -498,8 +545,6 @@ function rvInitScreen() {
   rvEl("noReviewBanner").style.display = currentReview ? "none" : "block";
   rvEl("reviewGrid").style.display = currentReview ? "" : "none";
   rvEl("rvBulk").open = window.innerWidth > 980;
-  rvEl("vwTime").classList.toggle("active", rv.view === "time");
-  rvEl("vwWord").classList.toggle("active", rv.view === "word");
   rvUpdateHeader();
   if (!currentReview) return;
   rvIndex();
@@ -657,17 +702,17 @@ function rvRenderAll() {
 }
 
 function rvRenderSummary() {
-  const segs = rvSegs();
-  let shown = 0;
-  for (const s of segs) if (rvPass(s)) shown++;
-  rvEl("segSummary").textContent = shown + (shown === segs.length ? "" : " of " + segs.length) + " segments, " + rvReviewedCount() + " reviewed";
+  let shown = 0, rev = 0;
+  for (const s of rvSegs()) if (rvPass(s)) { shown++; if (s.reviewed) rev++; }
+  rvEl("segSummary").textContent = shown + (shown === 1 ? " item" : " items") + (rv.unrev ? " left to review" : ", " + rev + " reviewed");
 }
 
-function rvCounts(key) {
+function rvCounts(key, f) {
   const m = {};
   for (const s of rvSegs()) {
-    const k = key === "cat" ? (s.category || "manual") : (s.tier || "");
-    if (k) m[k] = (m[k] || 0) + 1;
+    if (f && !rvMatch(s, f)) continue;
+    const ks = key === "cat" ? [rvKindOf(s)] : key === "tier" ? rvTiers(s) : [rvLessCertain(s) ? "less" : "likely"];
+    for (const k of ks) m[k] = (m[k] || 0) + 1;
   }
   return m;
 }
@@ -678,32 +723,60 @@ function rvTierKeys(m) {
     return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || m[b] - m[a];
   });
 }
+// Sub-filters that apply to the kind on show. Each returns null when it would not split the list.
+function rvTierChoices() {
+  if (rvCatNow() !== "profanity") return null;
+  const m = rvCounts("tier", rvFilt("tier"));
+  return Object.keys(m).length >= 2 ? m : null;
+}
+function rvStrChoices() {
+  if (!rvCatNow()) return null;
+  const m = rvCounts("str", rvFilt("str"));
+  return m.likely && m.less ? m : null;
+}
+// drop a sub-filter that no longer applies (another kind, or nothing left to split)
+function rvNormFilters() {
+  if (rv.fTier) { const t = rvTierChoices(); if (!t || !t[rv.fTier]) rv.fTier = ""; }
+  if (rv.fStr) { const m = rvStrChoices(); if (!m || !m[rv.fStr]) rv.fStr = ""; }
+}
+function rvViewNow() { return rvCatNow() === "profanity" ? rv.view : "time"; }
 
 function rvRenderFilters() {
-  const cats = rvCounts("cat"), tiers = rvCounts("tier");
-  const total = rvSegs().length;
-  const chip = function(kind, val, label, n, active) {
-    return '<span class="chip' + (active ? " active" : "") + '" role="button" data-' + kind + '="' + esc(val) + '">' + esc(label) +
-      (n != null ? '<span class="n">' + n + "</span>" : "") + "</span>";
+  rvNormFilters();
+  const chip = function(kind, val, label, n, active, title) {
+    return '<span class="chip' + (active ? " active" : "") + '" role="button" tabindex="0" aria-pressed="' + (active ? "true" : "false") + '" data-' + kind + '="' + esc(val) + '"' +
+      (title ? ' title="' + esc(title) + '"' : "") + ">" + esc(label) + (n != null ? '<span class="n">' + n + "</span>" : "") + "</span>";
   };
-  const catKeys = Object.keys(cats).sort(function(a, b) { return cats[b] - cats[a]; });
-  rvEl("rvChipsCat").innerHTML = catKeys.length > 1 || rv.fCat
-    ? chip("cat", "", "All", total, !rv.fCat) + catKeys.map(function(k) { return chip("cat", k, rvCap(k), cats[k], rv.fCat === k); }).join("")
+  const allKinds = rvKindKeys(rvCounts("cat"));
+  // picking a kind clears the word and strength sub-filters, so kind counts ignore them
+  const cats = rvCounts("cat", { unrev: rv.unrev });
+  let total = 0;
+  for (const k in cats) total += cats[k];
+  rvEl("rvChipsCat").innerHTML = allKinds.length > 1
+    ? chip("cat", "", "All", total, !rv.fCat) + allKinds.map(function(k) { return chip("cat", k, rvKindLabel(k), cats[k] || 0, rv.fCat === k); }).join("")
+    : allKinds.map(function(k) { return chip("cat", k, rvKindLabel(k), cats[k] || 0, true); }).join("");
+  const tiers = rvTierChoices();
+  let n = 0;
+  if (tiers) { const f = rvFilt("tier"); for (const s of rvSegs()) if (rvMatch(s, f)) n++; }
+  rvEl("rvChipsTier").innerHTML = tiers
+    ? chip("tier", "", "All words", n, !rv.fTier) + rvTierKeys(tiers).map(function(k) { return chip("tier", k, rvCap(k), tiers[k], rv.fTier === k); }).join("")
     : "";
-  const tk = rvTierKeys(tiers);
-  rvEl("rvChipsTier").innerHTML = tk.length
-    ? chip("tier", "", "Any tier", null, !rv.fTier) + tk.map(function(k) { return chip("tier", k, rvCap(k), tiers[k], rv.fTier === k); }).join("")
+  const str = rvStrChoices();
+  rvEl("rvChipsStr").innerHTML = str
+    ? chip("str", "", "All", str.likely + str.less, !rv.fStr) +
+      chip("str", "likely", "Likely", str.likely, rv.fStr === "likely", "The detector is fairly sure about these") +
+      chip("str", "less", "Less certain", str.less, rv.fStr === "less", "The detector is unsure; it suggests leaving these as they are")
     : "";
+  rvEl("rvChipsSub").style.display = tiers || str || rvCatNow() === "profanity" ? "" : "none";
+  rvEl("rvViewSwitch").style.display = rvCatNow() === "profanity" ? "" : "none";
+  rvEl("vwTime").classList.toggle("active", rvViewNow() === "time");
+  rvEl("vwWord").classList.toggle("active", rvViewNow() === "word");
   rvEl("rvUnrevChip").classList.toggle("active", rv.unrev);
-  const nUnc = rvSegs().filter(rvIsUnconfirmed).length;
-  const uc = rvEl("rvUnconfChip");
-  uc.style.display = nUnc || rv.unconf ? "" : "none";
-  uc.textContent = (rv.unconf ? "Hide" : "Show") + " unconfirmed detections (" + nUnc + ")";
-  uc.classList.toggle("active", rv.unconf);
+  rvEl("rvUnrevChip").setAttribute("aria-pressed", rv.unrev ? "true" : "false");
   rvRenderSummary();
 }
 
-function rvThumbSrc(s) {
+function rvThumbSrc(s, w) {
   if (!RV_VISUAL_CATS[s.category] || !s.samples || !s.samples.length || !s.id || !currentVideoId) return "";
   let best = s.samples[0], bs = -1;
   for (const sm of s.samples) {
@@ -712,7 +785,7 @@ function rvThumbSrc(s) {
   }
   const t = Number(best.t);
   if (!isFinite(t)) return "";
-  return "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + t.toFixed(2) + "&w=480&segment=" + encodeURIComponent(s.id) + "&boxes=true";
+  return "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + t.toFixed(2) + "&w=" + (w || 480) + "&segment=" + encodeURIComponent(s.id) + "&boxes=true";
 }
 
 // strongest evidence in one sampled frame: a detected box's score, or the frame's own scene score
@@ -722,38 +795,56 @@ function rvSampleScore(sm) {
   return m;
 }
 
+function rvScoreText(s) {
+  if (s.confidence == null || !(Number(s.confidence) < 1)) return "";
+  return "score " + Math.round(Number(s.confidence) * 100) + "%";
+}
+
 function rvRowHtml(s) {
   const a = s.action;
   const thumb = rvThumbSrc(s);
-  const conf = Math.round((s.confidence == null ? 1 : Number(s.confidence)) * 100);
-  const label = s.label != null && s.label !== "" ? s.label : (s.reason || "");
+  const weak = rvLessCertain(s);
+  const label = rvLabel(s);
+  const why = rvWhy(s);
+  const score = rvScoreText(s);
   const btns = rvActionsFor(s).map(function(x) {
     return '<button data-a="' + x + '"' + (a === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
   }).join("");
-  return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
-    (thumb ? '<div class="rv-thumb" data-act="zoom" title="Tap to enlarge"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
+  return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (weak ? " weak" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
+    (thumb ? '<div class="rv-thumb" data-act="zoom" role="button" tabindex="0" aria-label="Show this frame larger" title="Show larger"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
     '<div class="rv-info"><div class="rv-l1"><span class="rv-t">' + fmtTime(s.start) + '</span><span class="rv-lbl" title="' + esc(s.reason || "") + '">' + esc(label) + "</span></div>" +
-      '<div class="rv-l2"><span>' + conf + "%</span>" +
-      (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
-      (s.category && s.category !== "profanity" ? '<span class="pill ' + rvCatCls(s.category) + '">' + esc(s.category) + "</span>" : "") +
-      (s.confirmed === false ? '<span class="pill" title="' + (s.category === RV_CRUDE ? "Scored below the mute threshold; review only" : "Seen in too few neighbouring frames to be sure") + '">unconfirmed</span>' : "") +
-      "<span>" + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div></div>" +
-    '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="Mark reviewed">' + RV_ICON_CHECK + "</button>" +
+      '<div class="rv-l2">' +
+      (weak ? '<span class="pill rv-weak" title="The detector is unsure. It suggests leaving this as it is (keep); glance at it if you like.">less certain</span>' : "") +
+      rvTiers(s).map(function(t) { return '<span class="pill ' + rvTierCls(t) + '">' + esc(t) + "</span>"; }).join("") +
+      (!rvCatNow() && rvKindOf(s) !== "profanity" ? '<span class="pill ' + rvCatCls(rvKindOf(s)) + '">' + esc(rvKindPill(rvKindOf(s))) + "</span>" : "") +
+      (score ? '<span title="How strongly the detector matched">' + score + "</span>" : "") +
+      "<span>" + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div>" +
+      (why ? '<div class="rv-why">Why it was flagged: ' + esc(why) + "</div>" : "") + "</div>" +
+    '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="' + (s.reviewed ? "Reviewed (tap to undo)" : "Mark reviewed") + '" aria-label="Reviewed">' + RV_ICON_CHECK + "</button>" +
     '<div class="rv-acts">' + btns + "</div></div>";
 }
 
 function rvRenderList() {
   const list = rvEl("segmentsList");
+  rvNormFilters();
   const segs = rv.sorted.filter(rvPass);
   rvRenderSummary();
+  const nWeak = segs.filter(rvLessCertain).length;
+  const note = rvEl("rvListNote");
+  if (nWeak && rv.fStr !== "less" && nWeak < segs.length) {
+    note.innerHTML = "<b>Faded rows are less certain.</b> The detector is unsure about them and suggests leaving them as they are (keep). Glance at them if you like.";
+  } else if (nWeak) {
+    note.innerHTML = "<b>" + (nWeak === 1 ? "This is" : "These are all") + " less certain.</b> The detector suggests leaving " + (nWeak === 1 ? "it" : "them") + " as " + (nWeak === 1 ? "it is" : "they are") + " (keep). Glance at " + (nWeak === 1 ? "it" : "them") + " if you like.";
+  } else note.innerHTML = "";
+  note.style.display = nWeak ? "" : "none";
   if (!segs.length) {
-    list.innerHTML = '<div class="empty">' + (rvSegs().length ? "No segments match these filters." : "No segments yet.") + "</div>";
+    list.innerHTML = '<div class="empty">' + (!rvSegs().length ? "Nothing was flagged." : rv.unrev ? "Everything here is reviewed. Turn off \u201cUnreviewed only\u201d to see it." : "Nothing matches these filters.") + "</div>";
     return;
   }
-  if (rv.view === "word") {
+  if (rvViewNow() === "word") {
     const groups = new Map(), other = [];
     for (const s of segs) {
-      if (s.category === "profanity" || (s.tier && s.category !== "nudity")) {
+      if (rvKindOf(s) === "profanity") {
         const w = rvWord(s);
         if (!groups.has(w)) groups.set(w, []);
         groups.get(w).push(s);
@@ -770,7 +861,7 @@ function rvRenderList() {
         '<span class="rv-g-btns"><button class="sm" data-ga="mute">Mute all</button><button class="sm" data-ga="keep">Keep all</button></span></div>' +
         '<div class="rv-g-items">' + (open ? items.map(rvRowHtml).join("") : "") + "</div></div>";
     }).join("");
-    if (other.length) html += '<div class="rv-g-other">Other segments (' + other.length + ")</div>" + other.map(rvRowHtml).join("");
+    if (other.length) html += '<div class="rv-g-other">Other items (' + other.length + ")</div>" + other.map(rvRowHtml).join("");
     list.innerHTML = html;
     rv._groups = groups;
   } else {
@@ -782,7 +873,7 @@ function rvRefreshRow(id) {
   const s = rv.byId.get(id);
   if (!s) return;
   const list = rvEl("segmentsList");
-  if (rv.view === "word") {
+  if (rvViewNow() === "word") {
     const y = window.scrollY;
     rvRenderList();
     window.scrollTo(0, y);
@@ -794,42 +885,58 @@ function rvRefreshRow(id) {
   row.outerHTML = rvRowHtml(s);
 }
 
+// Bulk actions follow the filters: one line per kind of content (only the chosen kind when one is
+// picked), word tiers under Language, and "likely" items only when a kind also has less certain ones.
+function rvBulkTargets(kind, val, str) {
+  const segs = rvSegs(), cur = rvCatNow();
+  if (kind === "tier") return segs.filter(function(s) { return rvKindOf(s) === "profanity" && rvTiers(s).indexOf(val) !== -1; });
+  if (kind === "cat") return segs.filter(function(s) { return rvKindOf(s) === val && (str !== "likely" || !rvLessCertain(s)); });
+  const scoped = segs.filter(function(s) { return !cur || rvKindOf(s) === cur; });
+  if (kind === "accept") return scoped.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; });
+  if (kind === "reset") return scoped.filter(function(s) { return s.suggested_action && s.suggested_action !== s.action; });
+  return [];
+}
+
 function rvRenderBulk() {
-  const segs = rvSegs();
+  const cur = rvCatNow();
   const body = [];
-  const btn = function(label, n, attrs, cls) {
-    return '<button class="sm ' + (cls || "") + '" ' + attrs + (n === 0 ? " disabled" : "") + ">" + esc(label) + (n != null ? " (" + n + ")" : "") + "</button>";
+  const btn = function(label, n, attrs, cls, title) {
+    return '<button class="sm ' + (cls || "") + '" ' + attrs + (title ? ' title="' + esc(title) + '"' : "") + (n === 0 ? " disabled" : "") + ">" + esc(label) + (n != null ? " (" + n + ")" : "") + "</button>";
   };
-  const tiers = rvCounts("tier");
-  for (const t of rvTierKeys(tiers)) body.push(btn("Mute all " + rvCap(t), tiers[t], 'data-b="tier" data-v="' + esc(t) + '" data-a="mute"'));
-  const cats = rvCounts("cat");
-  for (const c of Object.keys(cats).sort()) {
-    if (c === "profanity" || c === "manual") continue;
-    const visual = Boolean(RV_VISUAL_CATS[c]);
-    const first = visual ? "blur" : "mute";
-    body.push(btn(rvCap(first) + " all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="' + first + '"'));
-    if (visual) body.push(btn("Cut all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="cut"'));
+  for (const k of rvKindKeys(rvCounts("cat"))) {
+    if (k === "manual" || (cur && k !== cur)) continue;
+    const row = [];
+    if (k === "profanity") {
+      const tiers = rvCounts("tier", { cat: "profanity" });
+      for (const t of rvTierKeys(tiers)) row.push(btn("Mute all " + t, tiers[t], 'data-b="tier" data-v="' + esc(t) + '" data-a="mute"'));
+      if (!row.length) row.push(btn("Mute all language", rvBulkTargets("cat", k).length, 'data-b="cat" data-v="' + esc(k) + '" data-a="mute"'));
+    } else {
+      const all = rvBulkTargets("cat", k), likely = all.filter(function(s) { return !rvLessCertain(s); });
+      const split = likely.length && likely.length < all.length;
+      const acts = RV_VISUAL_CATS[k] ? ["blur", "cut"] : ["mute"];
+      for (const a of acts) {
+        row.push(btn(rvCap(a) + " all " + (split ? "likely " : "") + rvKindNoun(k), split ? likely.length : all.length,
+          'data-b="cat" data-v="' + esc(k) + '" data-a="' + a + '"' + (split ? ' data-s="likely"' : ""), "",
+          split ? "Leaves the " + (all.length - likely.length) + " less certain ones as they are" : ""));
+      }
+    }
+    body.push('<div class="rv-bk-row">' + (cur ? "" : '<span class="rv-bk-k">' + esc(rvKindLabel(k)) + "</span>") + row.join("") + "</div>");
   }
-  body.push('<span class="rv-bk-sep"></span>');
-  const hi = segs.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; }).length;
-  body.push(btn("Accept all high-confidence (\u2265 90%)", hi, 'data-b="accept"', "primary"));
-  const diff = segs.filter(function(s) { return s.suggested_action && s.suggested_action !== s.action; }).length;
-  body.push(btn("Reset to suggested", diff, 'data-b="reset"'));
+  body.push('<div class="rv-bk-row">' +
+    btn("Accept everything scoring 90% or more", rvBulkTargets("accept").length, 'data-b="accept"', "primary", "Marks them reviewed and keeps what each one is set to") +
+    btn("Reset to suggested", rvBulkTargets("reset").length, 'data-b="reset"', "", "Puts back the action the detector suggested for items you changed") + "</div>");
+  rvEl("rvBulkTitle").textContent = cur && rvKindKeys(rvCounts("cat")).length > 1 ? "Bulk actions: " + rvKindLabel(cur) : "Bulk actions";
   rvEl("rvBulkBody").innerHTML = body.join("");
 }
 
-function rvBulkApply(kind, val, action) {
-  const segs = rvSegs();
-  let targets, msg;
-  if (kind === "tier") { targets = segs.filter(function(s) { return s.tier === val; }); msg = rvCap(action) + " " + targets.length + " " + val + " segments"; }
-  else if (kind === "cat") { targets = segs.filter(function(s) { return (s.category || "manual") === val; }); msg = rvCap(action) + " " + targets.length + " " + val + " segments"; }
-  else if (kind === "accept") {
-    targets = segs.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; });
-    msg = "Accepted " + targets.length + " high-confidence segments";
-  } else if (kind === "reset") {
-    targets = segs.filter(function(s) { return s.suggested_action && s.suggested_action !== s.action; });
-    msg = "Reset " + targets.length + " segments to suggested";
-  } else return;
+function rvBulkApply(kind, val, action, str) {
+  const targets = rvBulkTargets(kind, val, str);
+  let msg;
+  if (kind === "tier") msg = rvCap(action) + " " + targets.length + " " + val + " words";
+  else if (kind === "cat") msg = rvCap(action) + " " + targets.length + " " + (str === "likely" ? "likely " : "") + rvKindNoun(val);
+  else if (kind === "accept") msg = "Accepted " + targets.length + " items scoring 90% or more";
+  else if (kind === "reset") msg = "Reset " + targets.length + " items to suggested";
+  else return;
   if (!targets.length) return;
   rvSnapshot();
   for (const s of targets) {
@@ -852,8 +959,8 @@ function rvAfterBulk(msg) {
 function rvRenderOverview() {
   const dur = rvDur() || 1;
   rv.ovEls = new Map();
-  const html = rv.sorted.filter(function(s) { return rv.unconf || !rvIsUnconfirmed(s); }).map(function(s) {
-    return '<div class="rv-m a-' + esc(s.action) + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '" style="left:' +
+  const html = rv.sorted.map(function(s) {
+    return '<div class="rv-m a-' + esc(s.action) + (rvParked(s) ? " weak" : "") + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '" style="left:' +
       (s.start / dur * 100).toFixed(3) + "%;width:" + (Math.max(0, s.end - s.start) / dur * 100).toFixed(3) + '%"></div>';
   }).join("");
   const track = rvEl("rvOvTrack");
@@ -865,7 +972,7 @@ function rvUpdateMarker(s) {
   const el = rv.ovEls.get(s.id);
   if (!el) return;
   const dur = rvDur() || 1;
-  el.className = "rv-m a-" + s.action + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "");
+  el.className = "rv-m a-" + s.action + (rvParked(s) ? " weak" : "") + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "");
   el.style.left = (s.start / dur * 100).toFixed(3) + "%";
   el.style.width = (Math.max(0, s.end - s.start) / dur * 100).toFixed(3) + "%";
 }
@@ -935,16 +1042,18 @@ function rvRenderPanel() {
   const el = rvEl("rvPanel");
   const s = rvSelSeg();
   if (!s) { el.innerHTML = '<div class="subtext">No segment selected.</div>'; return; }
-  const conf = Math.round((s.confidence == null ? 1 : Number(s.confidence)) * 100);
+  const score = rvScoreText(s), why = rvWhy(s);
   const btns = rvActionsFor(s).map(function(x) {
     return '<button data-a="' + x + '"' + (s.action === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
   }).join("");
   el.innerHTML =
-    '<div class="rv-p-title"><b>' + esc(s.label != null && s.label !== "" ? s.label : (s.reason || "Segment")) + "</b>" +
-      (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
-      '<span class="pill ' + rvCatCls(s.category || "manual") + '">' + esc(s.category || "manual") + "</span>" +
-      '<span class="subtext" style="margin:0;">' + conf + '% &middot; <span id="pDur"></span></span></div>' +
-    (s.reason ? '<div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div>" : "") +
+    '<div class="rv-p-title"><b>' + esc(rvLabel(s) || "Segment") + "</b>" +
+      rvTiers(s).map(function(t) { return '<span class="pill ' + rvTierCls(t) + '">' + esc(t) + "</span>"; }).join("") +
+      '<span class="pill ' + rvCatCls(rvKindOf(s)) + '">' + esc(rvKindPill(rvKindOf(s))) + "</span>" +
+      '<span class="subtext" style="margin:0;">' + (score ? score + " &middot; " : "") + '<span id="pDur"></span></span></div>' +
+    (rvLessCertain(s) ? '<div class="rv-why"><b>Less certain.</b> The detector suggests leaving this as it is (keep).' + (why ? " Why it was flagged: " + esc(why) + "." : "") + "</div>"
+      : why ? '<div class="rv-why">Why it was flagged: ' + esc(why) + "</div>" : "") +
+    (s.reason ? '<details class="rv-reason"><summary>Detector notes</summary><div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div></details>" : "") +
     rvSourceHtml(s) +
     rvSubNoteHtml(s, true) +
     '<div class="rv-p-row">' +
@@ -1112,7 +1221,7 @@ function rvSelect(id, opts) {
   rvSetWindow(s);
   rvRenderDetail();
   rvRenderPanel();
-  if (rv.view === "word" && !rvEl("segmentsList").querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]')) {
+  if (rvViewNow() === "word" && !rvEl("segmentsList").querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]')) {
     rv.expanded.add(rvWord(s));
     rvRenderList();
   }
@@ -1238,11 +1347,10 @@ function addSegment() {
 
 function rvSetView(v) {
   rv.view = v;
-  rvEl("vwTime").classList.toggle("active", v === "time");
-  rvEl("vwWord").classList.toggle("active", v === "word");
+  rvRenderFilters();
   rvRenderList();
 }
-function rvToggleUnreviewed() { rv.unrev = !rv.unrev; rvRenderFilters(); rvRenderList(); }
+function rvToggleUnreviewed() { rv.unrev = !rv.unrev; rvRenderFilters(); rvRenderList(); rvRenderBulk(); }
 
 /* ================= transport ================= */
 
@@ -1481,7 +1589,7 @@ function rvEndDrag(ev) {
 
 function startQueue() {
   if (!currentReview) return;
-  const order = rv.sorted.filter(function(s) { return !s.reviewed && (rv.unconf || !rvIsUnconfirmed(s)); }).map(function(s) { return s.id; });
+  const order = rv.sorted.filter(function(s) { return !s.reviewed && !rvParked(s); }).map(function(s) { return s.id; });
   rv.q = { active: true, order: order, pos: 0, stopAt: null, done: false };
   if (!order.length) { rv.q.done = true; rvRenderQueue(); return; }
   rvQGo(0);
@@ -1540,8 +1648,8 @@ function rvRenderQueue() {
   const btns = acts.map(function(a) {
     return '<button class="rv-qa' + (s.action === a ? " sel-" + a : "") + '" data-a="' + a + '">' + rvCap(a) + "</button>";
   }).join("");
-  el.innerHTML = '<div class="rv-q-active"><div class="rv-q-top"><span class="rv-q-cur"><b>' + fmtTime(s.start) + "</b> " + esc(s.label != null && s.label !== "" ? s.label : (s.reason || "")) +
-    (s.tier ? " &middot; " + esc(s.tier) : "") + '</span><span class="rv-q-count">' + prog + "</span></div>" +
+  el.innerHTML = '<div class="rv-q-active"><div class="rv-q-top"><span class="rv-q-cur"><b>' + fmtTime(s.start) + "</b> " + esc(rvLabel(s)) +
+    (s.tier ? " &middot; " + esc(s.tier) : "") + (rvLessCertain(s) ? " &middot; less certain" : "") + '</span><span class="rv-q-count">' + prog + "</span></div>" +
     '<div class="rv-q-actions">' + btns + "</div>" +
     '<div class="rv-q-nav"><button class="primary" data-q="accept">Accept &amp; next</button><button data-q="prev">Back</button><button data-q="skip">Skip</button><button data-q="exit">Exit</button></div>' +
     rvSubNoteHtml(s, false) +
@@ -1556,11 +1664,11 @@ function rvKey(ev) {
   if (rvEl("reviewContent").style.display === "none") return;
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (document.querySelector(".modal-backdrop.open")) return;
-  if (rvLb.el && rvLb.el.classList.contains("open")) { rvLbKey(ev); return; }
+  if (rvPopIsOpen()) { if (ev.key === "Escape") { ev.preventDefault(); rvPopClose(); } return; }
   const tg = ev.target;
   const tag = tg && tg.tagName ? tg.tagName.toLowerCase() : "";
   if (tag === "input" || tag === "select" || tag === "textarea" || (tg && tg.isContentEditable)) return;
-  const onBtn = tag === "button";
+  const onBtn = tag === "button" || !!(tg && tg.getAttribute && tg.getAttribute("role") === "button");
   const k = ev.key;
   const q = rv.q;
   let handled = true;
@@ -1643,8 +1751,14 @@ function rvKey(ev) {
     const ab = ev.target.closest("button[data-a]");
     if (ab) { rvSetAction(id, ab.dataset.a); return; }
     if (ev.target.closest("button[data-act='rev']")) { rvToggleReviewed(id); return; }
-    if (ev.target.closest("[data-act='zoom']")) { rvLbOpen(id); return; }
+    if (ev.target.closest("[data-act='zoom']")) { rvPopOpen(id); return; }
     rvSelect(id, { play: true, reveal: false });
+  });
+  list.addEventListener("keydown", function(ev) {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const th = ev.target.closest && ev.target.closest("[data-act='zoom']");
+    const row = th && th.closest(".rv-row");
+    if (row) { ev.preventDefault(); rvPopOpen(row.dataset.id); }
   });
   list.addEventListener("error", function(ev) {
     if (ev.target && ev.target.tagName === "IMG") { const t = ev.target.closest(".rv-thumb"); if (t) t.style.visibility = "hidden"; }
@@ -1696,146 +1810,74 @@ function rvKey(ev) {
 
   rvEl("rvBulkBody").addEventListener("click", function(ev) {
     const b = ev.target.closest("button[data-b]");
-    if (b && !b.disabled) rvBulkApply(b.dataset.b, b.dataset.v, b.dataset.a);
+    if (b && !b.disabled) rvBulkApply(b.dataset.b, b.dataset.v, b.dataset.a, b.dataset.s);
   });
 
   const chipHandler = function(ev) {
     const c = ev.target.closest(".chip");
     if (!c) return;
     if (c.dataset.cat !== undefined) rv.fCat = c.dataset.cat;
+    if (c.dataset.cat !== undefined) { rv.fTier = ""; rv.fStr = ""; }
     if (c.dataset.tier !== undefined) rv.fTier = c.dataset.tier;
+    if (c.dataset.str !== undefined) rv.fStr = c.dataset.str;
     rvRenderFilters();
     rvRenderList();
+    rvRenderBulk();
   };
-  rvEl("rvChipsCat").addEventListener("click", chipHandler);
-  rvEl("rvChipsTier").addEventListener("click", chipHandler);
+  for (const id of ["rvChipsCat", "rvChipsTier", "rvChipsStr"]) {
+    rvEl(id).addEventListener("click", chipHandler);
+    rvEl(id).addEventListener("keydown", function(ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); chipHandler(ev); } });
+  }
+  rvEl("rvUnrevChip").addEventListener("keydown", function(ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); rvToggleUnreviewed(); } });
 })();
 
-/* ================= detection lightbox =================
-   Full-screen look at what the detector flagged: large frame, boxes on/off, step through the
-   segment's sampled frames, tap to zoom, and decide (blur / cut / keep) without leaving it. */
+/* ================= frame popup =================
+   Tapping a thumbnail shows just that frame, larger, with the detector's boxes drawn on it. It sits
+   over the page without moving or locking it; tap anywhere, or press Esc, to close. Decisions stay
+   on the row itself. */
 
-const rvLb = { el: null, id: null, i: 0, boxes: true, zoom: false };
+const rvPop = { el: null, id: null };
 
-function rvLbSegs() { return rvSegs().filter(function(s) { return s.samples && s.samples.length && s.id && (rv.unconf || !rvIsUnconfirmed(s) || s.id === rvLb.id); }); }
-
-function rvLbEnsure() {
-  if (rvLb.el) return rvLb.el;
+function rvPopEnsure() {
+  if (rvPop.el) return rvPop.el;
   const el = document.createElement("div");
-  el.className = "rv-lb";
-  el.innerHTML =
-    '<div class="rv-lb-top"><div class="rv-lb-title" id="rvLbTitle"></div><button class="rv-lb-x" data-lb="close" aria-label="Close">&times;</button></div>' +
-    '<div class="rv-lb-stage" id="rvLbStage"><img id="rvLbImg" alt="Detected frame"><div class="rv-lb-load" id="rvLbLoad">Loading frame...</div></div>' +
-    '<div class="rv-lb-bar"><button data-lb="sprev" title="Previous sampled frame">&lsaquo; frame</button><span class="rv-lb-pos" id="rvLbPos"></span>' +
-      '<button data-lb="snext" title="Next sampled frame">frame &rsaquo;</button><button data-lb="boxes" id="rvLbBoxes">Hide boxes</button><button data-lb="zoom" id="rvLbZoom">Zoom</button></div>' +
-    '<div class="rv-lb-acts" id="rvLbActs"></div>' +
-    '<div class="rv-lb-nav"><button data-lb="prev">&larr; Previous detection</button><button data-lb="play">Play clip</button><button class="primary" data-lb="next">Next detection &rarr;</button></div>';
+  el.className = "rv-pop";
+  el.setAttribute("role", "dialog");
+  el.setAttribute("aria-label", "Detected frame");
+  el.innerHTML = '<figure class="rv-pop-box"><img id="rvPopImg" alt="Detected frame"><div class="rv-pop-load" id="rvPopLoad">Loading frame...</div>' +
+    '<figcaption class="rv-pop-cap" id="rvPopCap"></figcaption><button class="rv-pop-x" aria-label="Close" title="Close (Esc)">&times;</button></figure>';
   document.body.appendChild(el);
-  el.addEventListener("click", function(ev) {
-    const b = ev.target.closest("[data-lb]");
-    if (b) { rvLbDo(b.dataset.lb); return; }
-    const a = ev.target.closest("button[data-a]");
-    if (a && rvLb.id) { rvSetAction(rvLb.id, a.dataset.a); rvToggleReviewed(rvLb.id, true); rvLbRender(false); return; }
-    if (ev.target.id === "rvLbImg") rvLbDo("zoom");
-  });
-  const img = el.querySelector("#rvLbImg");
-  img.addEventListener("load", function() { rvEl("rvLbLoad").style.display = "none"; img.style.opacity = "1"; });
-  img.addEventListener("error", function() { rvEl("rvLbLoad").textContent = "Could not load this frame."; });
-  rvLb.el = el;
+  el.addEventListener("click", function(ev) { ev.stopPropagation(); rvPopClose(); });
+  const img = el.querySelector("#rvPopImg");
+  img.addEventListener("load", function() { rvEl("rvPopLoad").style.display = "none"; });
+  img.addEventListener("error", function() { if (img.getAttribute("src")) rvEl("rvPopLoad").textContent = "Could not load this frame."; });
+  rvPop.el = el;
   return el;
 }
 
-function rvLbOpen(id) {
+function rvPopOpen(id) {
   const s = rv.byId.get(id);
-  if (!s || !s.samples || !s.samples.length) return;
-  rvLbEnsure();
-  RvPlayer.pause();
-  rvLb.id = id;
-  // start on the most confident sample
-  let bi = 0, bs = -1;
-  s.samples.forEach(function(sm, i) { const sc = rvSampleScore(sm); if (sc > bs) { bs = sc; bi = i; } });
-  rvLb.i = bi; rvLb.zoom = false;
-  rvLb.el.classList.add("open");
-  document.body.style.overflow = "hidden";
-  rvLbRender(true);
+  const src = s ? rvThumbSrc(s, 1280) : "";
+  if (!src) return;
+  rvPopEnsure();
+  rvPop.id = id;
+  const why = rvWhy(s);
+  rvEl("rvPopCap").innerHTML = "<b>" + esc(rvLabel(s)) + "</b> &middot; " + fmtTime(s.start) +
+    (rvLessCertain(s) ? " &middot; less certain" : "") + (why ? '<span class="rv-pop-why">Why it was flagged: ' + esc(why) + "</span>" : "");
+  const load = rvEl("rvPopLoad");
+  load.textContent = "Loading frame...";
+  load.style.display = "";
+  rvEl("rvPopImg").src = src;
+  rvPop.el.classList.add("open");
 }
 
-function rvLbClose() {
-  if (!rvLb.el) return;
-  rvLb.el.classList.remove("open");
-  document.body.style.overflow = "";
-}
+function rvPopIsOpen() { return !!(rvPop.el && rvPop.el.classList.contains("open")); }
 
-function rvLbRender(loadImg) {
-  const s = rv.byId.get(rvLb.id);
-  if (!s) { rvLbClose(); return; }
-  const n = s.samples.length;
-  rvLb.i = Math.max(0, Math.min(n - 1, rvLb.i));
-  const sm = s.samples[rvLb.i];
-  const all = rvLbSegs();
-  const pos = all.indexOf(s);
-  const top = rvSampleScore(sm);
-  rvEl("rvLbTitle").innerHTML = "<b>" + esc(rvPretty(s.label || s.category || "")) + "</b> &middot; " + fmtTime(s.start) + " &middot; " + Math.round(top * 100) + "%" +
-    '<span class="subtext" style="margin:0 0 0 8px;">detection ' + (pos + 1) + " of " + all.length + (s.reviewed ? " &middot; reviewed" : "") + "</span>";
-  rvEl("rvLbPos").textContent = "frame " + (rvLb.i + 1) + " / " + n;
-  rvEl("rvLbBoxes").textContent = rvLb.boxes ? "Hide boxes" : "Show boxes";
-  rvEl("rvLbZoom").textContent = rvLb.zoom ? "Fit" : "Zoom";
-  rvEl("rvLbStage").classList.toggle("zoomed", rvLb.zoom);
-  rvEl("rvLbActs").innerHTML = rvActionsFor(s).map(function(a) {
-    return '<button data-a="' + a + '" class="rv-qa' + (s.action === a ? " sel-" + a : "") + '">' + rvCap(a) + (a === "keep" ? " (not an issue)" : "") + "</button>";
-  }).join("");
-  if (loadImg) {
-    const img = rvEl("rvLbImg");
-    img.style.opacity = "0.25";
-    rvEl("rvLbLoad").textContent = "Loading frame...";
-    rvEl("rvLbLoad").style.display = "block";
-    img.src = "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + Number(sm.t).toFixed(2) + "&w=1280&segment=" + encodeURIComponent(s.id) + "&boxes=" + (rvLb.boxes ? "true" : "false");
-  }
-}
-
-function rvPretty(label) { return String(label).replace(/_/g, " ").toLowerCase().replace(/^./, function(c) { return c.toUpperCase(); }); }
-
-function rvLbDo(what) {
-  const s = rv.byId.get(rvLb.id);
-  if (what === "close") { rvLbClose(); return; }
-  if (!s) return;
-  if (what === "sprev") { rvLb.i--; rvLbRender(true); }
-  else if (what === "snext") { rvLb.i++; rvLbRender(true); }
-  else if (what === "boxes") { rvLb.boxes = !rvLb.boxes; rvLbRender(true); }
-  else if (what === "zoom") {
-    rvLb.zoom = !rvLb.zoom; rvLbRender(false);
-    if (rvLb.zoom) {
-      // centre the zoomed view on the strongest box of this frame
-      const st = rvEl("rvLbStage"), sm = s.samples[rvLb.i];
-      let bb = null;
-      for (const b of (sm.boxes || [])) if (!bb || (Number(b[5]) || 0) > (Number(bb[5]) || 0)) bb = b;
-      requestAnimationFrame(function() {
-        const cx = bb ? (Number(bb[0]) + Number(bb[2])) / 2 : 0.5, cy = bb ? (Number(bb[1]) + Number(bb[3])) / 2 : 0.5;
-        st.scrollLeft = cx * st.scrollWidth - st.clientWidth / 2;
-        st.scrollTop = cy * st.scrollHeight - st.clientHeight / 2;
-      });
-    }
-  }
-  else if (what === "play") { rvLbClose(); rvSelect(s.id, { play: true }); }
-  else if (what === "prev" || what === "next") {
-    const all = rvLbSegs();
-    const j = all.indexOf(s) + (what === "next" ? 1 : -1);
-    if (j < 0 || j >= all.length) { toast(what === "next" ? "That was the last detection" : "This is the first detection"); return; }
-    rvLbClose();
-    rvLbOpen(all[j].id);
-  }
-}
-
-function rvLbKey(ev) {
-  const k = ev.key;
-  if (k === "Escape") rvLbDo("close");
-  else if (k === "ArrowRight" || k === "Enter") rvLbDo("next");
-  else if (k === "ArrowLeft" || k === "Backspace") rvLbDo("prev");
-  else if (k === "ArrowUp") rvLbDo("sprev");
-  else if (k === "ArrowDown") rvLbDo("snext");
-  else if (/^[bck]$/i.test(k) && rvLb.id) { rvSetAction(rvLb.id, { b: "blur", c: "cut", k: "keep" }[k.toLowerCase()]); rvToggleReviewed(rvLb.id, true); rvLbRender(false); }
-  else return;
-  ev.preventDefault();
+function rvPopClose() {
+  if (!rvPop.el) return;
+  rvPop.el.classList.remove("open");
+  rvPop.id = null;
+  rvEl("rvPopImg").removeAttribute("src");
 }
 
 // Warm the clips for the segments the reviewer is most likely to open next: the following two in
@@ -1914,13 +1956,13 @@ function rvRenderCheck() {
   const r = rv.check.res, list = rvEl("rvCheckList");
   if (!r) { rvEl("rvCheckState").textContent = "Not run yet"; list.innerHTML = ""; return; }
   const items = r.items || [];
-  rvEl("rvCheckState").textContent = (items.length ? items.length + " listed word" + (items.length === 1 ? "" : "s") + " still recognisable" : "No listed word is recognisable") +
+  rvEl("rvCheckState").textContent = (items.length ? items.length + (items.length === 1 ? " word from the word list can" : " words from the word list can") + " still be understood" : "No word from the word list can be understood") +
     " (" + (r.mute_mode === "centre" ? "dialogue-channel muting" : "all channels muted") + ", " + Math.round(r.elapsed_s || 0) + " s)" +
-    (rv.check.stale ? " - an earlier result; run the check again after changes" : "");
+    (rv.check.stale ? " \u00b7 from an earlier check; run it again after changes" : "");
   list.innerHTML = items.map(function(it, i) {
     const seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
     const done = rv.check.done[i];
-    const where = it.kind === "leak" ? (seg ? "in the mute at " + fmtTime(seg.start) : "in a mute") + (it.side && it.side !== "inside" ? " (the word " + (it.side === "start" ? "starts before" : "runs past") + " it)" : "") : "no segment";
+    const where = it.kind === "leak" ? (seg ? "in the mute at " + fmtTime(seg.start) : "in a mute") + (it.side && it.side !== "inside" ? " (the word " + (it.side === "start" ? "starts before" : "runs past") + " it)" : "") : "not muted anywhere";
     const acts = done ? '<span class="pill ok">' + esc(done) + "</span>" :
       (it.kind === "leak" && seg ? '<button class="sm" data-ck="widen:' + i + '">Widen</button>' : '<button class="sm" data-ck="add:' + i + '">Add mute</button>');
     return '<div class="rv-check-row"><button class="sm rv-check-t" data-ck="go:' + i + '">' + fmtTime(it.start) + "</button>" +

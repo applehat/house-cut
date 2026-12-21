@@ -75,7 +75,7 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 ### 2. Review UI redesign (done)
 - Built in `static/review.js` and `static/review.css` (no build step): big player with an overview timeline and a zoomed strip with draggable handles, review queue with M/B/C/K/Enter keys, bulk actions (mute all per tier, blur/cut all per visual category, accept all >= 90 %, reset to suggested), by-word grouping, live preview of mute/blur/cut, pending-reviews list on the Review tab, detection thumbnails with boxes and a full-screen detection viewer with decide-and-next, clip prefetch for the next segments, undo.
 - Language segments are mute/keep only; nudity and sex-scene segments are blur/cut/keep. The review screen shows the text a muted word gets in the subtitles; since step 3 the style is chosen per film and the text can be overridden per segment.
-- Unconfirmed detections (`confirmed: false`) are hidden behind a toggle; detector-specific segment fields survive a save from the UI.
+- Detections the analyzer could not confirm (`confirmed: false`) were first hidden behind a toggle; since the review-list rework below they are shown in place as *less certain*. Detector-specific segment fields survive a save from the UI.
 - Phone layout: card library, stacked review and jobs, bottom-sheet dialogs, deep links (`#review/<id>`, `#jobs`). `tests/test_static_ui.py` guards it.
 - New endpoints: `GET /api/reviews/pending`, `GET /api/media/{id}/info` (ffprobe codec check and whether the browser can play the original), `GET /api/media/{id}/frame` (JPEG at time `t`, optionally with a segment's boxes drawn), `GET /static/{name}`.
 - `scripts/dev_server.py` runs the app on a synthetic library under `.dev/` for UI work.
@@ -133,6 +133,15 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - **Alternatives:**
   - Trim: cut only the explicit seconds and blur the lead-in and lead-out.
   - Obscure: full-frame heavy blur or dim, keeping the dialogue audio.
+
+### Review list rework (done)
+- Owner feedback on Deadpool & Wolverine: filter chips mixed kinds and word tiers ("Blasphemy" next to "Nudity", so most combinations were empty), "Sex scene 2" showed one row because the other was a hidden "unconfirmed" item, "confirmed / unconfirmed" read like a human check, and the full-screen detection viewer took over the page.
+- Filters are now kind first (Language, Nudity, Sex scenes, Crude sentences, Manual; only kinds present), with word tiers and By word only under Language, and *Likely / Less certain* chips only for a kind that has both. Chip counts are computed with the other active filters, so each equals the rows it shows (multi-tier words such as "blasphemy, strong" count under both tiers).
+- `confirmed: false` items are shown faded with a "less certain" tag and a plain "why it was flagged" line (from the `confirm` stats or the scene reason); no hidden toggle. The stored fields are unchanged.
+- Bulk actions follow the filters (per tier under Language, per kind otherwise, "likely" only when a kind has less certain items; scoped to the chosen kind).
+- Thumbnails open a popup of just that frame over the page (Esc / tap to close, page and scroll untouched); the full-screen viewer with its own decide buttons is gone.
+- Also: pending-review cards show kinds ("Language 239 · Nudity 50 · Sex scenes 2") instead of mixed tier keys; nudity labels read "Female breast exposed"; rows with a thumbnail no longer squeeze the label to a few letters on desktop; action buttons fill the row.
+- Checks: `tests/test_static_ui.py` (count = rows for every chip on a synthetic review, tiers only for Language, no "unconfirmed" text, no full-screen viewer) and `scripts/review_ui_check.js` (Playwright, 390x844 and 1440x900, on a real review).
 
 ### 5. README screenshots
 - Capture real screenshots from tower (library, jobs with progress, review screen) and add a short usage walkthrough to the README.
