@@ -10,9 +10,17 @@ from pathlib import Path
 
 
 def plex_config() -> tuple[str, str]:
-    url = (os.environ.get("PLEX_URL") or "").strip().rstrip("/")
-    token = (os.environ.get("PLEX_TOKEN") or "").strip()
+    """(url, token): PLEX_URL + PLEX_TOKEN when both are set, else the connection saved by Sign in with Plex."""
+    from . import plexauth
+    from .cli import config_dir
+    url, token, _source = plexauth.effective_connection(config_dir())
     return url, token
+
+
+def path_map() -> list[dict[str, str]]:
+    from . import plexauth
+    from .cli import config_dir
+    return plexauth.load_path_map(config_dir())
 
 
 def is_configured() -> bool:
@@ -46,6 +54,9 @@ def trigger_scan(
 
     dirs = data.get("MediaContainer", {}).get("Directory", []) or []
     target_dir = str(Path(rendered_path).parent) if rendered_path else None
+    if target_dir:  # the app's mount may differ from the path Plex knows (user-set prefix map)
+        from . import plexauth
+        target_dir = plexauth.to_plex(target_dir, path_map()).replace("\\", "/")
 
     matched: list[tuple[str, str, str | None]] = []
     if target_dir:
