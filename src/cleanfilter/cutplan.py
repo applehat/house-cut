@@ -244,8 +244,10 @@ def quantize(cuts: list[Cut], fps: float, duration: float) -> list[Cut]:
     f = 1.0 / fps
     for c in cuts:
         c.frame = f
-        c.start = math.floor(c.start * fps + 1e-6) / fps
-        e = math.ceil(c.end * fps - 1e-6) / fps
+        # 0.02-frame tolerance: container timestamps are rounded to the millisecond, so an edge
+        # placed on a frame's pts (e.g. a shot boundary) must not pull in the neighbouring frame
+        c.start = math.floor(c.start * fps + 0.02) / fps
+        e = math.ceil(c.end * fps - 0.02) / fps
         c.end = float(duration) if duration and e >= duration - f / 2 else e
     return _merge(cuts, 0.0)
 
@@ -385,8 +387,9 @@ def probe_shot_bounds(video: str, t: float, window: float = SNAP_WINDOW_S, thres
     downscaled copy (a couple of seconds of decoding per edge)."""
     a = max(0.0, t - window - 0.2)
     dur = 2 * window + 0.4
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "info", "-ss", f"{a:.3f}", "-copyts", "-i", str(video),
-           "-t", f"{dur:.3f}", "-map", "0:v:0", "-an", "-sn",
+    # -t as an INPUT option: with -copyts an output -t would not stop the decode at the window end
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "info", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-copyts",
+           "-i", str(video), "-map", "0:v:0", "-an", "-sn",
            "-vf", f"scale=320:-2,select='gt(scene,{threshold})',showinfo", "-f", "null", "-"]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
@@ -395,11 +398,18 @@ def probe_shot_bounds(video: str, t: float, window: float = SNAP_WINDOW_S, thres
     return [float(x) for x in re.findall(rb"pts_time:\s*([0-9.]+)", p.stderr)]
 
 
-def probe_all_bounds(video: str, edges: list[float], window: float = SNAP_WINDOW_S, workers: int = 4) -> list[float]:
+def scene_threshold(color_transfer: str | None) -> float:
+    """ffmpeg scene-score threshold for a hard cut. PQ/HLG code values are compressed, so real
+    cuts score lower (about 0.2 on Deadpool's HDR10 vs. 0.4+ on SDR; noise stays near 0.09)."""
+    return 0.15 if color_transfer in ("smpte2084", "arib-std-b67") else 0.3
+
+
+def probe_all_bounds(video: str, edges: list[float], window: float = SNAP_WINDOW_S, workers: int = 4,
+                     threshold: float = 0.3) -> list[float]:
     from concurrent.futures import ThreadPoolExecutor
     if not edges:
         return []
     with ThreadPoolExecutor(max(1, min(workers, len(edges)))) as ex:
-        res = ex.map(lambda e: probe_shot_bounds(video, e, window), edges)
+        res = ex.map(lambda e: probe_shot_bounds(video, e, window, threshold), edges)
         return sorted({round(b, 3) for r in res for b in r})
 

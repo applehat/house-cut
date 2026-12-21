@@ -443,7 +443,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             if not dry_run:
                 t_snap = time.time()
                 edges = sorted({e for s in skips for e in (float(s["start"]), float(s["end"]))})
-                bounds = cutplan.probe_all_bounds(str(video), edges)
+                bounds = cutplan.probe_all_bounds(str(video), edges,
+                                                  threshold=cutplan.scene_threshold(vs0.get("color_transfer")))
                 plan_info["shot_probe_s"] = round(time.time() - t_snap, 2)
                 plan_info["shot_bounds_found"] = len(bounds)
         cuts = cutplan.plan(cut_segs, dur, bounds, speech, snap=snap and not hard_cuts)
@@ -494,6 +495,9 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             sources, skipped_subs = subs_mod.process_sources(video, cutplan.retime_cuts(cuts), wl, mask_subs,
                                                              sources=(sub_sources, sub_skipped))
             for i, src in enumerate(sources):
+                if not src["cues"]:  # an empty track (e.g. a forced track with nothing left) cannot be muxed
+                    skipped_subs.append({"origin": src["origin"], "reason": "no cues left after cuts"})
+                    continue
                 p = tdp / f"sub{i}.srt"
                 p.write_text(subs_mod.write_srt(src["cues"]), encoding="utf-8")
                 sub_files.append((p, src))

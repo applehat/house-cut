@@ -329,7 +329,7 @@ def names_near(cues: list[dict], start: float, end: float, window: float = 300.0
             if m.group(1) and m.group(1).strip().lower() not in _ROLES:
                 cnt[m.group(1).strip()] += 2 * near
         body = _SOUND.sub(" ", _SPEAKER.sub("", text))
-        for m in re.finditer(r"(?<![.!?\n]\s)(?<!^)\b([A-Z][a-z]{2,})\b", body):
+        for m in re.finditer(r"(?<![.!?:\n]\s)(?<!^)\b([A-Z][a-z]{2,})\b", body):
             w = m.group(1)
             if w not in _COMMON and w.lower() not in _ROLES:
                 cnt[w] += near
