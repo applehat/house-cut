@@ -70,6 +70,8 @@ class WebSettings:
 
 # ------------------------------------------------------------------ Browser playback helpers
 # Containers/codecs that mainstream browsers (Chrome, Firefox, Safari, Edge) play natively.
+CLIP_PREROLL = 12.0  # seconds decoded before a preview clip and trimmed off (open-GOP safe)
+
 _BROWSER_CONTAINERS = {
     ".mp4": {"video": {"h264", "av1", "vp9"}, "audio": {"aac", "mp3", "opus", "flac", None}},
     ".m4v": {"video": {"h264"}, "audio": {"aac", "mp3", None}},
@@ -770,7 +772,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             except Exception:
                 clip_audio[akey] = 0
         aidx = clip_audio[akey]
-        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}.mp4"
+        pre = min(clip_start, CLIP_PREROLL)
+        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}_v2.mp4"
         out = cfg.preview_dir / key
         headers = {"X-Clip-Start": f"{clip_start:.3f}", "X-Clip-Duration": f"{clip_dur:.3f}",
                    "X-Audio-Stream": str(aidx), "Cache-Control": "public, max-age=3600"}
@@ -780,8 +783,11 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                     tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{key}"
                     cmd = [
                         "ffmpeg", "-hide_banner", "-v", "error", "-y",
-                        "-ss", f"{clip_start:.3f}",
+                        # decode from a little earlier and trim: a plain fast seek lands on a keyframe of
+                        # an open GOP (.m2ts, HEVC remuxes) and leaves broken leading frames
+                        "-ss", f"{clip_start - pre:.3f}",
                         "-i", str(p),
+                        "-ss", f"{pre:.3f}",
                         "-t", f"{clip_dur:.3f}",
                         "-map", "0:v:0",
                         "-map", f"0:a:{aidx}?",
@@ -819,17 +825,17 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             with clip_lock:
                 if not cout.exists():
                     try:
-                        graph, _notes = render_mod.preview_audio_filter(p, aidx, clip_start, clip_dur, inside, mm)
+                        graph, _notes = render_mod.preview_audio_filter(p, aidx, clip_start, clip_dur, inside, mm, pre=pre)
                     except Exception as exc:
                         raise HTTPException(status_code=500, detail=f"Preview audio failed: {exc}")
                     tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{cout.name}"
                     cmd = [
                         "ffmpeg", "-hide_banner", "-v", "error", "-y",
                         "-i", str(out),
-                        "-ss", f"{clip_start:.3f}", "-t", f"{clip_dur:.3f}", "-i", str(p),
+                        "-ss", f"{clip_start - pre:.3f}", "-i", str(p),
                         "-filter_complex", graph,
                         "-map", "0:v:0", "-map", "[a]",
-                        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-shortest",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-t", f"{clip_dur:.3f}",
                         "-movflags", "+faststart", str(tmp),
                     ]
                     res = subprocess.run(cmd, capture_output=True, text=True)

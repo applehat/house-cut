@@ -149,9 +149,9 @@ def parse_preview_mutes(spec: str | None, limit: int = 200) -> list[dict]:
 
 
 def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: float, spans: list[dict],
-                         mute_mode: str = DEFAULT_MUTE_MODE, log=sys.stderr) -> tuple[str, dict]:
+                         mute_mode: str = DEFAULT_MUTE_MODE, log=sys.stderr, pre: float = 0.0) -> tuple[str, dict]:
     """The renderer's mute graph for one preview window, as a ffmpeg -filter_complex string that reads
-    input 1 (the source file) audio stream `stream` and ends in a stereo [a] output. Spans are in movie
+    input 1 (the source file, opened `pre` seconds before the window) audio stream `stream` and ends in a stereo [a] output. Spans are in movie
     time; the window starts at `clip_start`. Returns (graph, notes). Mirrors render(): the spans are
     merged like the render does, a centre-aware mute silences the centre channel and the other channels
     where `centre.plan` (level test; no transcription, which is too slow for a preview) or a hand-set
@@ -159,9 +159,10 @@ def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: 
     mutes = merge([dict(s) for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur], gap=0.0)
     forced = [s for s in spans if s.get("mute_all")]
     notes: dict = {"mutes": len(mutes), "mode": mute_mode}
-    src = f"[1:a:{stream}]"
+    trim = [f"[1:a:{stream}]atrim=start={pre:.3f},asetpts=PTS-STARTPTS[pv_in]"]  # input 1 starts `pre` s early
+    src = "[pv_in]"
     if not mutes:
-        return f"{src}aresample=48000,aformat=channel_layouts=stereo[a]", notes
+        return ";".join(trim + [f"{src}aresample=48000,aformat=channel_layouts=stereo[a]"]), notes
     info = media.probe(video)
     st_ = [x for x in info["streams"] if x["codec_type"] == "audio"][stream]
     lay = media.layout_of(st_)
@@ -175,7 +176,7 @@ def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: 
         if pl["others"]:
             oe = _mute_expr([shift(o) for o in pl["others"]])
     expr = _mute_expr([shift(m) for m in mutes])
-    stmts = mute_graph(src, "[m]", expr, use, oe, "pv")
+    stmts = trim + mute_graph(src, "[m]", expr, use, oe, "pv")
     stmts.append("[m]aresample=48000,aformat=channel_layouts=stereo[a]")
     return ";".join(stmts), notes
 
