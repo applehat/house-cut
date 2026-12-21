@@ -455,6 +455,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     info_cache: dict[str, Any] = {}
     info_lock = threading.Lock()
     clip_lock = threading.Lock()
+    clip_audio: dict = {}
 
     app = FastAPI(title="CleanFilter", version=__version__)
 
@@ -742,7 +743,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         clip_start = max(0.0, round(start - pad, 2))
         clip_dur = min(60.0, max(1.0, round((end + pad) - clip_start, 2)))
 
-        key = f"{video_id}_{item['mtime']}_{clip_start:.2f}_{clip_dur:.2f}.mp4"
+        # the first audio stream is not always the film's main soundtrack (it can be a dub)
+        akey = (video_id, item["mtime"])
+        if akey not in clip_audio:
+            try:
+                clip_audio[akey] = media.pick_audio_stream(p)
+            except Exception:
+                clip_audio[akey] = 0
+        aidx = clip_audio[akey]
+        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}.mp4"
         out = cfg.preview_dir / key
         if not out.exists():
             with clip_lock:
@@ -754,7 +763,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                         "-i", str(p),
                         "-t", f"{clip_dur:.3f}",
                         "-map", "0:v:0",
-                        "-map", "0:a:0?",
+                        "-map", f"0:a:{aidx}?",
                         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
                         "-vf", "scale='min(960,iw)':-2",
                         "-pix_fmt", "yuv420p",
