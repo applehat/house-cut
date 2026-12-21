@@ -71,9 +71,21 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   *Lead-in* (2, 3 or 5 s) sets how much plays before a segment. Previews are short
   browser-playable clips made on demand (the original is streamed with Range requests
   when your browser can play it); the clips for the next segments are fetched ahead of time.
-- **Preview filter.** With *Preview filter* on, the player applies the segment's action while
-  it plays: muted words are silenced, blurred regions are blurred and cuts are skipped, so
-  you see roughly what the clean edition will do.
+- **Original / Clean.** The switch above the player chooses what you hear and see.
+  *Original* is the film as it is (the main soundtrack, nothing muted, blurred or cut).
+  *Clean* is what the clean edition will be: the server makes each short clip with its audio run
+  through the same mute graph the render uses (the film's mute mode, the main audio track with its real
+  channel layout, then a stereo downmix), using your keep / mute choices as they are right now,
+  saved or not; change a segment and the clip is rebuilt. Blurred regions are blurred and cuts are
+  skipped on the picture. In *centre* mute mode the preview uses the level test but not the
+  channel-group transcription, so it can leave a word in the surround channels that the render
+  would silence; use *Check mutes* for the real answer. The original is streamed straight from the
+  file only in *Original* mode, and only when the browser can play the file and its main
+  soundtrack is the first audio track.
+- **Subtitles over the player.** The *Subtitles* menu shows the subtitles that will be written
+  into the clean edition (cleaned with the film's subtitle style and your current keep / mute
+  choices), *Original* shows the untouched text, *Off* hides them. They are drawn from the player's
+  film-time clock, on the original timeline, so they line up with every preview clip.
 - **Actions.** Language segments (profanity and crude sentences) can only be **mute** or
   **keep**. Picture segments (nudity and sex scenes) can be **blur**, **cut** or **keep**.
   *Keep* means "leave this alone".

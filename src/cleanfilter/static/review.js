@@ -1975,7 +1975,11 @@ function rvCheckAct(kind, i) {
   if (!it) return;
   if (kind === "go") {
     const seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
-    if (seg) { rv.sel = seg.id; rvSetWindow(seg); rvRenderAll(); }
+    if (seg) {
+      // the segment must be visible in the list: a filter that hides it (Nudity, a tier, "Unreviewed only") is cleared
+      if (!rvPass(seg)) { rv.fCat = rvKindOf(seg); rv.fTier = ""; rv.fStr = ""; rv.unrev = false; rvRenderFilters(); }
+      rv.sel = seg.id; rvSetWindow(seg); rvRenderAll();
+    }
     RvPlayer.seek(Math.max(0, it.start - rv.lead), true);
     return;
   }
