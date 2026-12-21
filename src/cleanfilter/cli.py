@@ -95,13 +95,33 @@ def cmd_detect_profanity(a) -> int:
     return 0
 
 
+def _class_thresholds(spec: str | None) -> dict | None:
+    """'MALE_GENITALIA_EXPOSED=0.55,BUTTOCKS_EXPOSED=0.5' -> dict; 'none' -> {} (no overrides)."""
+    if spec is None:
+        return None
+    if spec.strip().lower() in ("", "none"):
+        return {}
+    out = {}
+    for part in spec.split(","):
+        k, _, v = part.partition("=")
+        out[k.strip().upper()] = float(v)
+    return out
+
+
+def _nudity_confirm_kwargs(a) -> dict:
+    return dict(model=a.nudity_model, letterbox_crop=not a.no_letterbox_crop,
+                class_thresholds=_class_thresholds(a.class_thresholds), confirm_fps=a.confirm_fps,
+                confirm_min_frames=a.confirm_min_frames, confirm_max_gap=a.confirm_max_gap,
+                box_margin=a.box_margin)
+
+
 def cmd_detect_nudity(a) -> int:
     from .nudity import detect
     video = Path(a.video)
     res = detect(video, fps=a.fps, threshold=a.threshold, include_suggestive=a.include_suggestive,
                  classes=_csv(a.classes), pad=a.pad, merge_gap=a.merge_gap, min_hits=a.min_hits,
                  policy=a.policy, cut_longer_than=a.cut_longer_than, cut_classes=_csv(a.cut_classes),
-                 device=a.device, resolution=a.resolution)
+                 device=a.device, resolution=a.resolution, **_nudity_confirm_kwargs(a))
     out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.nudity.json"
     write_json(out, res)
     dur = res["duration"] or 1
@@ -110,6 +130,24 @@ def cmd_detect_nudity(a) -> int:
           file=sys.stderr)
     for s in res["segments"]:
         print(f"  {s['start']:9.3f} - {s['end']:9.3f}  {s['action']:4s} {s.get('label', '')}", file=sys.stderr)
+    return 0
+
+
+def cmd_detect_scenes(a) -> int:
+    from . import scenes
+    video = Path(a.video)
+    nud = read_json(a.nudity).get("segments") if a.nudity else None
+    if nud and nud and "category" in nud[0]:  # a review file: use its nudity segments
+        nud = [s for s in nud if s.get("category") == "nudity"]
+    res = scenes.detect(video, device=a.device, prompts=a.prompts, nudity_segments=nud)
+    out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.scenes.json"
+    write_json(out, res)
+    i = res["info"]
+    print(f"[scenes] {video.name}: {len(res['segments'])} segments from {i['blocks']} blocks, "
+          f"{i['frames_scored']} frames in {i['elapsed_s']}s -> {out}", file=sys.stderr)
+    for s in res["segments"]:
+        print(f"  {s['start']:9.3f} - {s['end']:9.3f}  {s['action']:4s} conf={s['confidence']:.2f}  {s['reason']}",
+              file=sys.stderr)
     return 0
 
 
@@ -129,9 +167,11 @@ def analyze_one(video: Path, a) -> Path:
         nud = nudity.detect(video, fps=a.fps, threshold=a.threshold, include_suggestive=a.include_suggestive,
                             pad=a.nudity_pad, merge_gap=a.merge_gap, min_hits=a.min_hits,
                             policy=a.policy, cut_longer_than=a.cut_longer_than,
-                            cut_classes=_csv(a.cut_classes), device=a.device)
+                            cut_classes=_csv(a.cut_classes), device=a.device, **_nudity_confirm_kwargs(a))
+        cf = nud.get("confirm") or {}
         print(f"[nudity] {video.name}: {len(nud['segments'])} segments from {nud['frames_sampled']} frames "
-              f"in {nud['elapsed_s']}s (decoder {nud.get('decoder')})", file=sys.stderr, flush=True)
+              f"in {nud['elapsed_s']}s (decoder {nud.get('decoder')}; {cf.get('confirmed', '?')} confirmed, "
+              f"{cf.get('unconfirmed', 0)} unconfirmed kept for review)", file=sys.stderr, flush=True)
     wd = work_dir(video, a.work_dir)
     if prof and a.keep_detector_json:
         write_json(wd / f"{video.stem}.profanity.json", prof)
@@ -142,8 +182,9 @@ def analyze_one(video: Path, a) -> Path:
         "profanity": None if not prof else {k: prof.get(k) for k in ("source", "tiers", "padding", "elapsed_s")}
         | ({"whisper": prof["whisper"]} if "whisper" in prof else {"subtitles": prof.get("subtitles")}),
         "nudity": None if not nud else {k: nud.get(k) for k in
-                                        ("fps", "device", "decoder", "threshold", "classes", "policy", "padding",
-                                         "merge_gap", "frames_sampled", "elapsed_s")},
+                                        ("fps", "device", "decoder", "model", "input", "letterbox", "threshold",
+                                         "class_thresholds", "classes", "policy", "padding", "merge_gap",
+                                         "confirm", "frames_sampled", "elapsed_s")},
         "tiers": _tiers(a.tiers),
         "wordlist": wordlist_path(a.wordlist),
     }
@@ -158,7 +199,21 @@ def analyze_one(video: Path, a) -> Path:
             "transcribe_s_per_min": round(float(w.get("transcribe_s") or 0) / d * 60, 2),
             "profanity_s_per_min": round(float(prof.get("elapsed_s") or 0) / d * 60, 2),
         }
+    sc = None
+    if getattr(a, "scenes", False):
+        from . import scenes
+        sc = scenes.detect(video, words=(prof or {}).get("words"), nudity_segments=(nud or {}).get("segments"),
+                           device=a.device, prompts=a.scene_prompts)
+        print(f"[scenes] {video.name}: {len(sc['segments'])} segments "
+              f"({sum(1 for s in sc['segments'] if s['action'] == 'cut')} suggested cuts) "
+              f"in {sc['info']['elapsed_s']}s", file=sys.stderr, flush=True)
+        if a.keep_detector_json:
+            write_json(wd / f"{video.stem}.scenes.json", sc)
+        analysis["elapsed_s"] = round(time.time() - t0, 2)
     doc = review.build(video, prof, nud, analysis)
+    if sc is not None:
+        from . import scenes
+        scenes.merge_into_review(doc, sc["segments"], sc["info"])
     rd = review_dir(a.review_dir) or wd
     rd.mkdir(parents=True, exist_ok=True)
     rp = review.review_path_for(video, rd)
@@ -386,9 +441,30 @@ def build_parser() -> argparse.ArgumentParser:
                        help="auto: cut if explicit class or longer than --cut-longer-than, else blur")
         q.add_argument("--cut-longer-than", type=float, default=10.0)
         q.add_argument("--cut-classes", help="comma list of NudeNet classes that force a cut in auto policy")
+        q.add_argument("--nudity-model", default=os.environ.get("CLEANFILTER_NUDITY_MODEL", "auto"),
+                       help="320n (bundled), 640m (larger, GPU recommended), auto (640m when inference runs on "
+                            "CUDA, else 320n), or a path to NudeNet ONNX weights. 640m.onnx (~104 MB) is downloaded "
+                            "on first use into the models dir (/config/models) and sha256-checked; set "
+                            "CLEANFILTER_NUDENET_DOWNLOAD=0 to never download (offline setups; then 640m is used "
+                            "only if 640m.onnx is already there or CLEANFILTER_NUDENET_640M points to it). If the "
+                            "download fails the scan falls back to 320n with a warning")
+        q.add_argument("--no-letterbox-crop", action="store_true",
+                       help="feed the whole frame padded to a square (old behaviour) instead of cropping black bars")
+        q.add_argument("--class-thresholds",
+                       help="per-class confirmation thresholds, e.g. MALE_GENITALIA_EXPOSED=0.55 "
+                            "(default; 'none' disables overrides)")
+        q.add_argument("--confirm-fps", type=float, default=12.0,
+                       help="dense re-sample rate used to confirm each hit (0 = trust single frames)")
+        q.add_argument("--confirm-min-frames", type=int, default=5,
+                       help="consecutive dense frames (same class, consistent box) needed to confirm")
+        q.add_argument("--confirm-max-gap", type=int, default=2,
+                       help="missed dense frames tolerated inside a confirming run")
+        q.add_argument("--box-margin", type=float, default=0.25,
+                       help="grow confirmed blur boxes by this fraction of their size on each side")
         if not prefix:
             q.add_argument("--classes")
-            q.add_argument("--resolution", type=int, default=320, choices=[320, 640])
+            q.add_argument("--resolution", type=int, default=None,
+                           help="model input height (default 320 for 320n, 448 for 640m with crop)")
             q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
 
     q = sp.add_parser("detect-profanity", help="find words to mute")
@@ -407,6 +483,15 @@ def build_parser() -> argparse.ArgumentParser:
     common_paths(q)
     q.set_defaults(func=cmd_detect_nudity)
 
+    q = sp.add_parser("detect-scenes", help="find sex scenes (zero-shot image model on keyframes)")
+    q.add_argument("video")
+    q.add_argument("-o", "--output")
+    q.add_argument("--prompts", help="prompt file (default: $CLEANFILTER_CONFIG/scene-prompts.txt)")
+    q.add_argument("--nudity", help="nudity or review JSON whose nudity segments are used as a weak cue")
+    q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
+    common_paths(q)
+    q.set_defaults(func=cmd_detect_scenes)
+
     q = sp.add_parser("analyze", help="run detectors and write <video>.cleanfilter.json (status pending_review)")
     q.add_argument("video", help="video file or folder")
     q.add_argument("--recursive", action="store_true")
@@ -416,6 +501,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--keep-detector-json", action="store_true")
     q.add_argument("--no-profanity", action="store_true")
     q.add_argument("--no-nudity", action="store_true")
+    q.add_argument("--scenes", action=argparse.BooleanOptionalAction, default=False,
+                   help="sex-scene detection with a zero-shot image model (default: off; experimental)")
+    q.add_argument("--scene-prompts", help="prompt file (default: $CLEANFILTER_CONFIG/scene-prompts.txt)")
     prof_opts(q)
     nud_opts(q, prefix=True)
     common_paths(q)

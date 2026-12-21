@@ -27,6 +27,11 @@ NUDITY_PROGRESS_RE = re.compile(
     r"\[nudity-progress\]\s+(\d+)/(\S+)\s+frames\s+(\S+)\s+/\s+(\S+)\s+\(([\d.]+)/([\d.]+)s\)"
 )
 NUDITY_BAND = (55.0, 92.0)  # progress band used by the nudity scan
+# '[scenes-progress] <n>/<total> frames <pos> / <dur> (<pos>s/<dur>s)' from scenes.detect
+SCENES_PROGRESS_RE = re.compile(
+    r"\[scenes-progress\]\s+(\d+)/(\d+)\s+frames\s+\S+\s+/\s+\S+\s+\(([\d.]+)/([\d.]+)s\)"
+)
+SCENES_BAND = (92.0, 97.5)  # sex-scene stage (optional, runs after nudity, before writing the review)
 
 
 def whisper_band_progress(pos: float, dur: float) -> float:
@@ -206,12 +211,27 @@ class JobQueue:
                     job.progress = max(job.progress, lo + (hi - lo) * frac)
                     job.stage = f"nudity (nudenet) {pos_s} / {dur_s} ({n}/{total} frames)"
                     return
+                if line.startswith("[nudity-confirm]"):
+                    # "[nudity-confirm] 3/41 1:11:13 confirmed (14/36 frames)"
+                    parts = line.split()
+                    job.stage = f"nudity (confirming hits {parts[1] if len(parts) > 1 else ''})".strip()
+                    job.progress = max(job.progress, NUDITY_BAND[1] - 1.0)
+                    return
+                if line.startswith("[nudity-download]"):
+                    # "[nudity-download] 640m.onnx: 40% (41/104 MB, 12.3 MB/s)"
+                    pct = re.search(r":\s*(\d+)%", line)
+                    job.stage = "nudity (downloading 640m model" + (f" {pct.group(1)}%" if pct else "") + ")"
+                    job.progress = max(job.progress, NUDITY_BAND[0])
+                    return
                 if line.startswith("[nudity-start]") or line.startswith("[nudity-decoder]"):
                     if line.startswith("[nudity-decoder]"):
                         job.stage = "nudity (nudenet, " + line.split("decoder=", 1)[-1].split(" ", 1)[0] + ")"
                     else:
                         job.stage = "nudity (nudenet)"
                     job.progress = max(job.progress, NUDITY_BAND[0])
+                    return
+                if line.startswith("[scenes"):
+                    self._scenes_progress(job, line)
                     return
                 if "[profanity]" in low:
                     job.stage = "profanity done"
@@ -237,6 +257,41 @@ class JobQueue:
                 elif "[render]" in line.lower():
                     job.stage = "finalizing"
                     job.progress = max(job.progress, 98.0)
+
+    @staticmethod
+    def _scenes_progress(job: Job, line: str) -> None:
+        """Stage/progress for scenes.detect lines (caller holds the lock)."""
+        lo, hi = SCENES_BAND
+        m = SCENES_PROGRESS_RE.search(line)
+        if m:
+            n, total, pos, dur = m.group(1), m.group(2), float(m.group(3)), float(m.group(4))
+            frac = min(1.0, max(0.0, pos / dur)) if dur > 0 else 0.0
+            # decoding/scoring is ~95 % of the stage; subtitles and aggregation are the rest
+            job.progress = max(job.progress, lo + (hi - lo) * 0.95 * frac)
+            job.stage = f"sex scenes (scoring {n}/{total} frames)"
+            return
+        if not line.startswith("[scenes] "):
+            return
+        rest = line[len("[scenes] "):]
+        pct = re.search(r":\s*(\d+)%", rest)
+        if rest.startswith("downloading model"):
+            job.stage = "sex scenes (downloading model" + (f" {pct.group(1)}%" if pct else "") + ")"
+        elif rest.startswith("loading model"):
+            job.stage = "sex scenes (loading model)"
+        elif rest.startswith("decoding keyframes"):
+            job.stage = "sex scenes (decoding keyframes)"
+        elif rest.startswith("scoring frames"):
+            job.stage = "sex scenes (scoring frames)"
+        elif rest.startswith("reading subtitles"):
+            job.stage = "sex scenes (reading subtitles)"
+            job.progress = max(job.progress, lo + (hi - lo) * 0.95)
+        elif re.search(r": \d+ segments", rest):
+            job.stage = "sex scenes done"
+            job.progress = max(job.progress, hi)
+            return
+        else:
+            return
+        job.progress = max(job.progress, lo)
 
     def _run_loop(self) -> None:
         while True:

@@ -16,7 +16,9 @@ Schema "cleanfilter-review" v1 (stable; a future web review UI reads/writes this
      "suggested_action": same as action at analysis time,
      "category": "profanity" | "nudity",
      "confidence": 0.0-1.0, "reason": "human readable",
-     "label": ..., "tier": ..., "samples": [{"t":..,"boxes":[[x1,y1,x2,y2,class,score],..]}] (blur/nudity only)}
+     "label": ..., "tier": ..., "samples": [{"t":..,"boxes":[[x1,y1,x2,y2,class,score],..]}] (blur/nudity only),
+     "confirmed": bool (nudity only; false = seen in too few nearby frames, suggested "keep"),
+     "confirm": {frames, hit_frames, window, best_track, person_frames, ...} (nudity only)}
   ]
 }
 
@@ -76,14 +78,30 @@ def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | Non
     if nud:
         duration = max(duration, float(nud.get("duration") or 0))
         for s in nud.get("segments", []):
-            act = "cut" if s.get("action") in ("skip", "cut") else "blur"
+            a = s.get("action")
+            act = "keep" if a == "keep" else "cut" if a in ("skip", "cut") else "blur"
+            if s.get("confirmed") is False:
+                reason = f"nudity (unconfirmed): {s.get('label', '')}; {s.get('policy_reason', '')}"
+            else:
+                cf = s.get("confirm")
+                cf = cf[0] if isinstance(cf, list) and cf else cf
+                seen = ""
+                if isinstance(cf, dict) and cf.get("frames"):
+                    seen = f"; confirmed in {cf.get('hit_frames')} of {cf.get('frames')} dense frames"
+                elif isinstance(cf, dict) and cf.get("skipped"):
+                    seen = f"; {cf['skipped']}"
+                reason = (f"nudity: {s.get('label', '')} ({s.get('hits', 1)} sampled frames{seen}); "
+                          f"policy: {s.get('policy_reason', '')}")
             d = {
                 "start": s["start"], "end": s["end"], "action": act, "category": "nudity",
                 "confidence": round(float(s.get("score", 0.5)), 3),
-                "reason": f"nudity: {s.get('label', '')} ({s.get('hits', 1)} sampled frames); "
-                          f"policy: {s.get('policy_reason', '')}",
+                "reason": reason,
                 "label": s.get("label"),
             }
+            if "confirmed" in s:
+                d["confirmed"] = bool(s["confirmed"])
+            if s.get("confirm"):
+                d["confirm"] = s["confirm"]
             if s.get("samples"):
                 d["samples"] = s["samples"]
             segs.append(d)
@@ -94,7 +112,7 @@ def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | Non
         s["start"], s["end"] = round(float(s["start"]), 3), round(float(s["end"]), 3)
     # stable key order
     order = ["id", "start", "end", "action", "suggested_action", "category", "confidence", "reason",
-             "label", "tier", "samples"]
+             "label", "tier", "confirmed", "confirm", "samples"]
     segs = [{k: s[k] for k in order if k in s} for s in segs]
     t = now()
     return {

@@ -1,0 +1,41 @@
+# Prompts for sex-scene detection (zero-shot image-text model).
+# Lines under [positive] describe what should be skipped; lines under [neutral] are
+# counter-prompts that compete with them, so frames that merely look similar (people in bed
+# with clothes on, kissing, skin in a fight scene...) score low. A frame's score is the share
+# of probability that lands on positive prompts. Add a neutral prompt when something scores
+# high wrongly; add a positive prompt for content that is missed.
+[positive]
+people having sex
+a naked couple having sex in bed
+a couple making love
+a fully naked person
+a naked woman
+a topless woman
+a woman dancing topless in a strip club
+a couple undressing each other
+a naked man and a naked woman embracing
+
+[neutral]
+a couple fully clothed in bed
+a person sleeping in bed with clothes on
+people kissing with clothes on
+a couple hugging with clothes on
+people talking in a room
+people talking in a bar
+a man without a shirt
+a shirtless man fighting
+a man in a red superhero costume
+a fight scene
+a car chase
+an explosion
+a woman in a dress
+a woman in lingerie
+people dancing in a nightclub
+a man in a hospital bed
+a close-up of a face
+a city street at night
+end credits scrolling text
+a film title card
+white text on a black background
+a cartoon drawing
+a dark blurry image
