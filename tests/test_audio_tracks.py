@@ -1,17 +1,19 @@
 """Several soundtracks in one file: which ones the clean edition keeps, their order, flags and language tags."""
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-from cleanfilter import media, render  # noqa: E402
+from cleanfilter import media, render, verify  # noqa: E402
 
 
 def _noise(seed: int, d: int = 8) -> str:
@@ -104,6 +106,31 @@ class TestAudioTracks(unittest.TestCase):
         self.assertEqual(s[0]["disposition"]["default"], 1)
         self.assertEqual(sum(x["disposition"]["default"] for x in s), 1)
         self.assertIn("rus", [x["tags"]["language"] for x in s])
+
+    def test_verify_listens_to_every_kept_track(self) -> None:
+        from cleanfilter import profanity as P
+        from cleanfilter.wordlist import normalize
+
+        def W(a, b, raw):
+            return P.Word(a, b, normalize(raw), raw)
+        review = self.dir / "v.cleanfilter.json"
+        review.write_text(json.dumps({
+            "schema": "cleanfilter-review", "version": 1, "status": "approved", "analysis": {"language": "en"},
+            "video": {"path": str(self.src), "duration": 8.0},
+            "segments": [{"id": "s1", "start": 2.0, "end": 2.5, "action": "mute", "suggested_action": "mute",
+                          "category": "profanity", "confidence": 0.9, "reason": "x"}]}))
+        calls = []
+
+        def fake(wav, model, language, device, backend, log):
+            calls.append(wav)
+            # only the second kept track still has the word audible
+            words = [W(2.6, 2.9, "shit")] if len(calls) == 2 else []
+            return words, {"backend": "x", "model": "m", "device": "cpu", "transcribe_s": 0.0}
+        with mock.patch.object(verify, "_transcribe", fake):
+            r = verify.run(self.src, review, log=io.StringIO())
+        self.assertEqual(r["audio_streams"], [1, 2])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([(i["track"], i["kind"]) for i in r["items"]], [(2, "leak")])
 
 
 if __name__ == "__main__":
