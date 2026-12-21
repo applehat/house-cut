@@ -121,4 +121,6 @@ jobs:
             done
             [ "$found" = 1 ] && echo "OK: sm_52 cubins present" || { echo "FAIL: no sm_52 cubins"; exit 1; }
           '
-          docker run --rm --entrypoint sh "$IMG" -c 'python3 -m cleanfilter info'
+          # Run through the image entrypoint, which sets PYTHONPATH=/app/src (plain
+          # `python3 -m cleanfilter` bypassing the entrypoint cannot find the package).
+          docker run --rm "$IMG" info
