@@ -3,6 +3,7 @@
 "use strict";
 
 const RV_ACTIONS = ["mute", "blur", "cut", "keep"];
+const RV_CLIP_GRID = 5, RV_CLIP_LEN = 12;
 // Language is audio-only: a spoken word can be muted or kept, never blurred or cut.
 // Picture detections can be blurred, cut or kept. Manual segments may use anything.
 const RV_VISUAL_CATS = { "nudity": 1, "sex scene": 1 };
@@ -122,6 +123,7 @@ const RvPlayer = {
       }
       if (self.wantPlay) v.play().catch(function() {});
       self._emit();
+      self._pfPump();
     });
     v.addEventListener("canplay", function() { if (v.getAttribute("src")) self._msg(null); });
     v.addEventListener("playing", function() { self._msg(null); self._startLoop(); self._state(); });
@@ -154,6 +156,7 @@ const RvPlayer = {
   reset() {
     clearTimeout(this.timer);
     this.token++;
+    this._pfDrop(); this._pfDone.clear();
     this.wantPlay = false; this.hasClip = false; this.pendingSeek = null; this.target = 0;
     if (this.v) {
       try { this.v.pause(); } catch (e) {}
@@ -209,15 +212,54 @@ const RvPlayer = {
     this._emit(); this._state();
   },
 
+  // Clips are short windows on a fixed 5 s grid: short so a 4K source transcodes in a few seconds,
+  // on a grid so neighbouring segments and prefetches hit the same cached clip.
+  _window(t) {
+    const dur = this.dur || Infinity;
+    let cs = Math.max(0, Math.floor(t / RV_CLIP_GRID) * RV_CLIP_GRID);
+    let ce = Math.min(dur, cs + RV_CLIP_LEN);
+    if (ce - cs < 1) cs = Math.max(0, ce - RV_CLIP_GRID);
+    return { cs: cs, ce: isFinite(ce) ? ce : cs + RV_CLIP_LEN };
+  },
+  _url(w) { return "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0"; },
+
   _load(t, tok) {
     if (tok !== this.token) return;
-    const dur = this.dur || Infinity;
-    let cs = Math.max(0, Math.floor(t - 2));
-    let ce = Math.min(dur, cs + 30);
-    if (ce - cs < 1) cs = Math.max(0, ce - 5);
-    this.clipStart = cs; this.clipLen = ce - cs; this.pendingSeek = t - cs;
-    this.v.src = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + cs + "&end=" + (isFinite(ce) ? ce : cs + 30) + "&pad=0";
+    const w = this._window(t);
+    this.clipStart = w.cs; this.clipLen = w.ce - w.cs; this.pendingSeek = t - w.cs;
+    this._pfDrop();
+    this.v.src = this._url(w);
     this.v.load();
+    // warm the window that continuous playback will need next
+    this.prefetch([w.ce]);
+  },
+
+  // Ask the server to build clips we are likely to need next (one at a time; it builds serially).
+  // The response body is discarded; the point is the server-side cache.
+  prefetch(times) {
+    if (this.mode !== "clip" || !this.vid) return;
+    for (const t of times) {
+      if (!(t >= 0) || (this.dur && t >= this.dur - 0.5)) continue;
+      const u = this._url(this._window(t));
+      if (this._pfDone.has(u) || this._pfQ.indexOf(u) !== -1) continue;
+      this._pfQ.push(u);
+    }
+    this._pfPump();
+  },
+  _pfQ: [], _pfDone: new Set(), _pfCtl: null,
+  _pfPump() {
+    if (this._pfCtl || !this._pfQ.length) return;
+    // the clip being opened goes first: the server builds one clip at a time
+    if (this.timer || (!this.hasClip && this.v && this.v.getAttribute("src"))) return;
+    const self = this, u = this._pfQ.shift();
+    const ctl = this._pfCtl = new AbortController();
+    fetch(u, { signal: ctl.signal }).then(function(r) { if (r.ok) self._pfDone.add(u); return r.body ? r.body.cancel() : null; })
+      .catch(function() {})
+      .then(function() { if (self._pfCtl === ctl) { self._pfCtl = null; self._pfPump(); } });
+  },
+  _pfDrop() {
+    this._pfQ.length = 0;
+    if (this._pfCtl) { try { this._pfCtl.abort(); } catch (e) {} this._pfCtl = null; }
   },
 
   play() {
@@ -855,6 +897,7 @@ function rvPlaySeg(id) {
   if (!s) return;
   rv.q.stopAt = rv.q.active ? s.end + 1 : null;
   RvPlayer.seek(Math.max(0, s.start - rv.lead), true);
+  rvPrefetchAfter(s);
 }
 
 function rvRefreshSeg(s) {
@@ -1519,4 +1562,20 @@ function rvLbKey(ev) {
   else if (/^[bck]$/i.test(k) && rvLb.id) { rvSetAction(rvLb.id, { b: "blur", c: "cut", k: "keep" }[k.toLowerCase()]); rvToggleReviewed(rvLb.id, true); rvLbRender(false); }
   else return;
   ev.preventDefault();
+}
+
+// Warm the clips for the segments the reviewer is most likely to open next: the following two in
+// the review queue when it is running, otherwise the following two in time order.
+function rvPrefetchAfter(s) {
+  let next = [];
+  if (rv.q && rv.q.active && !rv.q.done) {
+    next = rv.q.order.slice(rv.q.pos + 1, rv.q.pos + 3).map(function(id) { return rv.byId.get(id); });
+  } else {
+    const segs = rvSegs(), i = segs.indexOf(s);
+    if (i !== -1) next = segs.slice(i + 1, i + 3);
+  }
+  // queued behind the load that seek() starts ~220 ms from now, so it never delays it
+  setTimeout(function() {
+    RvPlayer.prefetch(next.filter(Boolean).map(function(n) { return Math.max(0, n.start - rv.lead); }));
+  }, 400);
 }
