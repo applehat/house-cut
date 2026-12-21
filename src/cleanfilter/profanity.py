@@ -676,7 +676,9 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
     print(f"[profanity] subtitles-first analysis, mode={mode}, subtitles={sub_origin or 'none'}, "
           f"backend={be} model={model} ({choice['reason']})", file=log, flush=True)
     timings: dict = {}
-    with tempfile.TemporaryDirectory(prefix="cleanfilter-prof-") as td:
+    # the decoded WAVs are memory-mapped; Windows cannot delete a mapped file, so the maps are closed
+    # before the folder goes (and a leftover temp file never throws the finished analysis away)
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-prof-", ignore_cleanup_errors=True) as td:
         t1 = time.time()
         audio = closepass.FilmAudio.decode(video, audio_stream, lay["centre"], Path(td), log)
         timings["decode_s"] = round(time.time() - t1, 1)
@@ -729,6 +731,7 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
                                 device=device, long_words=words or None, cues=cues, offsets=offsets,
                                 prior_words=prior, log=log)
         timings["close_pass_s"] = info.get("elapsed_s")
+        audio.close()
     for t in targets:
         if t.origin == "subtitles" and t.heard is not None:
             t.origin = "whisper"  # heard by the long pass and in the subtitles: the usual case

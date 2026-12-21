@@ -215,6 +215,18 @@ class WavTests(unittest.TestCase):
             self.assertFalse(fa.has_centre)
             del fa, w
 
+    def test_closed_audio_files_can_be_deleted(self):
+        # Windows refuses to delete a memory-mapped file: the analysis lost a finished result to this
+        td = tempfile.mkdtemp()
+        write_wav(Path(td) / "m.wav", np.zeros(SR, dtype=np.float32))
+        write_wav(Path(td) / "c.wav", np.zeros(SR, dtype=np.float32))
+        fa = C.FilmAudio(Path(td) / "m.wav", Path(td) / "c.wav")
+        fa.window(0.1, 0.5, "fc")
+        fa.close()
+        (Path(td) / "m.wav").unlink()
+        (Path(td) / "c.wav").unlink()
+        Path(td).rmdir()
+
 
 class TargetTests(unittest.TestCase):
     def test_subtitle_targets_and_attach(self):

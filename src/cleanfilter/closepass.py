@@ -132,6 +132,16 @@ class FilmAudio:
         print(f"[closepass] decoded in {time.time() - t0:.0f}s", file=log, flush=True)
         return cls(mix, fc if centre is not None else None)
 
+    def close(self) -> None:
+        """Release the memory maps (Windows cannot delete a mapped file). window() always copies, so
+        nothing still points into them."""
+        for m in (self._mix, self._fc):
+            mm = getattr(m, "_mmap", None)
+            if mm is not None:
+                mm.close()
+        self._mix = np.zeros(0, dtype=np.int16)
+        self._fc = None
+
     @property
     def has_centre(self) -> bool:
         return self._fc is not None
