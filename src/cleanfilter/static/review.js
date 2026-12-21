@@ -3,6 +3,17 @@
 "use strict";
 
 const RV_ACTIONS = ["mute", "blur", "cut", "keep"];
+// Language is audio-only: a spoken word can be muted or kept, never blurred or cut.
+// Picture detections can be blurred, cut or kept. Manual segments may use anything.
+const RV_VISUAL_CATS = { "nudity": 1, "sex scene": 1 };
+function rvIsLanguage(s) { const c = s.category || "manual"; return c !== "manual" && !RV_VISUAL_CATS[c]; }
+function rvActionsFor(s) {
+  const c = s.category || "manual";
+  if (c === "manual") return RV_ACTIONS;
+  return RV_VISUAL_CATS[c] ? ["blur", "cut", "keep"] : ["mute", "keep"];
+}
+// what the clean edition does to the subtitle text of a muted word (fixed for now)
+const RV_SUB_MASK = "*****";
 const RV_SNAP = 0.05;
 const RV_ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
 const RV_ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>';
@@ -568,7 +579,7 @@ function rvRowHtml(s) {
   const thumb = rvThumbSrc(s);
   const conf = Math.round((s.confidence == null ? 1 : Number(s.confidence)) * 100);
   const label = s.label != null && s.label !== "" ? s.label : (s.reason || "");
-  const btns = RV_ACTIONS.map(function(x) {
+  const btns = rvActionsFor(s).map(function(x) {
     return '<button data-a="' + x + '"' + (a === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
   }).join("");
   return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
@@ -645,10 +656,10 @@ function rvRenderBulk() {
   const cats = rvCounts("cat");
   for (const c of Object.keys(cats).sort()) {
     if (c === "profanity" || c === "manual") continue;
-    const visual = segs.some(function(s) { return (s.category || "manual") === c && s.samples && s.samples.length; });
+    const visual = Boolean(RV_VISUAL_CATS[c]);
     const first = visual ? "blur" : "mute";
     body.push(btn(rvCap(first) + " all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="' + first + '"'));
-    body.push(btn("Cut all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="cut"'));
+    if (visual) body.push(btn("Cut all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="cut"'));
   }
   body.push('<span class="rv-bk-sep"></span>');
   const hi = segs.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; }).length;
@@ -776,7 +787,7 @@ function rvRenderPanel() {
   const s = rvSelSeg();
   if (!s) { el.innerHTML = '<div class="subtext">No segment selected.</div>'; return; }
   const conf = Math.round((s.confidence == null ? 1 : Number(s.confidence)) * 100);
-  const btns = RV_ACTIONS.map(function(x) {
+  const btns = rvActionsFor(s).map(function(x) {
     return '<button data-a="' + x + '"' + (s.action === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
   }).join("");
   el.innerHTML =
@@ -785,6 +796,7 @@ function rvRenderPanel() {
       '<span class="pill ' + rvCatCls(s.category || "manual") + '">' + esc(s.category || "manual") + "</span>" +
       '<span class="subtext" style="margin:0;">' + conf + '% &middot; <span id="pDur"></span></span></div>' +
     (s.reason ? '<div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div>" : "") +
+    (rvIsLanguage(s) ? '<div class="rv-subnote">Subtitle when muted: <b>' + RV_SUB_MASK + "</b></div>" : "") +
     '<div class="rv-p-row">' +
       '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
       '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
@@ -856,7 +868,7 @@ function rvRefreshSeg(s) {
 
 function rvSetAction(id, a) {
   const s = rv.byId.get(id);
-  if (!s || s.action === a) return;
+  if (!s || s.action === a || rvActionsFor(s).indexOf(a) === -1) return;
   s.action = a;
   rvMarkDirty();
   rvRefreshSeg(s);
@@ -1230,14 +1242,16 @@ function rvRenderQueue() {
   }
   const s = rvQCur();
   if (!s) { el.innerHTML = ""; return; }
-  const btns = RV_ACTIONS.map(function(a) {
+  const acts = rvActionsFor(s);
+  const btns = acts.map(function(a) {
     return '<button class="rv-qa' + (s.action === a ? " sel-" + a : "") + '" data-a="' + a + '">' + rvCap(a) + "</button>";
   }).join("");
   el.innerHTML = '<div class="rv-q-active"><div class="rv-q-top"><span class="rv-q-cur"><b>' + fmtTime(s.start) + "</b> " + esc(s.label != null && s.label !== "" ? s.label : (s.reason || "")) +
     (s.tier ? " &middot; " + esc(s.tier) : "") + '</span><span class="rv-q-count">' + prog + "</span></div>" +
     '<div class="rv-q-actions">' + btns + "</div>" +
     '<div class="rv-q-nav"><button class="primary" data-q="accept">Accept &amp; next</button><button data-q="prev">Back</button><button data-q="skip">Skip</button><button data-q="exit">Exit</button></div>' +
-    '<div class="rv-legend"><kbd>M</kbd> mute <kbd>B</kbd> blur <kbd>C</kbd> cut <kbd>K</kbd> keep &nbsp; <kbd>Enter</kbd> accept &amp; next &nbsp; <kbd>&larr;</kbd>/<kbd>Backspace</kbd> back <kbd>&rarr;</kbd> skip &nbsp; <kbd>Space</kbd> play/pause <kbd>R</kbd> replay <kbd>Esc</kbd> exit</div></div>';
+    (rvIsLanguage(s) ? '<div class="rv-subnote">Subtitle when muted: <b>' + RV_SUB_MASK + "</b></div>" : "") +
+    '<div class="rv-legend">' + acts.map(function(a) { return "<kbd>" + a.charAt(0).toUpperCase() + "</kbd> " + a; }).join(" ") + ' &nbsp; <kbd>Enter</kbd> accept &amp; next &nbsp; <kbd>&larr;</kbd>/<kbd>Backspace</kbd> back <kbd>&rarr;</kbd> skip &nbsp; <kbd>Space</kbd> play/pause <kbd>R</kbd> replay <kbd>Esc</kbd> exit</div></div>';
 }
 
 /* ================= keyboard ================= */
