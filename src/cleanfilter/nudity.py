@@ -309,12 +309,13 @@ NVDEC_MIN_CC = {"hevc": (7, 5), "vp9": (7, 5), "av1": (8, 0)}
 
 @functools.lru_cache(maxsize=32)
 def _video_dims(video: str) -> tuple[int, int]:
-    # JSON output: an .m2ts lists every stream twice in csv mode (once inside its program)
-    out = subprocess.run(
+    probe = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-         "-of", "json", video], check=True, capture_output=True, text=True).stdout
-    s = (json.loads(out).get("streams") or [{}])[0]
-    return int(s["width"]), int(s["height"])
+         "-of", "csv=p=0", video], check=True, capture_output=True, text=True).stdout
+    # an .m2ts lists the stream twice (once inside its program): use the first non-empty line
+    line = next(l for l in probe.splitlines() if l.strip())
+    w, h = (int(x) for x in line.strip().split(",")[:2])
+    return w, h
 
 
 def _video_codec(video: Path) -> str | None:
