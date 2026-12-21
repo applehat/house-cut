@@ -216,6 +216,14 @@ def extract_audio(video: Path, wav: Path, stream: int | None = None, log=sys.std
                     "-vn", *mix, "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], check=True)
 
 
+def detect_language_fw(wav: Path, model_name: str = "small") -> tuple[str | None, float]:
+    """Language detection with faster-whisper (CPU, int8), for installs without whisper.cpp."""
+    from faster_whisper import WhisperModel
+    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    lang, prob, _all = model.detect_language(_read_wav_mono16k(wav))
+    return lang, float(prob)
+
+
 def words_from_whisper(video: Path, model_name: str = "small", compute_type: str = "int8",
                        threads: int = 0, language: str | None = "en", beam_size: int = 5,
                        audio_stream: int | None = None, vad: bool = True,
@@ -474,8 +482,8 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
         if not model or model == "auto":
             model = default_model(be)
         print(f"[whisper] backend={be} model={model} ({choice['reason']})", file=log, flush=True)
-        if thorough is not False and audio_stream is None:
-            audio_stream = media.pick_audio_stream(video, log)
+        if audio_stream is None:
+            audio_stream = media.pick_audio_stream(video, log, language)
         if be == "whispercpp":
             from . import whispercpp
             words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
@@ -567,6 +575,14 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
         merged = sorted(merged + extra, key=lambda x: x["start"])
     else:
         result_extra = None
+    if used == "whisper":
+        try:
+            result["audio"] = {"stream": audio_stream, "language": language,
+                               "tracks": [{k: t[k] for k in ("index", "codec", "channels", "layout", "tag", "language",
+                                                             "probability", "source")}
+                                          for t in media.audio_languages(video)]}
+        except Exception:
+            result["audio"] = {"stream": audio_stream, "language": language}
     if thorough_info is not None:
         result["thorough"] = thorough_info
     if result_extra is not None:

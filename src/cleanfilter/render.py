@@ -51,10 +51,12 @@ def edition_output_path(video: Path, edition: str = "Clean", out_dir: Path | Non
     return (out_dir or video.parent) / f"{stem} {{edition-{edition}}}{ext}"
 
 
-def _audio_encoder(codec: str | None, container: str) -> list[str]:
+def _audio_encoder(codec: str | None, container: str, j: int | None = None, channels: int = 2) -> list[str]:
+    """Encoder options for an output audio stream (stream j, or all streams when j is None)."""
+    sfx = "" if j is None else f":{j}"
     if container != ".mp4" and codec in ("ac3", "eac3"):
-        return ["-c:a", codec, "-b:a", "448k"]
-    return ["-c:a", "aac", "-b:a", "256k"]
+        return [f"-c:a{sfx}", codec, f"-b:a{sfx}", "448k"]
+    return [f"-c:a{sfx}", "aac", f"-b:a{sfx}", f"{max(256, 48 * int(channels or 2))}k"]
 
 
 def _mute_expr(mutes: list[dict]) -> str:
@@ -95,7 +97,7 @@ def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_ex
 
 def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forced: list[dict],
                 threshold_db: float = -12.0, dry_run: bool = False, log=sys.stderr,
-                memo: dict | None = None, only: int | None = None) -> tuple[dict[int, list[dict]], dict]:
+                memo: dict | None = None, only=None) -> tuple[dict[int, list[dict]], dict]:
     """For centre-aware muting: per audio stream, the spans in which the non-centre channels are
     silenced too (see centre.plan). Returns ({stream: spans}, {stream: notes}); empty for mode 'all'."""
     others: dict[int, list[dict]] = {}
@@ -104,7 +106,7 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
         return others, notes
     from . import centre as centre_mod
     for ai, st_ in enumerate(x for x in info["streams"] if x["codec_type"] == "audio"):
-        if only is not None and ai != only:
+        if only is not None and ai not in ((only,) if isinstance(only, int) else only):
             continue
         lay = media.layout_of(st_)
         if lay["centre"] is None or not lay["ffmpeg_layout"]:
@@ -223,7 +225,8 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
           container: str = ".mkv", card_dir: Path | None = None, hard_cuts: bool = False,
           blur_plan: BlurPlan | None = None, blur_method: str = "gaussian", blur_strength: float = 1.0,
           blur_margin: float = 0.15, mute_mode: str = "all",
-          others: dict[int, list[dict]] | None = None) -> tuple[list[str], dict, dict]:
+          others: dict[int, list[dict]] | None = None, audio_streams: list[int] | None = None,
+          audio_langs: dict[int, str | None] | None = None) -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
 
     cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
@@ -231,7 +234,10 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     info = media.probe(video)
     vs = [s for s in info["streams"] if s["codec_type"] == "video"
           and not s.get("disposition", {}).get("attached_pic")][0]
-    astreams = [s for s in info["streams"] if s["codec_type"] == "audio"]
+    astreams_all = [s for s in info["streams"] if s["codec_type"] == "audio"]
+    # audio_streams: which input audio streams the output keeps, in output order (default: all)
+    sel = list(audio_streams) if audio_streams is not None else list(range(len(astreams_all)))
+    astreams = [astreams_all[i] for i in sel]
     dur = float(info["format"].get("duration") or media.duration(video))
     fps = vs.get("avg_frame_rate") if cutplan.parse_fps(vs.get("avg_frame_rate")) else vs.get("r_frame_rate")
     if not cutplan.parse_fps(fps):
@@ -251,7 +257,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     for ai, st_ in enumerate(astreams):
         li = media.layout_of(st_)
         lays[ai] = li if (mute_mode == "centre" and li["centre"] is not None) else None
-        oexprs[ai] = _mute_expr(others[ai]) if others and others.get(ai) else None
+        oexprs[ai] = _mute_expr(others[sel[ai]]) if others and others.get(sel[ai]) else None
     notes: dict = {}
     pipe: dict = {}
 
@@ -352,12 +358,12 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
             sr = int(st.get("sample_rate") or 48000)
             layout = st.get("channel_layout") or f"{int(st.get('channels') or 2)}c"
             if n > 1:
-                fc.append(f"[{ain}:a:{ai}]asplit={n}" + "".join(f"[as{ai}_{i}]" for i in range(n)))
+                fc.append(f"[{ain}:a:{sel[ai]}]asplit={n}" + "".join(f"[as{ai}_{i}]" for i in range(n)))
             labels: list[tuple[str, cutplan.Item]] = []
             pi = ci = 0
             for it in items:
                 if it.kind == "piece":
-                    src = f"[as{ai}_{pi}]" if n > 1 else f"[{ain}:a:{ai}]"
+                    src = f"[as{ai}_{pi}]" if n > 1 else f"[{ain}:a:{sel[ai]}]"
                     a0 = it.start - it.a_ext_start
                     b0 = it.end + it.a_ext_end
                     end_opt = f":end={b0:.6f}" if it.end < dur - 1e-3 else ""
@@ -401,11 +407,11 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["expected_duration"] = round(cutplan.output_duration(items), 3)
     elif mute_needed:
         for ai in range(na):
-            fc.extend(mute_graph(f"[{ain}:a:{ai}]", f"[am{ai}]", expr, lays[ai], oexprs[ai], f"mg{ai}"))
+            fc.extend(mute_graph(f"[{ain}:a:{sel[ai]}]", f"[am{ai}]", expr, lays[ai], oexprs[ai], f"mg{ai}"))
         a_out = [f"[am{ai}]" for ai in range(na)]
         notes["audio"] = "re-encode (mutes)"
     if mute_needed:
-        notes["mute_mode"] = {str(ai): ("centre-aware" if lays[ai] else "all channels") for ai in range(na)}
+        notes["mute_mode"] = {str(sel[ai]): ("centre-aware" if lays[ai] else "all channels") for ai in range(na)}
     else:
         notes["audio"] = "copy" if na else "none"
 
@@ -440,8 +446,14 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
             for lab in a_out:
                 cmd += ["-map", lab]
         else:
-            cmd += ["-map", f"{ain}:a?"]
+            for i in sel:
+                cmd += ["-map", f"{ain}:a:{i}"]
     cmd += ["-map_metadata", f"{ain}"]
+    for j, i in enumerate(sel):
+        lang = media.iso639_2((audio_langs or {}).get(i))
+        if lang:
+            cmd += [f"-metadata:s:a:{j}", f"language={lang}"]
+        cmd += [f"-disposition:a:{j}", "default" if j == 0 else "0"]
     if reencode_video:
         cmd += ["-c:v", enc["encoder"], *enc["args"]]
         if cuts:
@@ -450,7 +462,8 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         cmd += ["-c:v", "copy"]
         cmd += ["-map_chapters", ain]
     if na and a_out:
-        cmd += _audio_encoder(astreams[0].get("codec_name"), container)
+        for j, st_ in enumerate(astreams):
+            cmd += _audio_encoder(st_.get("codec_name"), container, j, int(st_.get("channels") or 2))
     elif na:
         cmd += ["-c:a", "copy"]
     cmd += ["-f", "matroska" if container == ".mkv" else "mp4", str(tmp_video)]
@@ -484,7 +497,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            hard_cuts: bool = False, snap: bool = True,
            subtitle_style: str | None = None, substitutions: str | None = None,
            mute_mode: str | None = None, centre_threshold_db: float = -12.0,
-           log=sys.stderr) -> dict:
+           keep_other_audio: bool = False, log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
     snap=False: keep cut edges exactly where the review put them (fades and cards still apply)."""
     video = Path(video)
@@ -532,6 +545,9 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         raise SystemExit(f"Output exists: {out} (use --force to overwrite)")
 
     info = media.probe(video)
+    analysed_lang = ((doc or {}).get("analysis") or {}).get("language") or "en"
+    audio_plan = media.plan_audio_tracks(video, analysed_lang, keep_other_audio, log) \
+        if any(s_["codec_type"] == "audio" for s_ in info["streams"]) else {"keep": [], "dropped": [], "tracks": []}
     vcodec = next(s["codec_name"] for s in info["streams"] if s["codec_type"] == "video")
     enc = encoders.choose(vcodec, encoder, out_codec) if (skips or blurs) else {"encoder": "copy", "hw": False, "pre_filters": []}
 
@@ -576,11 +592,15 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         tmp_video = tdp / f"main{ext}"
         plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin) if blurs else None
         others, centre_notes = plan_others(video, info, mutes, mute_mode, forced_all, centre_threshold_db,
-                                           dry_run, log)
+                                           dry_run, log, only=audio_plan["keep"])
         cmd, notes, pipe = build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
                                  container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
                                  blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
-                                 blur_margin=blur_margin, mute_mode=mute_mode, others=others)
+                                 blur_margin=blur_margin, mute_mode=mute_mode, others=others,
+                                 audio_streams=audio_plan["keep"],
+                                 audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]})
+        notes["audio_tracks"] = {"kept": audio_plan["keep"], "dropped": audio_plan["dropped"],
+                                 "languages": {str(t["index"]): t["language"] for t in audio_plan["tracks"]}}
         if centre_notes:
             notes["centre_plan"] = {str(k): v for k, v in centre_notes.items()}
         notes.update(plan_info)
