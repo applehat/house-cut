@@ -211,6 +211,9 @@ def analyze_one(video: Path, a) -> Path:
             write_json(wd / f"{video.stem}.scenes.json", sc)
         analysis["elapsed_s"] = round(time.time() - t0, 2)
     doc = review.build(video, prof, nud, analysis)
+    if prof and prof.get("transcript"):
+        # kept for bridge-card summaries and dialogue-gap snapping of cut edges
+        doc["transcript"] = [{"start": t["start"], "end": t["end"], "text": t["text"]} for t in prof["transcript"]]
     if sc is not None:
         from . import scenes
         scenes.merge_into_review(doc, sc["segments"], sc["info"])
@@ -313,7 +316,7 @@ def cmd_render(a) -> int:
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
                  blur_margin=a.blur_margin, subtitles=not a.no_subtitles, mask_subs=not a.no_mask_subs,
                  wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
-                 force_unapproved=a.force)
+                 force_unapproved=a.force, hard_cuts=a.hard_cuts, snap=not a.no_snap)
     if a.dry_run:
         print(res["command"])
         _print({k: v for k, v in res.items() if k != "command"})
@@ -325,8 +328,34 @@ def cmd_render(a) -> int:
               f"clipped {s['clipped']}, masked {s['masked_words']}", file=sys.stderr)
     for s in res["sidecars"]:
         print(f"  sidecar {s}", file=sys.stderr)
+    for c in res.get("cuts", []):
+        card = f"  card {c['card_s']}s: {c['card_title']}. {c['card_text']}" if c.get("card_title") else ""
+        print(f"  cut {c['start']:.3f}-{c['end']:.3f} {c['treatment']}{card}", file=sys.stderr)
     if a.report:
         write_json(a.report, res)
+    return 0
+
+
+def cmd_summarize(a) -> int:
+    from . import review, summary
+    from .wordlist import WordList
+    rp = Path(a.review)
+    doc = read_json(rp)
+    if doc.get("schema") != review.SCHEMA:
+        raise SystemExit(f"{rp} is not a review file")
+    video = Path(a.video) if a.video else Path((doc.get("video") or {}).get("path") or "")
+    wl = WordList.load(wordlist_path(a.wordlist), _tiers(a.tiers))
+    res = summary.fill_review(doc, video if str(video) and video.exists() else None, wl,
+                              overwrite=a.overwrite, model=a.model, device=a.device)
+    if not res:
+        print("[summary] no bridge cuts without card text", file=sys.stderr)
+        return 0
+    if not a.dry_run and any(r["source"] == "model" for r in res):
+        if doc.get("status") == "approved":
+            doc["status"], doc["approved_at"], doc["approved_by"] = "pending_review", None, None
+            print("[summary] card text changed: review status reset to pending_review", file=sys.stderr)
+        review.save(rp, doc)
+    _print([{k: r.get(k) for k in ("id", "source", "text", "reason", "model", "dialogue_source", "stats")} for r in res])
     return 0
 
 
@@ -550,7 +579,22 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--tiers", default="default")
     q.add_argument("--wordlist")
     q.add_argument("--report", help="write render report JSON here")
+    q.add_argument("--hard-cuts", action="store_true",
+                   help="old-style hard splices: no snapping, no fades, no bridge cards")
+    q.add_argument("--no-snap", action="store_true",
+                   help="keep cut edges exactly as reviewed (fades and bridge cards still apply)")
     q.set_defaults(func=cmd_render)
+
+    q = sp.add_parser("summarize", help="write bridge-card text for long cuts in a review file (local model)")
+    q.add_argument("review", help="review JSON (<video>.cleanfilter.json)")
+    q.add_argument("--video", help="video file (default: the path stored in the review file)")
+    q.add_argument("--overwrite", action="store_true", help="replace card text that is already there")
+    q.add_argument("--model", help="summary model (default: $CLEANFILTER_SUMMARY_MODEL or qwen3-4b)")
+    q.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
+    q.add_argument("--dry-run", action="store_true", help="print the cards, do not save them")
+    q.add_argument("--tiers", default="default")
+    q.add_argument("--wordlist")
+    q.set_defaults(func=cmd_summarize)
 
     q = sp.add_parser("compare-reviews", help="compare two analysis results (review or profanity JSON) of the same title")
     q.add_argument("a")
