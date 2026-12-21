@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, media, plex, ratings as ratings_mod, review, subclean, verify as verify_mod
+from . import __version__, autoanalyze, devices, encoders, media, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from . import render as render_mod
@@ -451,6 +451,18 @@ class AutoSettingsPatch(BaseModel):
 class QueueExistingRequest(BaseModel):
     confirm: bool = False
     expected_count: int | None = None
+
+
+class PlexChooseRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    server_id: str
+    connection_index: int | None = None
+    url: str | None = None
+
+
+class PlexPathsRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    map: list[dict[str, str]]
 
 
 # ------------------------------------------------------------------ App factory
@@ -1259,6 +1271,78 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     @app.post("/api/ratings/refresh")
     def api_ratings_refresh() -> dict[str, Any]:
         return rating_svc.refresh_plex(force=True)
+
+    # ---------------------------------------------------------- Sign in with Plex (separate block)
+    # Logic lives in plexauth.py, the only code that talks to plex.tv. No response below ever carries a token.
+    plex_auth = plexauth.PlexAuth(config_dir)
+    app.state.plexauth = plex_auth
+    rating_svc.path_map_fn = lambda: plexauth.load_path_map(config_dir())
+
+    def _plex_state() -> dict[str, Any]:
+        st = plex_auth.status()
+        st["servers"] = plex_auth.servers() if st["choosing_server"] else []
+        st["path_map"] = plexauth.load_path_map(config_dir())
+        return st
+
+    def _plex_changed() -> None:
+        rating_svc.reload_paths()
+        threading.Thread(target=lambda: rating_svc.refresh_plex(force=True), name="cleanfilter-ratings", daemon=True).start()
+
+    @app.get("/api/plex/auth")
+    def api_plex_auth() -> dict[str, Any]:
+        return _plex_state()
+
+    @app.post("/api/plex/auth/start")
+    def api_plex_auth_start() -> dict[str, Any]:
+        try:
+            return plex_auth.start()
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+
+    @app.get("/api/plex/auth/poll")
+    def api_plex_auth_poll() -> dict[str, Any]:
+        try:
+            res = plex_auth.poll()
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        return {**res, **_plex_state()} if res.get("state") == "signed_in" else {**res, "pin_pending": plex_auth.status()["pin_pending"]}
+
+    @app.post("/api/plex/auth/choose")
+    def api_plex_auth_choose(body: PlexChooseRequest) -> dict[str, Any]:
+        try:
+            plex_auth.choose(body.server_id, url=body.url, connection_index=body.connection_index)
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        _plex_changed()
+        return _plex_state()
+
+    @app.post("/api/plex/auth/sign-out")
+    def api_plex_auth_sign_out() -> dict[str, Any]:
+        plex_auth.sign_out()
+        return _plex_state()
+
+    @app.put("/api/plex/paths")
+    def api_plex_paths(body: PlexPathsRequest) -> dict[str, Any]:
+        plexauth.save_path_map(config_dir(), body.map)
+        rating_svc.reload_paths()
+        return _plex_state()
+
+    @app.get("/api/plex/test")
+    def api_plex_test() -> dict[str, Any]:
+        """Server name, library sections with their paths, and whether each maps onto this app's library roots."""
+        url, token, source = plexauth.effective_connection(config_dir())
+        if not (url and token):
+            raise HTTPException(status_code=400, detail="Plex is not connected")
+        index.ensure_scanned()
+        with index._lock:
+            sample = [str(v["path"]) for v in index._by_id.values()]
+        try:
+            res = plexauth.connection_test(
+                url, token, [str(p) for p in cfg.libraries], plexauth.load_path_map(config_dir()),
+                sample, plex_auth._http)
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        return {**res, "source": source}
 
     # Branding assets (favicon, touch icon, header logo) from the static folder.
     def _static_asset(name: str, media_type: str):
