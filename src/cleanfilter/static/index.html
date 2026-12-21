@@ -134,6 +134,9 @@
   }
   .toast.show { display: block; }
   .empty { padding: 36px 20px; text-align: center; color: var(--muted); }
+  #view-settings .subtext { word-break: normal; overflow-wrap: anywhere; }
+  #view-settings .modal-grid > * { min-width: 0; }
+  #view-settings .field select, #view-settings .field input:not([type="checkbox"]) { width: 100%; min-width: 0; box-sizing: border-box; }
   .jobs-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 16px; align-items: start; }
   .jobs-grid > * { min-width: 0; }
   .modal { max-height: 92vh; max-height: 92dvh; overflow-y: auto; }
@@ -152,7 +155,8 @@
     button.sm { min-height: 34px; padding: 6px 11px; font-size: 13px; }
     .toolbar { gap: 8px; margin-bottom: 12px; }
     .toolbar .search-input { flex-basis: 100%; min-width: 0; }
-    .toolbar select { flex: 1; min-width: 0; }
+    .toolbar select { flex: 1 1 40%; min-width: 0; }
+    .toolbar > button { flex: 1 1 100%; }
 
     /* library: one card per title instead of a 5-column table */
     #view-library table, #view-library tbody, #view-library tr, #view-library td { display: block; width: 100%; }
@@ -375,7 +379,7 @@
         <div class="field"><label>TV episodes: analyse at or above</label><select id="asTv"></select></div>
         <div class="field"><label>When the rating is unknown</label>
           <select id="asUnknown">
-            <option value="skip">Do not analyse (still shown as Rating unknown)</option>
+            <option value="skip">Do not analyse (just show it)</option>
             <option value="analyze">Analyse anyway</option>
           </select>
         </div>
