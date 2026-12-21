@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, media, plex, ratings as ratings_mod, review, subclean
+from . import __version__, autoanalyze, devices, encoders, media, plex, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from .render import edition_output_path
@@ -367,6 +367,9 @@ class RenderRequest(BaseModel):
     encoder: str = "auto"
     codec: str = "auto"
     blur_method: str = "gaussian"
+    verify: bool = True  # listen to the clean audio afterwards and report words still recognisable
+    verify_fix: bool = False  # repair the review first (widen / add mutes) instead of only reporting
+    mute_mode: str | None = None  # None = the film's setting (review), else "all" / "centre"
     output_mode: str | None = None  # "same-folder" | "separate-dir"
     overwrite: bool = True
     plex_scan: bool = True
@@ -395,9 +398,21 @@ class SubtitleOptions(BaseModel):
     style: str | None = None
 
 
+class AudioOptions(BaseModel):
+    # how the clean edition silences a muted word: "all" channels, or "centre" (surround tracks:
+    # the dialogue channel, plus the other channels only where they carry the word); None = default
+    mute_mode: str | None = None
+
+
 class ReviewUpdateRequest(BaseModel):
     segments: list[SegmentModel]
     subtitles: SubtitleOptions | None = None  # omitted = leave the film's setting unchanged
+    audio: AudioOptions | None = None  # omitted = leave the film's setting unchanged
+
+
+class VerifyRequest(BaseModel):
+    video_id: str
+    fix: bool = False  # widen / add mutes in the review file (the review screen leaves this to the user)
 
 
 class ApproveRequest(BaseModel):
@@ -605,6 +620,16 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             else:
                 doc["subtitles"] = {"style": style}
             changed = changed or before != style
+        if body.audio is not None:
+            mode = (body.audio.mute_mode or "").strip().lower() or None
+            if mode not in (None, "all", "centre"):
+                raise HTTPException(status_code=400, detail=f"Invalid mute mode: {mode!r}")
+            before = (doc.get("audio") or {}).get("mute_mode")
+            if mode is None:
+                doc.pop("audio", None)
+            else:
+                doc["audio"] = {"mute_mode": mode}
+            changed = changed or before != mode
         if changed and doc.get("status") == "approved":
             doc["status"] = "pending_review"
             doc["approved_at"] = None
@@ -985,6 +1010,14 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--bleep")
         if body.overwrite:
             cmd.append("--overwrite")
+        if body.verify_fix:
+            cmd.append("--verify-fix")
+        elif body.verify:
+            cmd.append("--verify")
+        if body.mute_mode:
+            if body.mute_mode not in ("all", "centre"):
+                raise HTTPException(status_code=400, detail=f"Invalid mute mode: {body.mute_mode!r}")
+            cmd += ["--mute-mode", body.mute_mode]
 
         job = jobs.enqueue(
             kind="render",
@@ -996,6 +1029,37 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             expected_output=str(expected),
         )
         return job.summary()
+
+    @app.post("/api/jobs/verify")
+    def api_start_verify(body: VerifyRequest) -> dict[str, Any]:
+        """Check mutes: build the review's clean audio, transcribe it, list listed words still audible."""
+        item = _require_video(body.video_id)
+        video: Path = item["path"]
+        rp = review.review_path_for(video, cfg.review_dir)
+        if not rp.exists():
+            raise HTTPException(status_code=400, detail="No review file found; run Analyze first")
+        cmd = [sys.executable, "-m", "cleanfilter", "verify", str(video), "--review", str(rp)]
+        if body.fix:
+            cmd.append("--fix")
+        job = jobs.enqueue(
+            kind="verify",
+            video_id=body.video_id,
+            video_path=video,
+            cmd=cmd,
+            options=body.model_dump(),
+            expected_output=str(verify_mod.verify_path_for(rp)),
+        )
+        return job.summary()
+
+    @app.get("/api/review/{video_id}/verify")
+    def api_get_verify(video_id: str) -> dict[str, Any]:
+        """The newest verification result of this film (from Check mutes, verify, or a render)."""
+        item = _require_video(video_id)
+        rp = review.review_path_for(item["path"], cfg.review_dir)
+        vp = verify_mod.verify_path_for(rp)
+        if not vp.exists():
+            return {"result": None}
+        return {"result": read_json(vp)}
 
     @app.post("/api/plex/scan")
     def api_plex_scan(video_id: str | None = None) -> dict[str, Any]:

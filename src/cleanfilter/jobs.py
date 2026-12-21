@@ -1,6 +1,7 @@
 """Single-worker sequential background job queue for analyze and render."""
 from __future__ import annotations
 
+import json
 import os
 import queue
 import re
@@ -67,7 +68,7 @@ def _parse_ffmpeg_time(line: str) -> float | None:
 @dataclass
 class Job:
     id: str
-    kind: str  # "analyze" | "render"
+    kind: str  # "analyze" | "render" | "verify"
     video_id: str
     video_path: str
     video_name: str
@@ -87,6 +88,7 @@ class Job:
     expected_output: str | None = None
     origin: str = "user"  # "user" | "auto" (started by the auto-analysis watcher)
     reason: str | None = None  # why an automatic job was started, e.g. "new, rated R"
+    verify: dict[str, Any] | None = None  # summary of the verification pass (verify jobs, and after a render)
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -203,6 +205,24 @@ class JobQueue:
 
     def _update_progress(self, job: Job, line: str) -> None:
         with self._lock:
+            if line.startswith("[verify-result] "):
+                try:
+                    job.verify = json.loads(line[len("[verify-result] "):])
+                except ValueError:
+                    pass
+                return
+            if line.startswith("[verify]") or (job.kind == "verify" and line.startswith("[centre]")):
+                rest = line.split("] ", 1)[-1]
+                job.stage = ("checking mutes: " + rest)[:90]
+                job.progress = max(job.progress, 15.0 if job.kind == "verify" else 98.0)
+                return
+            if job.kind == "verify":
+                m = WHISPER_PROGRESS_RE.search(line)
+                if m:
+                    pos, dur = float(m.group(3)), float(m.group(4))
+                    job.progress = max(job.progress, 20.0 + 70.0 * min(1.0, pos / dur if dur > 0 else 0.0))
+                    job.stage = f"checking mutes: listening {_clock(pos)} / {_clock(dur)}"
+                return
             if job.kind == "analyze":
                 low = line.lower()
                 m = WHISPER_PROGRESS_RE.search(line)
@@ -414,6 +434,8 @@ class JobQueue:
         result: dict[str, Any] = {"exit_code": 0}
         if job.expected_output:
             result["output"] = job.expected_output
+        if job.verify is not None:
+            result["verify"] = job.verify
 
         if job.kind == "render" and job.plex_scan and plex.is_configured():
             with self._lock:
