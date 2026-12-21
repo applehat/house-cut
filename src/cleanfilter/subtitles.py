@@ -161,11 +161,15 @@ def mask_text(text: str, wl: WordList, mask_char: str = "*") -> tuple[str, int]:
 
 # ---------------------------------------------------------------- retiming
 def removed_before(t: float, cuts: list[dict]) -> float:
+    """Net seconds removed before t: cut time minus any time inserted at a cut ("insert", e.g. a
+    bridge card), counted once t is at or past the end of that cut."""
     r = 0.0
     for c in cuts:
         if c["start"] >= t:
             break
         r += min(t, c["end"]) - c["start"]
+        if t >= c["end"]:
+            r -= float(c.get("insert") or 0.0)
     return r
 
 
@@ -207,8 +211,10 @@ def retime_cues(cues: list[dict], cuts: list[dict], min_dur: float = 0.3) -> tup
     return out, stats
 
 
-def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bool = True) -> tuple[list[dict], list[dict]]:
-    sources, skipped = collect_sources(video)
+def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bool = True,
+                    sources: tuple | None = None) -> tuple[list[dict], list[dict]]:
+    """sources: (sources, skipped) from an earlier collect_sources() call, to avoid reading again."""
+    sources, skipped = sources if sources and sources[0] is not None else collect_sources(video)
     for src in sources:
         cues, st = retime_cues(src["cues"], cuts)
         masked = 0
