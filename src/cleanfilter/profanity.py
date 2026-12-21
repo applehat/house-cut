@@ -26,6 +26,7 @@ class Word:
     text: str  # normalized
     raw: str
     prob: float = 1.0
+    cue: tuple[float, float] | None = None  # subtitle-derived words: the (shifted) cue span
 
 
 # ---------------------------------------------------------------- subtitles
@@ -100,24 +101,101 @@ def extract_embedded(video: Path, index: int | None = None) -> str | None:
         return out.read_text(encoding="utf-8", errors="replace")
 
 
-def words_from_cues(cues: list[tuple[float, float, str]]) -> list[Word]:
+SPEECH_CHARS_PER_S = 13.0  # typical speaking rate, used to bound how long a cue's speech lasts
+
+
+def words_from_cues(cues: list[tuple[float, float, str]], offsets=None, speech_rate: float | None = None
+                    ) -> list[Word]:
     """Estimate word timing inside each cue by distributing cue duration over
-    characters (subtitles carry no word timing)."""
+    characters (subtitles carry no word timing).
+
+    offsets: optional function t -> seconds to add to the cue times (see `estimate_sub_offsets`).
+    speech_rate: characters per second; when set, the speech is assumed to start with the cue and
+    last only as long as that rate needs (a cue stays on screen longer than it is spoken), so one
+    word does not get stretched over a long cue. Each word carries its cue span in `cue`."""
     words: list[Word] = []
     for a, b, body in cues:
         toks = [t for t in body.split() if normalize(t)]
         if not toks:
             continue
+        if offsets is not None:
+            o = offsets(a)
+            a, b = a + o, b + o
         total = sum(len(t) + 1 for t in toks)
         dur = max(0.0, b - a)
+        if speech_rate:
+            dur = min(dur, max(0.4, total / speech_rate))
         pos = 0
         for t in toks:
             w = len(t) + 1
             s = a + dur * pos / total
             e = a + dur * (pos + w) / total
             pos += w
-            words.append(Word(s, e, normalize(t), t))
+            words.append(Word(s, e, normalize(t), t, 1.0, (a, b)))
     return words
+
+
+def estimate_sub_offsets(cues: list[tuple[float, float, str]], words: list[Word], window: float = 300.0,
+                         search: float = 6.0, min_votes: int = 6):
+    """How far the subtitle file's clock is from the audio's, over the film.
+
+    Releases differ by a second or two (D&W: the whole file was ~2 s early), so a subtitle-derived
+    time can sit a full word or sentence away from where the word is spoken. For every content word
+    (4+ letters) of every cue, the offsets to the same word heard by Whisper within +-`search` s vote
+    in a histogram per `window`-second block; the peak (smoothed over 0.5 s) is the block's offset.
+    Blocks with too few votes are interpolated from their neighbours (else 0).
+    Returns a function t -> offset in seconds (add it to a cue time)."""
+    import bisect
+    heard: dict[str, list[float]] = {}
+    for w in words:
+        if len(w.text) >= 4:
+            heard.setdefault(w.text, []).append(w.start)
+    for v in heard.values():
+        v.sort()
+    bins: dict[int, dict[int, int]] = {}
+    for a, b, body in cues:
+        toks = [normalize(t) for t in body.split()]
+        toks = [t for t in toks if len(t) >= 4]
+        if not toks:
+            continue
+        per = (b - a) / max(1, len(toks))
+        for k, t in enumerate(toks):
+            lst = heard.get(t)
+            if not lst:
+                continue
+            est = a + per * (k + 0.5)
+            i = bisect.bisect_left(lst, est - search)
+            while i < len(lst) and lst[i] <= est + search:
+                blk = int(a // window)
+                q = int(round((lst[i] - est) / 0.25))
+                h = bins.setdefault(blk, {})
+                h[q] = h.get(q, 0) + 1
+                i += 1
+    best: dict[int, float] = {}
+    for blk, h in bins.items():
+        smooth = {q: sum(h.get(q + d, 0) for d in (-1, 0, 1)) for q in range(-int(search / 0.25) - 1,
+                                                                             int(search / 0.25) + 2)}
+        q = max(smooth, key=lambda x: (smooth[x], -abs(x)))
+        # a real offset stands out from the chance matches of common words
+        if smooth[q] >= min_votes and smooth[q] >= 2.0 * (sum(h.values()) / max(1, len(smooth))) + 3:
+            best[blk] = q * 0.25
+    centers = sorted(best)
+
+    def offset(t: float) -> float:
+        """Linear between block centres (the offset usually drifts steadily: a frame-rate mismatch
+        gave 0.25 s at the start and 5.75 s at the end of one film)."""
+        if not centers:
+            return 0.0
+        x = t / window - 0.5
+        if x <= centers[0]:
+            return best[centers[0]]
+        if x >= centers[-1]:
+            return best[centers[-1]]
+        j = bisect.bisect_right(centers, x)
+        k0, k1 = centers[j - 1], centers[j]
+        return best[k0] + (best[k1] - best[k0]) * (x - k0) / (k1 - k0)
+    offset.estimates = best  # type: ignore[attr-defined]
+    return offset
 
 
 # ---------------------------------------------------------------- whisper
@@ -258,12 +336,17 @@ def default_model(backend: str) -> str:
 
 
 # ---------------------------------------------------------------- matching
+MAX_PHRASE_GAP = 1.2  # seconds of silence allowed between the words of a listed phrase
+
+
 def match_words(words: list[Word], wl: WordList, pad_before: float, pad_after: float) -> list[dict]:
     norm = [w.text for w in words]
     hits = []
     i = 0
     while i < len(words):
         m = wl.match_at(norm, i)
+        if m and any(words[i + k + 1].start - words[i + k].end > MAX_PHRASE_GAP for k in range(m[0] - 1)):
+            m = None  # "Oh, ... (5 s) ... God.": two separate utterances, not the phrase
         if m:
             n, e = m
             first, last = words[i], words[i + n - 1]
@@ -278,11 +361,28 @@ def match_words(words: list[Word], wl: WordList, pad_before: float, pad_after: f
                 "tier": e.tier,
                 "matched": e.text,
                 "confidence": round(min(w.prob for w in words[i:i + n]), 3),
+                **({"cue_span": [round(first.cue[0], 3), round(last.cue[1], 3)]} if first.cue else {}),
             })
             i += n
         else:
             i += 1
     return hits
+
+
+def _heard_nearby(h: dict, whisper_hits: list[dict], tol: float = 1.5) -> bool:
+    """True when Whisper already flagged this subtitle hit's word.
+
+    Subtitle times are approximate (the word could be anywhere in the cue, and the file may be a
+    little out of sync), so the test is: a Whisper hit overlaps the cue's whole span widened by
+    `tol` seconds, or any Whisper hit lies within `tol` of the estimated word time."""
+    lo, hi = h["cue_span"] if "cue_span" in h else (h["start"], h["end"])
+    lo, hi = min(lo, h["start"]), max(hi, h["end"])
+    for m in whisper_hits:
+        if m["start"] - tol <= hi and lo <= m["end"] + tol and m.get("matched") == h.get("matched"):
+            return True  # the same listed word heard anywhere in (or just around) the cue
+        if m["start"] - 1.0 <= h["end"] and h["start"] <= m["end"] + 1.0:
+            return True  # some listed word heard right where the estimate puts this one
+    return False
 
 
 def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
@@ -370,26 +470,35 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
     if used == "whisper" and source in ("whisper", "auto", "both") and sub_text is not None and cross_check_subs:
         # Recall aid: subtitle cues that contain a listed word/phrase which Whisper did
         # not flag nearby become low-confidence mute suggestions for the reviewer.
-        sw = words_from_cues(parse_srt(sub_text))
+        cues = parse_srt(sub_text)
+        offsets = estimate_sub_offsets(cues, words)
+        sw = words_from_cues(cues, offsets, SPEECH_CHARS_PER_S if offsets.estimates else None)
         sub_hits = clamp(merge(match_words(sw, wl, pad_before, pad_after)), dur)
         extra = []
         for h in sub_hits:
-            near = any(m["start"] - 2.0 <= h["end"] and h["start"] <= m["end"] + 2.0 for m in merged)
-            if not near:
+            if not _heard_nearby(h, merged):
                 h = dict(h)
+                h.pop("cue_span", None)
                 h["confidence"] = 0.4
                 h["subtitle_only"] = True
                 extra.append(h)
-        result_extra = {"subtitles": sub_origin, "segments": sub_hits, "added_from_subtitles": extra}
+        for h in sub_hits:
+            h.pop("cue_span", None)
+        result_extra = {"subtitles": sub_origin, "segments": sub_hits, "added_from_subtitles": extra,
+                        "clock_offsets_s": {str(k): v for k, v in sorted(getattr(offsets, "estimates", {}).items())}}
         merged = sorted(merged + extra, key=lambda x: x["start"])
     else:
         result_extra = None
     if result_extra is not None:
         result["subtitle_cross_check"] = result_extra
+    for s in merged:
+        s.pop("cue_span", None)
     result["segments"] = merged
     if source == "both" and sub_text is not None:
         # fast subtitle pass kept alongside for comparison / review
         sw = words_from_cues(parse_srt(sub_text))
-        result["subtitle_pass"] = {"subtitles": sub_origin,
-                                   "segments": clamp(merge(match_words(sw, wl, pad_before, pad_after)), dur)}
+        sp = clamp(merge(match_words(sw, wl, pad_before, pad_after)), dur)
+        for s in sp:
+            s.pop("cue_span", None)
+        result["subtitle_pass"] = {"subtitles": sub_origin, "segments": sp}
     return result
