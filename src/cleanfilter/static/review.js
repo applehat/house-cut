@@ -392,6 +392,12 @@ function rvTeardown() {
   rvEl("rvFx").innerHTML = "";
   rvEl("rvMuted").style.display = "none";
   rvEl("rvCut").style.display = "none";
+  rv.check = { busy: false, res: null, done: {}, token: ((rv.check && rv.check.token) || 0) + 1 };
+  rvEl("rvCheck").classList.remove("open");
+  rvEl("rvCheckList").innerHTML = "";
+  rvEl("rvCheckState").textContent = "";
+  rvEl("rvCheckRun").disabled = false;
+  rvEl("rvCheckBar").style.display = "none";
 }
 
 async function openReview(videoId) {
@@ -495,7 +501,8 @@ async function saveReview(opts) {
   const vid = currentVideoId, rev = rv.rev;
   const body = JSON.stringify({ segments: currentReview.segments.map(function(s) {
     const o = Object.assign({}, s); o.reviewed = !!s.reviewed; return o;
-  }), subtitles: { style: (currentReview.subtitles && currentReview.subtitles.style) || null } });
+  }), subtitles: { style: (currentReview.subtitles && currentReview.subtitles.style) || null },
+    audio: { mute_mode: (currentReview.audio && currentReview.audio.mute_mode) || null } });
   const p = (async function() {
     try {
       const data = await api("/api/review/" + encodeURIComponent(vid), { method: "PUT", body: body });
@@ -503,6 +510,7 @@ async function saveReview(opts) {
       currentVideo = data.video;
       for (const k of Object.keys(data.review || {})) if (k !== "segments") currentReview[k] = data.review[k];
       if (data.review && !data.review.subtitles && rv.rev === rev) delete currentReview.subtitles;
+      if (data.review && !data.review.audio && rv.rev === rev) delete currentReview.audio;
       rv.saveErr = "";
       if (rv.rev === rev) dirty = false;
       else { clearTimeout(rv.saveTimer); rv.saveTimer = setTimeout(rvAutosaveTick, 800); }
@@ -571,6 +579,7 @@ function rvUndo() {
 
 function rvRenderAll() {
   rvRenderSubStyle();
+  rvRenderMuteMode();
   rvRenderBulk();
   rvRenderFilters();
   rvRenderList();
@@ -869,6 +878,7 @@ function rvRenderPanel() {
       '<span class="pill ' + rvCatCls(s.category || "manual") + '">' + esc(s.category || "manual") + "</span>" +
       '<span class="subtext" style="margin:0;">' + conf + '% &middot; <span id="pDur"></span></span></div>' +
     (s.reason ? '<div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div>" : "") +
+    rvSourceHtml(s) +
     rvSubNoteHtml(s, true) +
     '<div class="rv-p-row">' +
       '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
@@ -879,6 +889,21 @@ function rvRenderPanel() {
     (s.action === "cut" ? rvCardHtml(s) : "");
   rvPanelTimes(s);
   rvFillSubPreview(s);
+}
+
+const RV_SOURCES = {
+  whisper: "Heard in the full soundtrack",
+  centre: "Heard only in the centre channel (second pass)",
+  subtitles: "From the subtitles; the audio did not confirm it",
+  verify: "Added by the mute check: the word was still audible",
+  check: "Added from the mute check",
+};
+
+function rvSourceHtml(s) {
+  const t = RV_SOURCES[s.source];
+  if (!t || s.category !== "profanity" && s.category !== "manual") return "";
+  return '<div class="subtext" style="margin:0;"><span class="pill ' + (s.source === "whisper" ? "" : "info") + '">' + esc(s.source) + "</span> " + esc(t) +
+    (s.mute_all ? " &middot; silences every channel" : "") + (s.widened ? " &middot; widened by the check" : "") + "</div>";
 }
 
 /* ---- subtitle text of a muted segment ---- */
@@ -935,6 +960,18 @@ function rvSetSubStyle(v) {
   rvMarkDirty();
   rvRenderPanel();
   rvRenderQueue();
+}
+
+function rvSetMuteMode(v) {
+  if (!currentReview) return;
+  if (v) currentReview.audio = { mute_mode: v };
+  else delete currentReview.audio;
+  rvMarkDirty();
+}
+
+function rvRenderMuteMode() {
+  const sel = rvEl("rvMuteMode");
+  if (sel) sel.value = (currentReview && currentReview.audio && currentReview.audio.mute_mode) || "";
 }
 
 function rvRenderSubStyle() {
@@ -1737,3 +1774,117 @@ function rvPrefetchAfter(s) {
     RvPlayer.prefetch(next.filter(Boolean).map(function(n) { return Math.max(0, n.start - rv.lead); }));
   }, 400);
 }
+
+
+/* ================= check mutes (verification pass) ================= */
+
+rv.check = { busy: false, res: null, done: {}, token: 0 };
+
+function rvOpenCheck() {
+  if (!currentReview || !currentVideoId) return;
+  rvEl("rvCheck").classList.add("open");
+  if (!rv.check.res && !rv.check.busy) rvCheckLoadLast();
+  rvEl("rvCheck").scrollIntoView({ block: "nearest" });
+}
+
+function rvCloseCheck() { rvEl("rvCheck").classList.remove("open"); }
+
+async function rvCheckLoadLast() {
+  const vid = currentVideoId;
+  try {
+    const d = await api("/api/review/" + encodeURIComponent(vid) + "/verify");
+    if (vid !== currentVideoId || rv.check.busy) return;
+    if (d.result) { rv.check.res = d.result; rv.check.done = {}; rv.check.stale = true; }
+    rvRenderCheck();
+  } catch (e) { /* no earlier result */ }
+}
+
+async function rvRunCheck() {
+  if (!currentReview || !currentVideoId || rv.check.busy) return;
+  if (dirty) { await saveReview(); if (dirty) return; }
+  const vid = currentVideoId, tok = ++rv.check.token;
+  rv.check.busy = true; rv.check.stale = false;
+  rvEl("rvCheckRun").disabled = true;
+  rvEl("rvCheckBar").style.display = "";
+  try {
+    let job = await api("/api/jobs/verify", { method: "POST", body: JSON.stringify({ video_id: vid, fix: false }) });
+    while (job.status === "queued" || job.status === "running") {
+      if (tok !== rv.check.token || vid !== currentVideoId) return;
+      rvEl("rvCheckState").textContent = job.status === "queued" ? "Waiting for other jobs..." : (job.stage || "working");
+      rvEl("rvCheckBarFill").style.width = Math.max(3, job.progress || 0) + "%";
+      await new Promise(function(r) { setTimeout(r, 1500); });
+      job = await api("/api/jobs/" + encodeURIComponent(job.id));
+    }
+    if (job.status !== "done") throw new Error(job.error || "check failed");
+    const d = await api("/api/review/" + encodeURIComponent(vid) + "/verify");
+    rv.check.res = d.result; rv.check.done = {};
+  } catch (e) {
+    rvEl("rvCheckState").textContent = "Check failed: " + (e.message || e);
+    rv.check.busy = false;
+    rvEl("rvCheckRun").disabled = false;
+    rvEl("rvCheckBar").style.display = "none";
+    return;
+  }
+  rv.check.busy = false;
+  rvEl("rvCheckRun").disabled = false;
+  rvEl("rvCheckBar").style.display = "none";
+  rvRenderCheck();
+}
+
+function rvRenderCheck() {
+  const r = rv.check.res, list = rvEl("rvCheckList");
+  if (!r) { rvEl("rvCheckState").textContent = "Not run yet"; list.innerHTML = ""; return; }
+  const items = r.items || [];
+  rvEl("rvCheckState").textContent = (items.length ? items.length + " listed word" + (items.length === 1 ? "" : "s") + " still recognisable" : "No listed word is recognisable") +
+    " (" + (r.mute_mode === "centre" ? "dialogue-channel muting" : "all channels muted") + ", " + Math.round(r.elapsed_s || 0) + " s)" +
+    (rv.check.stale ? " - an earlier result; run the check again after changes" : "");
+  list.innerHTML = items.map(function(it, i) {
+    const seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
+    const done = rv.check.done[i];
+    const where = it.kind === "leak" ? (seg ? "in the mute at " + fmtTime(seg.start) : "in a mute") + (it.side && it.side !== "inside" ? " (the word " + (it.side === "start" ? "starts before" : "runs past") + " it)" : "") : "no segment";
+    const acts = done ? '<span class="pill ok">' + esc(done) + "</span>" :
+      (it.kind === "leak" && seg ? '<button class="sm" data-ck="widen:' + i + '">Widen</button>' : '<button class="sm" data-ck="add:' + i + '">Add mute</button>');
+    return '<div class="rv-check-row"><button class="sm rv-check-t" data-ck="go:' + i + '">' + fmtTime(it.start) + "</button>" +
+      '<span class="rv-check-w">' + esc(it.word || "") + '</span><span class="subtext rv-check-n">' + esc(where) + "</span>" + acts + "</div>";
+  }).join("");
+}
+
+function rvCheckAct(kind, i) {
+  const r = rv.check.res, it = r && r.items[i];
+  if (!it) return;
+  if (kind === "go") {
+    const seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
+    if (seg) { rv.sel = seg.id; rvSetWindow(seg); rvRenderAll(); }
+    RvPlayer.seek(Math.max(0, it.start - rv.lead), true);
+    return;
+  }
+  rvSnapshot();
+  const a = rvRound(Math.max(0, it.start - 0.08)), b = rvRound(it.end + 0.12);
+  let seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
+  if (kind === "widen" && seg) {
+    seg.start = rvRound(Math.min(seg.start, a)); seg.end = rvRound(Math.max(seg.end, b));
+    seg.widened = (seg.widened || 0) + 1; seg.reviewed = false;
+    rv.check.done[i] = "Widened";
+  } else {
+    seg = { id: rvNewId(), start: a, end: b, action: "mute", suggested_action: "mute", category: "profanity",
+      confidence: 0.6, reason: 'listed word "' + (it.word || "") + '" still audible in the mute check', label: it.word, tier: it.tier,
+      source: "check", reviewed: false };
+    currentReview.segments.push(seg);
+    rv.check.done[i] = "Added";
+  }
+  currentReview.segments.sort(function(x, y) { return x.start - y.start || x.end - y.end; });
+  rvIndex();
+  rv.sel = seg.id;
+  rvSetWindow(seg);
+  rvMarkDirty();
+  rvRenderAll();
+  rvRenderCheck();
+  rvPlaySeg(seg.id);
+}
+
+document.addEventListener("click", function(ev) {
+  const b = ev.target.closest && ev.target.closest("[data-ck]");
+  if (!b) return;
+  const p = b.getAttribute("data-ck").split(":");
+  rvCheckAct(p[0], parseInt(p[1], 10));
+});

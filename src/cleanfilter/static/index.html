@@ -266,6 +266,7 @@
           <span id="saveState" class="rv-savestate"></span>
           <button onclick="openAnalyzeModal(currentVideoId)">Re-analyze</button>
           <button id="saveBtn" onclick="saveReview()">Save</button>
+          <button id="checkBtn" onclick="rvOpenCheck()" title="Listen to the clean audio and list muted words that can still be understood">Check mutes</button>
           <button id="approveBtn" class="primary" onclick="approveReview()">Approve</button>
           <button id="renderBtn" class="success" onclick="openRenderModal(currentVideoId)" disabled>Render</button>
         </div>
@@ -278,7 +279,26 @@
           <option value="clean">Clean words ("What the heck?")</option>
           <option value="playful">Playful words ("What the french toast?")</option>
           <option value="remove">Remove the word</option>
+        </select></label>
+        <label title="Surround soundtracks: 'Dialogue channel' silences only the centre channel (where the speech is) plus any other channel that also carries the word, so music and effects play on. 'Everything' silences every channel. Stereo tracks are always fully muted.">Muting on surround tracks
+        <select id="rvMuteMode" onchange="rvSetMuteMode(this.value)">
+          <option value="">Default</option>
+          <option value="centre">Dialogue channel (music and effects play on)</option>
+          <option value="all">Everything (all channels)</option>
         </select></label></div>
+
+      <div class="card rv-check" id="rvCheck">
+        <div class="rv-check-head">
+          <b>Check mutes</b>
+          <span class="subtext" id="rvCheckState" style="margin:0;"></span>
+          <span style="flex:1"></span>
+          <button class="sm" id="rvCheckRun" onclick="rvRunCheck()">Run check</button>
+          <button class="sm" onclick="rvCloseCheck()">Close</button>
+        </div>
+        <div class="subtext" style="margin:2px 0 6px;">Builds the clean audio of the saved review, listens to it, and lists listed words that can still be recognised. Words you chose to keep are not listed.</div>
+        <div class="rv-check-bar" id="rvCheckBar" style="display:none;"><div id="rvCheckBarFill"></div></div>
+        <div id="rvCheckList"></div>
+      </div>
 
       <div id="noReviewBanner" class="card empty" style="display:none;margin:12px 0;">
         <p style="margin:0 0 12px;">This title hasn't been analyzed yet.</p>
@@ -528,6 +548,10 @@
       </div>
     </div>
     <label class="check-row"><input type="checkbox" id="rnBleep"> Use 1 kHz bleep instead of silence</label>
+    <div class="field"><label for="rnMute">Muting on surround tracks</label>
+      <select id="rnMute"><option value="">Film's setting (default: everything)</option><option value="centre">Dialogue channel (music and effects play on)</option><option value="all">Everything (all channels)</option></select></div>
+    <label class="check-row"><input type="checkbox" id="rnVerify" checked> Check the muted audio afterwards (a few minutes; never blocks the output)</label>
+    <label class="check-row"><input type="checkbox" id="rnVerifyFix"> Repair mutes first: widen mutes that leak a word, add mutes for words nobody listed</label>
     <label class="check-row"><input type="checkbox" id="rnOverwrite" checked> Overwrite existing Clean edition if present</label>
     <label class="check-row" id="rnPlexRow"><input type="checkbox" id="rnPlex" checked> Trigger Plex library scan after render</label>
     <div class="subtext" style="margin-top:8px;">Original files are never modified or deleted.</div>
@@ -787,6 +811,9 @@ async function submitRender() {
     output_mode: document.getElementById("rnOutputMode").value,
     overwrite: document.getElementById("rnOverwrite").checked,
     plex_scan: document.getElementById("rnPlex").checked,
+    verify: document.getElementById("rnVerify").checked,
+    verify_fix: document.getElementById("rnVerifyFix").checked,
+    mute_mode: document.getElementById("rnMute").value || null,
   };
   try {
     const job = await api("/api/jobs/render", { method: "POST", body: JSON.stringify(body) });
@@ -842,11 +869,23 @@ async function loadJobs() {
         '<div class="subtext">' + esc(j.stage || "") + " &middot; " + pct.toFixed(0) + "%</div>" +
         '<div class="progress-track"><div class="progress-fill' + fillCls + '" style="width:' + pct + '%;"></div></div>' +
         (j.error ? '<div class="subtext" style="color:var(--red);">' + esc(j.error) + "</div>" : "") +
+        verifyLine(j) +
       "</div>";
     }).join("");
   }
 
   if (selectedJobId) await loadJobDetail(selectedJobId);
+}
+
+function verifyLine(j) {
+  const v = j.result && j.result.verify;
+  if (!v) return "";
+  if (v.error) return '<div class="subtext" style="color:var(--amber, #e5a00d);">Mute check could not run: ' + esc(v.error) + "</div>";
+  const n = v.remaining, was = v.initial_count;
+  const txt = n === 0 ? "Mute check: no listed word is recognisable" + (v.fix && was ? " (" + was + " fixed)" : "")
+    : "Mute check: " + n + " listed word" + (n === 1 ? "" : "s") + " still recognisable" + (v.fix ? " (" + was + " before the fix)" : "") +
+      (v.by_kind ? " - " + v.by_kind.leak + " in a mute, " + v.by_kind.miss + " not listed" : "") + "; see Check mutes on the review screen";
+  return '<div class="subtext" style="color:' + (n ? "var(--amber, #e5a00d)" : "var(--green, #3fb950)") + ';">' + esc(txt) + "</div>";
 }
 
 async function loadJobDetail(jobId) {
@@ -866,6 +905,11 @@ async function loadJobDetail(jobId) {
   let text = (j.logs || []).join("\n");
   if (j.error) text += (text ? "\n" : "") + "ERROR: " + j.error;
   if (j.status === "done" && j.result && j.result.output) text += "\nOutput: " + j.result.output;
+  if (j.result && j.result.verify && !j.result.verify.error) {
+    const v = j.result.verify;
+    text += "\nMute check: " + v.remaining + " listed word(s) still recognisable (" + v.initial_count + " in the first round, " +
+      v.mute_mode + " muting, " + Math.round(v.elapsed_s || 0) + " s)";
+  }
   box.textContent = text || "(no log output yet)";
   if (atBottom) box.scrollTop = box.scrollHeight;
   return j;
