@@ -71,12 +71,23 @@ jobs:
             org.opencontainers.image.description=Local, free content filter for a Plex library (profanity muting, scene cuts, blur) with a review web UI
             org.opencontainers.image.source=https://github.com/applehat/plex-clean-filter
             org.opencontainers.image.licenses=MIT
+      # The prebuilt whisper.cpp image may be private. Pull it with the runner's Docker daemon
+      # (logged in above) and hand it to buildx as a named context, so the build does not depend
+      # on buildx being able to authenticate to ghcr.io for a base image.
+      - name: Pull prebuilt whisper.cpp CUDA image
+        run: |
+          docker pull ghcr.io/applehat/whispercpp-cuda:v1.9.6
+          mkdir -p /tmp/wcpp-oci
+          docker save ghcr.io/applehat/whispercpp-cuda:v1.9.6 | tar -x -C /tmp/wcpp-oci
+          ls -la /tmp/wcpp-oci
       - name: Build and push CUDA image
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile.cuda
           push: true
+          build-contexts: |
+            ghcr.io/applehat/whispercpp-cuda:v1.9.6=oci-layout:///tmp/wcpp-oci
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=cuda
