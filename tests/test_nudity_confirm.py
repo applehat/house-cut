@@ -169,6 +169,16 @@ class BoxTests(unittest.TestCase):
 
 
 class LetterboxTests(unittest.TestCase):
+    def test_picture_rows_ignores_flat_and_full_height_outliers(self):
+        bars = np.zeros((180, 320, 3), np.uint8)
+        bars[22:158] = np.random.RandomState(0).randint(60, 200, (136, 320, 3))
+        full = np.random.RandomState(1).randint(60, 200, (180, 320, 3)).astype(np.uint8)
+        grey = np.full((180, 320, 3), 128, np.uint8)  # decoder placeholder, no information
+        frames = [bars] * 7 + [full, full, grey]
+        top, bottom = picture_rows(frames)
+        self.assertAlmostEqual(top, 22 / 180 - 0.01, delta=0.02)
+        self.assertAlmostEqual(bottom, 158 / 180 + 0.01, delta=0.02)
+
     def test_picture_rows(self):
         f = np.zeros((180, 320, 3), np.uint8)
         f[23:157] = 90

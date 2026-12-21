@@ -269,15 +269,18 @@ def picture_rows(frames: list[np.ndarray], black: float = 16.0, min_bars: float 
                  safety: float = 0.01) -> tuple[float, float] | None:
     """Letterbox detection from a few frames: (top, bottom) fractions of the picture, or None.
 
-    A row belongs to the picture if its mean brightness exceeds `black` in any frame. Cropping
-    only happens when the bars take at least `min_bars` of the height; `safety` keeps a margin.
+    A row belongs to the picture if its mean brightness exceeds `black` in (nearly) every frame: the
+    80th percentile over frames, so a few full-height frames (an IMAX-ratio scene, a title card)
+    cannot cancel the bars of the rest of the film. Uniform frames (std < 3: a flat grey frame from a
+    seek that landed before a keyframe, a black frame) carry no information and are skipped.
+    With fewer than 5 usable frames the brightest row wins (any frame). Cropping only happens when the
+    bars take at least `min_bars` of the height; `safety` keeps a margin.
     """
+    frames = [f for f in frames if f.astype(np.float32).std() >= 3.0]
     if not frames:
         return None
-    acc = None
-    for f in frames:
-        m = f.astype(np.float32).mean(axis=(1, 2))
-        acc = m if acc is None else np.maximum(acc, m)
+    means = np.stack([f.astype(np.float32).mean(axis=(1, 2)) for f in frames])
+    acc = means.max(axis=0) if len(frames) < 5 else np.percentile(means, 50, axis=0)
     rows = np.where(acc > black)[0]
     if not len(rows):
         return None
