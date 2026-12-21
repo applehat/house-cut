@@ -70,7 +70,7 @@
   .view { display: none; }
   .view.active { display: block; }
   .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
-  input[type="text"], input[type="number"], select {
+  input[type="text"], input[type="number"], input[type="time"], select {
     background: var(--surface); color: var(--text); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 8px 11px; font-size: 14px; outline: none;
   }
@@ -134,6 +134,9 @@
   }
   .toast.show { display: block; }
   .empty { padding: 36px 20px; text-align: center; color: var(--muted); }
+  #view-settings .subtext { word-break: normal; overflow-wrap: anywhere; }
+  #view-settings .modal-grid > * { min-width: 0; }
+  #view-settings .field select, #view-settings .field input:not([type="checkbox"]) { width: 100%; min-width: 0; box-sizing: border-box; }
   .jobs-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 16px; align-items: start; }
   .jobs-grid > * { min-width: 0; }
   .modal { max-height: 92vh; max-height: 92dvh; overflow-y: auto; }
@@ -147,12 +150,13 @@
     .hw-pills { display: none; }
     main { padding: 12px; }
     /* 16px inputs stop iOS Safari zooming the page on focus */
-    input[type="text"], input[type="number"], select { font-size: 16px; }
+    input[type="text"], input[type="number"], input[type="time"], select { font-size: 16px; }
     button { min-height: 38px; }
     button.sm { min-height: 34px; padding: 6px 11px; font-size: 13px; }
     .toolbar { gap: 8px; margin-bottom: 12px; }
     .toolbar .search-input { flex-basis: 100%; min-width: 0; }
-    .toolbar select { flex: 1; min-width: 0; }
+    .toolbar select { flex: 1 1 40%; min-width: 0; }
+    .toolbar > button { flex: 1 1 100%; }
 
     /* library: one card per title instead of a 5-column table */
     #view-library table, #view-library tbody, #view-library tr, #view-library td { display: block; width: 100%; }
@@ -189,6 +193,7 @@
     <button class="tab-btn active" data-tab="library" onclick="switchTab('library')">Library</button>
     <button class="tab-btn" data-tab="review" onclick="switchTab('review')" id="reviewTabBtn">Review</button>
     <button class="tab-btn" data-tab="jobs" onclick="switchTab('jobs')">Jobs <span id="activeJobBadge" class="pill warn" style="display:none;padding:1px 7px;">0</span></button>
+    <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')">Auto</button>
   </nav>
   <div class="hw-pills" id="hwPills"><span class="pill">Loading hardware...</span></div>
 </header>
@@ -203,6 +208,16 @@
         <option value="pending_review">Pending review</option>
         <option value="approved">Approved</option>
         <option value="has_clean">Has Clean edition</option>
+      </select>
+      <select id="ratingFilter" onchange="loadLibrary()" title="Filter by age rating">
+        <option value="">All ratings</option>
+        <option value="min:PG-13">PG-13 / TV-14 and above</option>
+        <option value="min:R">R / TV-MA and above</option>
+        <option value="unknown">Rating unknown</option>
+        <option value="G">G</option><option value="PG">PG</option><option value="PG-13">PG-13</option>
+        <option value="R">R</option><option value="NC-17">NC-17</option><option value="Unrated">Unrated</option>
+        <option value="TV-Y">TV-Y</option><option value="TV-Y7">TV-Y7</option><option value="TV-G">TV-G</option>
+        <option value="TV-PG">TV-PG</option><option value="TV-14">TV-14</option><option value="TV-MA">TV-MA</option>
       </select>
       <button onclick="refreshLibrary()">Rescan Library</button>
     </div>
@@ -355,6 +370,47 @@
         </div>
         <div class="log-box" id="jobLogBox">Select a job to inspect its live progress and logs.</div>
       </div>
+    </div>
+  </section>
+
+  <section id="view-settings" class="view">
+    <div class="card" style="padding:16px;max-width:760px;">
+      <h2 style="margin:0 0 4px;font-size:16px;">Automatic analysis of new media</h2>
+      <div class="subtext" style="margin-bottom:12px;">
+        New files are analysed by themselves when their age rating is at or above the level you choose, so they are
+        waiting in the Review queue. Nothing is ever rendered automatically: you still review and approve each title.
+        Only media that appears after you switch this on is considered.
+      </div>
+      <label class="check-row"><input type="checkbox" id="asEnabled"> <strong>Analyse new media automatically</strong></label>
+      <div class="modal-grid" style="margin-top:10px;">
+        <div class="field"><label>Movies: analyse at or above</label><select id="asMovie"></select></div>
+        <div class="field"><label>TV episodes: analyse at or above</label><select id="asTv"></select></div>
+        <div class="field"><label>When the rating is unknown</label>
+          <select id="asUnknown">
+            <option value="skip">Do not analyse (just show it)</option>
+            <option value="analyze">Analyse anyway</option>
+          </select>
+        </div>
+        <div class="field"><label>Libraries</label><div class="chip-group" id="asLibs"></div></div>
+      </div>
+      <div class="subtext" style="margin:4px 0 6px;">What to detect</div>
+      <label class="check-row"><input type="checkbox" id="asProfanity"> Profanity</label>
+      <label class="check-row"><input type="checkbox" id="asNudity"> Nudity</label>
+      <label class="check-row"><input type="checkbox" id="asScenes"> Sex scenes (experimental, adds about 10 to 30 minutes)</label>
+      <div class="subtext" style="margin:10px 0 6px;">Timing</div>
+      <label class="check-row"><input type="checkbox" id="asQuiet"> Only start jobs outside quiet hours</label>
+      <div class="modal-grid">
+        <div class="field"><label>Quiet from</label><input type="time" id="asQuietStart" value="23:00"></div>
+        <div class="field"><label>Quiet until</label><input type="time" id="asQuietEnd" value="07:00"></div>
+      </div>
+      <label class="check-row"><input type="checkbox" id="asAllowUser"> Also start while a job I started is running (default: wait for it)</label>
+      <div class="modal-footer" style="margin-top:14px;justify-content:flex-start;">
+        <button class="primary" onclick="saveAutoSettings()">Save</button>
+        <button onclick="autoQueueExisting()">Queue existing media...</button>
+        <button onclick="refreshRatings()" id="asPlexBtn">Refresh ratings from Plex</button>
+      </div>
+      <div class="subtext" id="asStatus" style="margin-top:12px;"></div>
+      <div id="asHistory" class="subtext" style="margin-top:8px;"></div>
     </div>
   </section>
 </main>
@@ -544,6 +600,7 @@ function switchTab(tab) {
   setHash(tab === "review" ? (currentVideoId ? "review/" + currentVideoId : "review") : (tab === "library" ? "" : tab));
   if (tab === "library") loadLibrary();
   if (tab === "jobs") loadJobs();
+  if (tab === "settings") loadAuto();
   if (tab === "review") { if (typeof reviewTabShown === "function") reviewTabShown(); }
   else if (typeof reviewTabHidden === "function") reviewTabHidden();
 }
@@ -588,7 +645,7 @@ function renderLibraryDebounced() {
 async function loadLibrary() {
   const q = document.getElementById("searchInput").value;
   const status = document.getElementById("statusFilter").value;
-  const params = new URLSearchParams({ q: q, library: selectedLibrary, status: status });
+  const params = new URLSearchParams({ q: q, library: selectedLibrary, status: status, rating: document.getElementById("ratingFilter").value });
   const data = await api("/api/library?" + params.toString());
   libraryItems = data.items;
   const sig = JSON.stringify([selectedLibrary, data]);
@@ -623,7 +680,7 @@ async function loadLibrary() {
       ? '<button class="sm success" onclick="openRenderModal(\'' + it.id + '\')">Render</button>'
       : "";
     return "<tr>" +
-      '<td><div style="font-weight:600;">' + esc(it.name) + '</div><div class="subtext">' + esc(it.rel_path) + " &middot; " + fmtSize(it.size) + "</div></td>" +
+      '<td><div style="font-weight:600;">' + esc(it.name) + ratingPill(it.rating) + '</div><div class="subtext">' + esc(it.rel_path) + " &middot; " + fmtSize(it.size) + "</div></td>" +
       '<td><span class="pill">' + esc(it.library) + "</span></td>" +
       "<td>" + badge + "</td>" +
       "<td>" + segs + "</td>" +
@@ -773,9 +830,10 @@ async function loadJobs() {
       return '<div class="job-item" data-job-id="' + esc(j.id) + '" onclick="selectJob(this.dataset.jobId)" style="padding:10px 14px;border-bottom:1px solid var(--border);cursor:pointer;' +
           (j.id === selectedJobId ? "background:var(--surface-2);" : "") + '">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
-          '<div style="font-weight:600;font-size:13px;">' + esc(j.kind) + " &middot; " + esc(j.video_name) + "</div>" +
+          '<div style="font-weight:600;font-size:13px;">' + esc(j.kind) + " &middot; " + esc(j.video_name) + (j.origin === "auto" ? ' <span class="pill purple">auto</span>' : "") + "</div>" +
           '<span class="pill ' + jobStatusClass(j.status) + '">' + esc(j.status) + "</span>" +
         "</div>" +
+        (j.origin === "auto" ? '<div class="subtext">Started automatically: ' + esc(j.reason || "") + "</div>" : "") +
         '<div class="subtext">' + esc(j.stage || "") + " &middot; " + pct.toFixed(0) + "%</div>" +
         '<div class="progress-track"><div class="progress-fill' + fillCls + '" style="width:' + pct + '%;"></div></div>' +
         (j.error ? '<div class="subtext" style="color:var(--red);">' + esc(j.error) + "</div>" : "") +
@@ -793,7 +851,7 @@ async function loadJobDetail(jobId) {
   } catch (e) {
     return;
   }
-  document.getElementById("selectedJobTitle").textContent = j.kind + " · " + j.video_name;
+  document.getElementById("selectedJobTitle").textContent = j.kind + " · " + j.video_name + (j.origin === "auto" ? " (automatic: " + (j.reason || "") + ")" : "");
   const st = document.getElementById("selectedJobStatus");
   st.style.display = "inline-block";
   st.className = "pill " + jobStatusClass(j.status);
@@ -819,6 +877,109 @@ async function pollJobs() {
       pollJobs._wasActive = anyActive;
     }
   } catch (e) {}
+}
+
+// ---- automatic analysis settings ----
+let autoState = null;
+
+function fillScale(id, list, cur) {
+  document.getElementById(id).innerHTML = list.map(function(l) {
+    return '<option value="' + esc(l) + '"' + (l === cur ? " selected" : "") + ">" + esc(l) + " and above</option>";
+  }).join("");
+}
+
+async function loadAuto() {
+  let d;
+  try { d = await api("/api/auto"); } catch (e) { return; }
+  autoState = d;
+  const s = d.settings, o = s.options || {};
+  document.getElementById("asEnabled").checked = s.enabled;
+  fillScale("asMovie", d.scales.movie, s.movie_threshold);
+  fillScale("asTv", d.scales.tv, s.tv_threshold);
+  document.getElementById("asUnknown").value = s.unknown_policy;
+  document.getElementById("asProfanity").checked = !o.no_profanity;
+  document.getElementById("asNudity").checked = !o.no_nudity;
+  document.getElementById("asScenes").checked = !!o.scenes;
+  document.getElementById("asQuiet").checked = s.quiet_enabled;
+  document.getElementById("asQuietStart").value = s.quiet_start;
+  document.getElementById("asQuietEnd").value = s.quiet_end;
+  document.getElementById("asAllowUser").checked = s.allow_during_user_job;
+  document.getElementById("asLibs").innerHTML = d.libraries.map(function(l) {
+    const on = !s.libraries.length || s.libraries.indexOf(l) !== -1;
+    return '<label class="check-row" style="margin:0 10px 0 0;"><input type="checkbox" class="asLib" value="' + esc(l) + '"' + (on ? " checked" : "") + "> " + esc(l) + "</label>";
+  }).join("") || '<span class="subtext">No libraries found</span>';
+  document.getElementById("asPlexBtn").style.display = d.plex_configured ? "" : "none";
+  const st = d.status, bits = [];
+  bits.push(s.enabled ? "Watching for new media" + (st.quiet_now ? " (quiet hours now)" : "") : "Off");
+  bits.push(st.backlog + " waiting to be queued");
+  if (st.waiting_for_stable) bits.push(st.waiting_for_stable + " new file(s) still being copied");
+  bits.push(d.plex_configured ? "ratings from Plex, then .nfo files" : "Plex not configured: ratings from .nfo files only");
+  if (d.plex_error) bits.push("Plex error: " + d.plex_error);
+  if (st.last_error) bits.push("Last error: " + st.last_error);
+  document.getElementById("asStatus").textContent = bits.join(" \u00b7 ");
+  document.getElementById("asHistory").innerHTML = st.history.map(function(h) {
+    return esc(h.decision) + ": " + esc(h.name) + " (" + esc(h.reason) + ")";
+  }).join("<br>");
+}
+
+async function saveAutoSettings() {
+  const libs = Array.from(document.querySelectorAll(".asLib"));
+  const picked = libs.filter(function(c) { return c.checked; }).map(function(c) { return c.value; });
+  const body = {
+    enabled: document.getElementById("asEnabled").checked,
+    movie_threshold: document.getElementById("asMovie").value,
+    tv_threshold: document.getElementById("asTv").value,
+    unknown_policy: document.getElementById("asUnknown").value,
+    libraries: picked.length === libs.length ? [] : picked,
+    options: {
+      no_profanity: !document.getElementById("asProfanity").checked,
+      no_nudity: !document.getElementById("asNudity").checked,
+      scenes: document.getElementById("asScenes").checked,
+    },
+    quiet_enabled: document.getElementById("asQuiet").checked,
+    quiet_start: document.getElementById("asQuietStart").value || "23:00",
+    quiet_end: document.getElementById("asQuietEnd").value || "07:00",
+    allow_during_user_job: document.getElementById("asAllowUser").checked,
+  };
+  try {
+    await api("/api/auto", { method: "PUT", body: JSON.stringify(body) });
+    toast("Automatic analysis settings saved");
+    loadAuto();
+  } catch (e) {
+    toast("Could not save: " + e.message);
+  }
+}
+
+async function autoQueueExisting() {
+  try {
+    const p = await api("/api/auto/queue-existing", { method: "POST", body: JSON.stringify({ confirm: false }) });
+    if (!p.count) { toast("Nothing to queue: no existing title matches the current thresholds" + (p.unknown_skipped ? " (" + p.unknown_skipped + " have an unknown rating)" : "")); return; }
+    const rows = Object.keys(p.by_rating).map(function(k) { return k + ": " + p.by_rating[k]; }).join(", ");
+    const msg = "This would queue " + p.count + " existing title(s) for analysis (" + rows + "), one at a time. " +
+      "Analysis can take a long time per film and nothing is rendered. Queue them?\n\n" + p.sample.join("\n");
+    if (!window.confirm(msg)) return;
+    const r = await api("/api/auto/queue-existing", { method: "POST", body: JSON.stringify({ confirm: true, expected_count: p.count }) });
+    toast(r.queued + " title(s) queued; they start one at a time");
+    loadAuto();
+  } catch (e) {
+    toast("Could not queue: " + e.message);
+  }
+}
+
+async function refreshRatings() {
+  try {
+    const r = await api("/api/ratings/refresh", { method: "POST" });
+    toast(r.ok ? "Ratings refreshed from Plex" : "Plex: " + (r.error || r.reason || "failed"));
+    loadLibrary._sig = null;
+    loadAuto();
+  } catch (e) { toast("Plex refresh failed: " + e.message); }
+}
+
+function ratingPill(r) {
+  if (!r) return "";
+  if (!r.rating) return ' <span class="pill" title="' + esc(r.raw ? "Plex/NFO says: " + r.raw : "No rating found in Plex or .nfo files") + '">Rating unknown</span>';
+  const cls = r.level >= 5 ? "err" : (r.level >= 4 ? "warn" : "ok");
+  return ' <span class="pill ' + cls + '" title="from ' + esc(r.source) + '">' + esc(r.rating) + "</span>";
 }
 
 async function init() {
