@@ -132,8 +132,8 @@ The **Auto** tab can analyse new files by itself, so they are already waiting in
 queue when their age rating is at or above a level you choose (for example "PG-13 and above").
 It only ever *analyses*: nothing is rendered until you review and approve the title.
 
-- **Ratings** come from your Plex server (`PLEX_URL` and `PLEX_TOKEN`, matched to the file by
-  path), then from `.nfo` files next to the media (`<mpaa>` / `<certification>`). No paid
+- **Ratings** come from your Plex server (see [Connecting Plex](#connecting-plex-optional),
+  matched to the file by path), then from `.nfo` files next to the media (`<mpaa>` / `<certification>`). No paid
   services. The rating is shown next to each title in the library, which can be filtered by it.
 - Only the US film scale (G, PG, PG-13, R, NC-17, Unrated) and US TV scale (TV-Y, TV-Y7, TV-G,
   TV-PG, TV-14, TV-MA) are understood; a TV rating is compared with a film threshold as
@@ -151,6 +151,37 @@ It only ever *analyses*: nothing is rendered until you review and approve the ti
 - Only media that appears after you switch it on is considered. **Queue existing media...**
   is a separate action that first tells you how many titles it would queue and asks you to
   confirm.
+
+### Connecting Plex (optional)
+
+Plex is only used to read age ratings and to ask your server to rescan after a render. You can
+connect it two ways; either way you never have to find a token by hand.
+
+- **Sign in with Plex** (Auto tab, *Plex connection*): press the button, approve the sign-in
+  in the Plex page that opens in a new tab, then pick your server and a connection (local
+  addresses are listed first; you can also type a URL). The app then shows a connection test:
+  the server name, each library with its folder, and whether that folder matches one of the
+  app's library folders.
+- **Environment variables** `PLEX_URL` and `PLEX_TOKEN` still work. When both are set they
+  take precedence over the signed-in connection, and the Auto tab says so.
+
+**Path mapping.** Plex and this app often see the same media at different paths (for example
+`/data/movies` in Plex and `/media/Movies` here). The connection test points out folders that
+do not match and, when it can, suggests the mapping; you can also type your own prefix
+mapping. It is used when looking up ratings and when asking Plex to rescan a folder.
+
+**What the app sends to plex.tv.** This is the only place the app talks to plex.tv, and only for
+signing in and finding your servers: the product name "Plex Clean Filter", a random client
+identifier (generated once and kept in the config folder as `plex-client-id`), the sign-in PIN
+and, to read your account name and server list, your account token. No titles, file names or
+library paths are ever sent. After you pick a server the app talks only to that server.
+
+**Which token is kept.** The account token is held in memory only while you choose a server and
+is then forgotten. What is saved (in the config folder, file `plex-connection.json`, readable by
+its owner only on Linux and macOS) is the chosen server's own access token as listed by
+plex.tv, which is limited to that server. It is never written to a log or returned by any
+page of the app: the app only shows "signed in as NAME, server NAME". **Sign out** deletes it.
+Path mappings are saved separately in `plex-paths.json`.
 
 ## Install on Unraid
 

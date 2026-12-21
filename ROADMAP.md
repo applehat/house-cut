@@ -158,6 +158,7 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - `autoanalyze.py`: settings (`auto-analyze.json`, off by default), watcher thread (scan, stable-file check, skip rules, one auto job at a time, not during user jobs, quiet hours), confirmed "queue existing" action. Endpoints `GET/PUT /api/auto`, `POST /api/auto/queue-existing`, `POST /api/ratings/refresh`. Jobs carry `origin` and `reason`.
 - UI: **Auto** tab, rating pill and filter in the library, "auto" badge and reason in the jobs list.
 - Not yet verified against a real Plex server (all Plex responses are mocked in tests): the exact `contentRating` fields for episodes, and whether path matching holds for the owner's mounts.
+- Sign in with Plex (built, `plexauth.py`): plex.tv PIN link flow (`POST /api/v2/pins?strong=true`, poll `/api/v2/pins/{id}`, `/api/v2/user`, `/api/v2/resources`), server and connection picker, per-server access token stored in `plex-connection.json` (account token dropped after the pick), connection test with library paths and a user-editable Plex-to-app path prefix map (`plex-paths.json`, also used for ratings lookup and scan triggers). `PLEX_URL` / `PLEX_TOKEN` still win. Endpoints under `/api/plex/auth/*`, `/api/plex/test`, `/api/plex/paths`. All HTTP mocked in tests; the live flow against plex.tv is unverified.
 - Ideas: optional free metadata source (for example OMDb or TMDb with the owner's own key) as a third rating source; per-title rating override in the UI.
 
 ## Later ideas

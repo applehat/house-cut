@@ -233,7 +233,7 @@ class TestEndpoints(PlexTestBase):
         test2 = self._remember(self.c.get("/api/plex/test"))
         self.assertEqual(test2["sections"][0]["locations"][0]["status"], "mapped")
         self._remember(self.c.get("/api/auto"))
-        self._remember(self.c.get("/api/system"))
+        self._remember(self.c.get("/api/info"))
         out = self._remember(self.c.post("/api/plex/auth/sign-out"))
         self.assertFalse(out["signed_in"])
         self.assertEqual(self.c.get("/api/plex/test").status_code, 400)
