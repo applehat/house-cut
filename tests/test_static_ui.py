@@ -66,6 +66,18 @@ class TestStaticUI(unittest.TestCase):
         for name in sorted(called):
             self.assertRegex(js, r"function\s+" + name + r"\s*\(", f"handler {name} is not defined")
 
+    def test_mobile_layout(self) -> None:
+        self.assertIn('name="viewport"', self.html)
+        m = re.search(r"@media \(max-width: 760px\) \{(.*?)\n  \}\n</style>", self.html, re.S)
+        self.assertTrue(m, "phone media query block is missing")
+        css = m.group(1)
+        # the wide layouts must each collapse on phones
+        for needle in ("#view-library thead { display: none; }", ".jobs-grid { grid-template-columns: 1fr;",
+                       ".modal-grid { grid-template-columns: 1fr; }", ".seg-row { grid-template-columns: auto 1fr;"):
+            self.assertIn(needle, css)
+        self.assertNotIn('style="display:grid;grid-template-columns', self.html, "inline grid can't be overridden on phones")
+        self.assertRegex(self.html, r"<video[^>]*\bplaysinline\b", "iOS needs playsinline to keep the player in the page")
+
 
 if __name__ == "__main__":
     unittest.main()

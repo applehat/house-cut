@@ -157,6 +157,66 @@
   }
   .toast.show { display: block; }
   .empty { padding: 36px 20px; text-align: center; color: var(--muted); }
+  .jobs-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 16px; align-items: start; }
+  .jobs-grid > * { min-width: 0; }
+  .modal { max-height: 92vh; max-height: 92dvh; overflow-y: auto; }
+
+  /* ---- phones and narrow tablets ---- */
+  @media (max-width: 760px) {
+    html { -webkit-text-size-adjust: 100%; }
+    header { position: static; padding: 10px 12px; gap: 8px; }
+    nav { order: 3; width: 100%; }
+    .tab-btn { flex: 1; justify-content: center; padding: 10px 6px; }
+    .hw-pills { display: none; }
+    main { padding: 12px; }
+    /* 16px inputs stop iOS Safari zooming the page on focus */
+    input[type="text"], input[type="number"], select { font-size: 16px; }
+    button { min-height: 38px; }
+    button.sm { min-height: 34px; padding: 6px 11px; font-size: 13px; }
+    .toolbar { gap: 8px; margin-bottom: 12px; }
+    .toolbar .search-input { flex-basis: 100%; min-width: 0; }
+    .toolbar select { flex: 1; min-width: 0; }
+
+    /* library: one card per title instead of a 5-column table */
+    #view-library table, #view-library tbody, #view-library tr, #view-library td { display: block; width: 100%; }
+    #view-library thead { display: none; }
+    #view-library tr { padding: 12px 14px; border-bottom: 1px solid var(--border); }
+    #view-library tr:last-child { border-bottom: none; }
+    #view-library td { padding: 0; border: none; }
+    #view-library td:nth-child(2), #view-library td:nth-child(3), #view-library td:nth-child(4) {
+      display: inline-block; width: auto; margin: 8px 8px 0 0; vertical-align: middle;
+    }
+    #view-library td:nth-child(5) { margin-top: 10px; }
+    #view-library td.empty { padding: 28px 12px; }
+    .actions-cell { justify-content: flex-start; }
+    .actions-cell button { flex: 1; }
+
+    /* review: player pinned to the top while the segment list scrolls under it */
+    .review-header { margin-bottom: 12px; }
+    .review-header > div:last-child { width: 100%; }
+    .review-header > div:last-child button { flex: 1 1 40%; }
+    .review-grid { gap: 12px; }
+    .player-panel { top: 0; z-index: 10; padding: 10px; margin: 0 -12px; border-radius: 0; border-left: none; border-right: none; }
+    video { max-height: 30vh; }
+    #clipMeta { max-height: 2.9em; overflow: hidden; }
+    .seg-row { grid-template-columns: auto 1fr; gap: 10px; padding: 12px; }
+    .seg-row > :last-child { grid-column: 1 / -1; }
+    .seg-row .action-pills { flex: 1; display: flex; }
+    .seg-row .action-pills button { flex: 1; padding: 9px 4px; font-size: 13px; }
+    .time-inputs input[type="number"] { width: 84px; font-size: 16px; }
+    .add-seg-form .field { flex: 1 1 40%; }
+    .add-seg-form .field input, .add-seg-form .field select { width: 100% !important; }
+
+    .jobs-grid { grid-template-columns: 1fr; gap: 12px; }
+    .log-box { max-height: 50vh; }
+
+    /* modals become bottom sheets */
+    .modal-backdrop { align-items: flex-end; padding: 0; }
+    .modal { max-width: none; border-radius: 14px 14px 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+    .modal-grid { grid-template-columns: 1fr; }
+    .modal-footer button { flex: 1; min-height: 44px; }
+    .toast { left: 12px; right: 12px; max-width: none; bottom: calc(12px + env(safe-area-inset-bottom)); }
+  }
 </style>
 </head>
 <body>
@@ -248,7 +308,7 @@
               </select>
             </div>
           </div>
-          <video id="previewPlayer" controls preload="metadata"></video>
+          <video id="previewPlayer" controls playsinline preload="metadata"></video>
           <div class="timeline-bar" id="timelineBar" style="display:none;">
             <div class="timeline-highlight" id="timelineHighlight"></div>
           </div>
@@ -290,7 +350,7 @@
   </section>
 
   <section id="view-jobs" class="view">
-    <div style="display:grid;grid-template-columns:1fr 1.2fr;gap:16px;align-items:start;">
+    <div class="jobs-grid">
       <div class="card">
         <div style="padding:11px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;">
           <strong style="font-size:14px;">Job Queue (sequential)</strong>
@@ -483,10 +543,15 @@ function esc(s) {
   });
 }
 
+function setHash(h) {
+  try { history.replaceState(null, "", h ? "#" + h : location.pathname + location.search); } catch (e) {}
+}
+
 function switchTab(tab) {
   document.querySelectorAll(".view").forEach(function(v) { v.classList.remove("active"); });
   document.querySelectorAll(".tab-btn").forEach(function(b) { b.classList.toggle("active", b.dataset.tab === tab); });
   document.getElementById("view-" + tab).classList.add("active");
+  setHash(tab === "review" && currentVideoId ? "review/" + currentVideoId : (tab === "library" ? "" : tab));
   if (tab === "library") loadLibrary();
   if (tab === "jobs") loadJobs();
 }
@@ -534,6 +599,9 @@ async function loadLibrary() {
   const params = new URLSearchParams({ q: q, library: selectedLibrary, status: status });
   const data = await api("/api/library?" + params.toString());
   libraryItems = data.items;
+  const sig = JSON.stringify([selectedLibrary, data]);
+  if (sig === loadLibrary._sig) return;
+  loadLibrary._sig = sig;
 
   const chips = ['<span class="chip ' + (selectedLibrary === "" ? "active" : "") + '" onclick="pickLibrary(\'\')">All (' + data.total + ")</span>"];
   for (const lib of data.libraries) {
@@ -958,7 +1026,9 @@ async function pollJobs() {
     await loadJobs();
     if (document.getElementById("view-library").classList.contains("active")) {
       const anyActive = document.getElementById("activeJobBadge").style.display !== "none";
-      if (anyActive || pollJobs._wasActive) loadLibrary();
+      pollJobs._n = (pollJobs._n || 0) + 1;
+      // a job's stage text changes every tick; refresh the big table every 10 s, plus once when jobs finish
+      if ((anyActive && pollJobs._n % 5 === 0) || (!anyActive && pollJobs._wasActive)) loadLibrary();
       pollJobs._wasActive = anyActive;
     }
   } catch (e) {}
@@ -976,6 +1046,9 @@ async function init() {
     document.getElementById("libraryBody").innerHTML =
       '<tr><td colspan="5" class="empty">Could not load library: ' + esc(e.message) + "</td></tr>";
   }
+  const route = decodeURIComponent(location.hash.replace(/^#/, ""));
+  if (route.indexOf("review/") === 0) openReview(route.slice(7)).catch(function(e) { toast("Could not open review: " + e.message); });
+  else if (route === "jobs" || route === "review") switchTab(route);
   loadJobs();
   setInterval(pollJobs, 2000);
 }
