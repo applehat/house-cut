@@ -235,7 +235,7 @@ main:has(#view-review.active) { max-width: 1560px; }
   .rv-savestate { grid-column: 1 / -1; text-align: left; min-width: 0; order: -1; }
   .rv-pin { top: 0; margin: 0 -12px; padding: 6px 12px 8px; gap: 6px; }
   .rv-stage { max-height: 22vh; border-radius: 4px; }
-  .rv-transport { gap: 4px 6px; flex-wrap: wrap; }
+  .rv-transport { gap: 4px 6px; flex-wrap: nowrap; }
   .rv-lead > span { display: none; }
   .rv-lead select { min-width: 62px; }
   .rv-ov { height: 30px; }
@@ -314,3 +314,11 @@ main:has(#view-review.active) { max-width: 1560px; }
 
 /* subtitles over the player */
 .rv-subs { position: absolute; left: 6%; right: 6%; bottom: 8%; text-align: center; white-space: pre-line; color: #fff; font-size: clamp(13px, 2.4vw, 22px); line-height: 1.25; font-weight: 600; text-shadow: 0 0 3px #000, 0 1px 3px #000, 0 0 8px #000; pointer-events: none; z-index: 2; }
+
+/* phones: keep the transport on one row (wrapping makes the pinned player taller and moves the page) */
+@media (max-width: 640px) {
+  .rv-transport .rv-lead span { display: none; }
+  .rv-transport .rv-lead select { min-width: 0; padding-left: 6px; padding-right: 18px; }
+  .rv-ocswitch button { padding: 6px 8px; min-height: 36px; }
+  .rv-transport .rv-play, .rv-transport .rv-icon { min-width: 40px; }
+}
