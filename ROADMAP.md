@@ -1,6 +1,6 @@
 # Roadmap and handoff notes
 
-Status as of Dec 20, 2026. This is the source of truth for remaining work, so read it before changing anything.
+Status as of Dec 21, 2026. This is the source of truth for remaining work, so read it before changing anything.
 
 ## Owner preferences (must follow)
 - **Review first, then render.** Analysis produces an editable segment list (mute / cut / blur / keep). Rendering happens only after approval.
@@ -29,7 +29,7 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
   - Mutation: `docker { updateContainer(id: "...") { ... } }`
   - It returns a 504 after 60 s through nginx, but the update continues. Poll `docker { containers { id names state status image } }` for status.
 - **Images:**
-  - `ghcr.io/applehat/plex-clean-filter:latest` is built by GitHub Actions (CUDA 12.6) and was last deployed at commit 5d0778b.
+  - `ghcr.io/applehat/plex-clean-filter:latest` is built by GitHub Actions (CUDA 12.6) and was last deployed at commit 0f29701.
   - whisper.cpp comes from the prebuilt public image `ghcr.io/applehat/whispercpp-cuda:v1.9.6` (recipe in `docker/whispercpp.Dockerfile`, manual workflow `whispercpp.yml`). This brings CI down to ~4 min, versus ~45 min building CUDA from source.
 - **Transcription backend auto-selection:**
   1. faster-whisper/CTranslate2 on GPU (sm_53+ only)
@@ -37,29 +37,33 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
   3. faster-whisper on CPU
 - NudeNet runs through onnxruntime-gpu pinned to 1.20.0, the last release with sm_52 kernels.
 - Hardware decode: `CLEANFILTER_HWDECODE=auto|cuda|cpu`.
-- **API:** `/api/info`, `/api/library`, `/api/jobs`, `/api/jobs/{id}`, `/api/review/{video_id}`, `POST /api/jobs/analyze`, `POST /api/jobs/render`.
+- **API:** `/api/info`, `/api/library`, `/api/jobs`, `/api/jobs/{id}`, `/api/review/{video_id}`, `POST /api/jobs/analyze`, `POST /api/jobs/render`, `GET /api/reviews/pending`, `GET /api/media/{id}/info|stream|clip|frame`, `GET /static/{name}`.
 - A `compare-reviews` CLI command diffs two review JSONs.
 
 ## Unfinished code
-- Branch `wip/review-ui-playback` has ~266 lines of unfinished, untested browser-playback helpers in `src/cleanfilter/web.py` (ffprobe-based codec checks for in-browser playback). This was the start of step 2. Reuse it or discard it.
+- None. The browser-playback helpers that were on `wip/review-ui-playback` were reused for the review redesign (`_probe_streams` / `_browser_playable` in `web.py`, `/api/media/{id}/info`).
 
-## Resume order (do one at a time; steps 2–4 touch the same files)
+## Resume order (steps 1 and 2 are done; see "Agreed order of remaining work" below for what comes next)
 
-### 1. large-v3-turbo benchmark
-- Run an analysis on tower with whisper.cpp CUDA + large-v3-turbo.
-- Compare against the medium-on-CPU baseline for "I Know What You Did Last Summer (2025) WEBDL-2160p.mp4" (video_id `61102c1d164e487d`, 6670 s). Baseline: 3456 s, 127 segments (117 mute, 10 blur; 67 whisper hits + 50 subtitle-only).
-- Use `compare-reviews`. Report wall time, segment counts, and the notable differences.
-- Optional extra benchmark: Deadpool (2016), if it's in the library (check `/api/library` first).
+### 1. large-v3-turbo benchmark (done)
+- Benchmark on "I Know What You Did Last Summer (2025)" (6670 s), compared with `compare-reviews`:
 
-### 2. Review UI redesign
-- Big player with a timeline that shows segment markers. Drag a marker's edges to adjust it.
-- Queue mode: auto-play each flagged moment with a lead-in. Keys M/B/C/K choose mute/blur/cut/keep, and Enter accepts and moves to the next.
-- Bulk actions: accept all high-confidence hits, and group by word.
-- One-click "mute all" per category or tier (strong, moderate, blasphemy, mild, crude sentence).
-- Nudity thumbnails showing the detected box.
-- Live preview of the mute or blur.
-- The Review tab, with no title picked, lists pending reviews instead of an empty state.
-- Add endpoints and tests as needed. Capture screenshots when done.
+  | Run | Total | Transcribing | Segments |
+  |---|---|---|---|
+  | medium on CPU (baseline) | 3456 s | 1406 s | 127 |
+  | large-v3-turbo via whisper.cpp on the Quadro M4000 | 2186 s | 530 s | 132 |
+
+  114 segments matched between the two runs, 3 were only in the baseline and 8 only in the turbo run.
+- Optional extra benchmark on Deadpool (2016) was done as part of the detection work below.
+
+### 2. Review UI redesign (done)
+- Built in `static/review.js` and `static/review.css` (no build step): big player with an overview timeline and a zoomed strip with draggable handles, review queue with M/B/C/K/Enter keys, bulk actions (mute all per tier, blur/cut all per visual category, accept all >= 90 %, reset to suggested), by-word grouping, live preview of mute/blur/cut, pending-reviews list on the Review tab, detection thumbnails with boxes and a full-screen detection viewer with decide-and-next, clip prefetch for the next segments, undo.
+- Language segments are mute/keep only; nudity and sex-scene segments are blur/cut/keep. The review screen shows the text a muted word gets in the subtitles (`*****`; fixed for now, not editable).
+- Unconfirmed detections (`confirmed: false`) are hidden behind a toggle; detector-specific segment fields survive a save from the UI.
+- Phone layout: card library, stacked review and jobs, bottom-sheet dialogs, deep links (`#review/<id>`, `#jobs`). `tests/test_static_ui.py` guards it.
+- New endpoints: `GET /api/reviews/pending`, `GET /api/media/{id}/info` (ffprobe codec check and whether the browser can play the original), `GET /api/media/{id}/frame` (JPEG at time `t`, optionally with a segment's boxes drawn), `GET /static/{name}`.
+- `scripts/dev_server.py` runs the app on a synthetic library under `.dev/` for UI work.
+- Still open from this step: screenshots for the README (step "README screenshots" below).
 
 ### 3. Nudity tiers, crude-sentence filter, clean subtitles
 - **Nudity tiers** (from NudeNet covered/exposed classes; defaults adjustable per movie):
@@ -85,6 +89,22 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 
 ### 5. README screenshots
 - Capture real screenshots from tower (library, jobs with progress, review screen) and add a short usage walkthrough to the README.
+
+## Detection work (done)
+- **Nudity confirmation.** Each NudeNet hit is re-sampled at 12 fps around it and counts only if the same class appears in at least 5 consecutive dense frames with a consistent box (2 missed frames tolerated). Failures stay in the review as unconfirmed `keep` segments. Per-class thresholds (default `MALE_GENITALIA_EXPOSED=0.55`), blur boxes grown by 25 %, letterbox bars cropped before inference. Tests: `tests/test_nudity_confirm.py`.
+- **640m model.** `--nudity-model auto|320n|640m|<path>`; `auto` picks 640m when inference runs on CUDA. `640m.onnx` is downloaded in-app on first use into the models dir with a sha256 check and job-log progress, falls back to 320n with a warning, and `CLEANFILTER_NUDENET_DOWNLOAD=0` disables downloading. Tests: `tests/test_nudity_download.py`.
+- **whisper.cpp GPU logging.** Backend init lines are echoed to the job log, a warning is printed when the GPU was requested but not used, and the VAD model's "no GPU found" line no longer counts as a CPU fallback.
+- **Scene-level sex-scene detection** (`scenes.py`, `detect-scenes` and `analyze --scenes`, **off by default**). Keyframes only, shot boundaries from the encoder's keyframe cadence, SigLIP base zero-shot scoring against editable prompts (`scene-prompts.txt`), blocks with hysteresis snapped to shot cuts and dialogue gaps, sound tags and nudity hits as weak cues. A cut needs strong evidence (2 or more shots with a frame >= 0.8 and a peak >= 0.9); weaker blocks are unconfirmed `keep` segments with confidence capped at 0.55. Job progress for the stage is shown in the jobs list. Tests: `tests/test_scenes.py`.
+- **Results on Deadpool (2016), on the server.** Before: 153 segments, 42 of them nudity, 40 of those false. After: 157 segments; nudity 10 confirmed and 28 unconfirmed (2 of the 10 confirmed are known real, the other 8 not yet checked by hand); scene cuts at 23:21-24:40 and 71:09-71:33, both real. Total 83 min (profanity 1067 s, nudity 3365 s, scenes 358 s).
+- **Caveats.** The scene thresholds were tuned on one film, so scene detection stays off by default until more films have been tested. The 8 unchecked confirmed nudity segments should be reviewed against the film.
+
+## Agreed order of remaining work
+1. Bridge cards for skipped scenes.
+2. Clean subtitles and the crude-sentence filter.
+3. Auto-analysis by age rating (built, see below).
+4. Running natively on a Windows GPU.
+5. Nudity tiers (deferred).
+6. README screenshots.
 
 ## Automatic analysis by age rating (built)
 - `ratings.py`: US film and TV scales, parsing (other countries -> unknown), Plex lookup (`/library/sections/{key}/all?type=1|2|4`, matched to files by path suffix, cached in `ratings-cache.json`), `.nfo` fallback.
