@@ -371,7 +371,8 @@ def cmd_render(a) -> int:
                  wordlist=wordlist_path(a.wordlist),
                  tiers=None if (a.tiers or "default").strip().lower() == "default" else _tiers(a.tiers),
                  force_unapproved=a.force, subtitle_style=a.subtitle_style, substitutions=a.substitutions,
-                 hard_cuts=a.hard_cuts, snap=not a.no_snap)
+                 hard_cuts=a.hard_cuts, snap=not a.no_snap, mute_mode=a.mute_mode,
+                 centre_threshold_db=a.centre_threshold)
     if a.dry_run:
         print(res["command"])
         _print({k: v for k, v in res.items() if k != "command"})
@@ -664,6 +665,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="old-style hard splices: no snapping, no fades, no bridge cards")
     q.add_argument("--no-snap", action="store_true",
                    help="keep cut edges exactly as reviewed (fades and bridge cards still apply)")
+    q.add_argument("--mute-mode", choices=["all", "centre"], default=None,
+                   help="all: silence every channel over a mute. centre: on surround tracks silence the centre "
+                        "(dialogue) channel, and the other channels only where they carry the word too, so music "
+                        "and effects play through (default: the film's review setting, else all)")
+    q.add_argument("--centre-threshold", type=float, default=-12.0,
+                   help="--mute-mode centre: silence the other channels too where their level relative to the "
+                        "centre channel is above this many dB (default -12)")
     q.set_defaults(func=cmd_render)
 
     q = sp.add_parser("summarize", help="write bridge-card text for long cuts in a review file (local model)")

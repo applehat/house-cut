@@ -74,26 +74,40 @@ def pick_audio_stream(path: str | Path, log=None) -> int:
     return best
 
 
-_CENTRE_LAYOUTS = {"3.0", "5.0", "5.1", "6.0", "6.1", "7.0", "7.1"}
+# channel order of the layouts we can mute centre-aware (from `ffmpeg -layouts`); the front centre is
+# always third
+CHANNELS = {
+    "3.0": "FL FR FC", "5.0": "FL FR FC BL BR", "5.0(side)": "FL FR FC SL SR",
+    "5.1": "FL FR FC LFE BL BR", "5.1(side)": "FL FR FC LFE SL SR", "6.0": "FL FR FC BC SL SR",
+    "6.1": "FL FR FC LFE BC SL SR", "7.0": "FL FR FC BL BR SL SR", "7.0(front)": "FL FR FC FLC FRC SL SR",
+    "7.1": "FL FR FC LFE BL BR SL SR", "7.1(wide)": "FL FR FC LFE BL BR FLC FRC",
+}
 
 
-def audio_layout(path: str | Path, stream: int = 0) -> dict:
-    """Channel facts about the stream-th audio stream: {"channels": n, "layout": name, "centre": index or None}.
+def layout_of(s: dict) -> dict:
+    """Channel facts of an ffprobe audio stream dict: {"channels", "layout", "centre", "ffmpeg_layout"}.
 
     `centre` is the index of the front-centre channel in ffmpeg's channel order (always 2 when the
     layout has one: FL FR FC ...), or None for mono, stereo and layouts without a centre (2.1, 4.0,
-    quad, 3.0(back), 6.0(front)). A surround stream whose layout is unnamed is assumed to be 5.1/7.1."""
-    auds = streams(path, "audio")
-    if not auds:
-        return {"channels": 0, "layout": "", "centre": None}
-    s = auds[min(max(stream, 0), len(auds) - 1)]
+    quad, 3.0(back), 6.0(front)). A surround stream whose layout is unnamed is assumed to be 5.1/7.1.
+    `ffmpeg_layout` is a layout name usable in channelsplit/join (None when we cannot split it)."""
     n = int(s.get("channels") or 0)
     layout = str(s.get("channel_layout") or "")
     base = layout.split("(")[0]
-    centre = None
+    centre, name = None, None
     if layout and layout != "unknown":
-        if base in _CENTRE_LAYOUTS and not (layout.startswith("3.0(back)") or layout.startswith("6.0(front)")):
-            centre = 2
+        if layout in CHANNELS:
+            centre, name = 2, layout
+        elif base in ("3.0", "5.0", "5.1", "6.0", "6.1", "7.0", "7.1") and layout not in ("3.0(back)", "6.0(front)"):
+            centre = 2  # a variant we cannot split by name: still known to have a centre (transcription)
     elif n in (6, 8):
-        centre = 2
-    return {"channels": n, "layout": layout, "centre": centre}
+        centre, name = 2, {6: "5.1", 8: "7.1"}[n]
+    return {"channels": n, "layout": layout, "centre": centre, "ffmpeg_layout": name}
+
+
+def audio_layout(path: str | Path, stream: int = 0) -> dict:
+    """layout_of() for the stream-th audio stream of a file."""
+    auds = streams(path, "audio")
+    if not auds:
+        return {"channels": 0, "layout": "", "centre": None, "ffmpeg_layout": None}
+    return layout_of(auds[min(max(stream, 0), len(auds) - 1)])

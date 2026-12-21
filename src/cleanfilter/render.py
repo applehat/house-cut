@@ -61,6 +61,38 @@ def _mute_expr(mutes: list[dict]) -> str:
     return "+".join(f"between(t,{s['start']:.3f},{s['end']:.3f})" for s in mutes)
 
 
+DEFAULT_MUTE_MODE = "all"  # "all": silence every channel; "centre": see mute_graph
+
+
+def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_expr: str | None = None,
+               tag: str = "mg") -> list[str]:
+    """Filter statements that silence `expr` (a ffmpeg time expression) on the audio stream `src`.
+
+    Full mute (lay=None, or a track with no centre channel): every channel goes to zero.
+    Centre-aware (lay = media.layout_of(...) of a surround stream): the centre channel, where the
+    dialogue is, is zeroed over `expr`; the other channels (music, effects, ambience, LFE) are zeroed
+    only over `others_expr` (the spans where they carry the word too, see centre.plan) or not at all."""
+    if not lay or lay.get("centre") is None or not lay.get("ffmpeg_layout"):
+        return [f"{src}volume=enable='{expr}':volume=0{dst}"]
+    n, c, name = lay["channels"], lay["centre"], lay["ffmpeg_layout"]
+    outs = [f"[{tag}k{k}]" for k in range(n)]
+    stmts = [f"{src}channelsplit=channel_layout={name}" + "".join(outs)]
+    joined = []
+    for k in range(n):
+        if k == c:
+            stmts.append(f"{outs[k]}volume=enable='{expr}':volume=0[{tag}m{k}]")
+            joined.append(f"[{tag}m{k}]")
+        elif others_expr:
+            stmts.append(f"{outs[k]}volume=enable='{others_expr}':volume=0[{tag}m{k}]")
+            joined.append(f"[{tag}m{k}]")
+        else:
+            joined.append(outs[k])
+    names = media.CHANNELS[name].split()
+    stmts.append("".join(joined) + f"join=inputs={n}:channel_layout={name}:map="
+                 + "|".join(f"{k}.0-{names[k]}" for k in range(n)) + dst)
+    return stmts
+
+
 def kept_ranges(skips: list[dict], dur: float) -> list[tuple[float, float]]:
     kept = []
     pos = 0.0
@@ -158,7 +190,8 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
           enc: dict, bleep: bool = False, bleep_freq: int = 1000, bleep_level: float = 0.25,
           container: str = ".mkv", card_dir: Path | None = None, hard_cuts: bool = False,
           blur_plan: BlurPlan | None = None, blur_method: str = "gaussian", blur_strength: float = 1.0,
-          blur_margin: float = 0.15) -> tuple[list[str], dict, dict]:
+          blur_margin: float = 0.15, mute_mode: str = "all",
+          others: dict[int, list[dict]] | None = None) -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
 
     cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
@@ -179,6 +212,14 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     na = len(astreams)
     mute_needed = bool(mutes) and na > 0
     expr = _mute_expr(mutes) if mutes else None
+    # per audio stream: centre-aware layout info (None = silence every channel) and the spans in
+    # which the other channels are silenced too
+    lays: dict[int, dict | None] = {}
+    oexprs: dict[int, str | None] = {}
+    for ai, st_ in enumerate(astreams):
+        li = media.layout_of(st_)
+        lays[ai] = li if (mute_mode == "centre" and li["centre"] is not None) else None
+        oexprs[ai] = _mute_expr(others[ai]) if others and others.get(ai) else None
     notes: dict = {}
     pipe: dict = {}
 
@@ -289,7 +330,12 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
                     b0 = it.end + it.a_ext_end
                     end_opt = f":end={b0:.6f}" if it.end < dur - 1e-3 else ""
                     chain = f"{src}atrim=start={a0:.6f}{end_opt},asetpts=PTS-STARTPTS"
-                    if mute_needed:
+                    if mute_needed and lays[ai]:
+                        fc.append(chain + f",asetpts=PTS+{a0:.6f}/TB[mi{ai}_{pi}]")
+                        fc.extend(mute_graph(f"[mi{ai}_{pi}]", f"[mo{ai}_{pi}]", expr, lays[ai], oexprs[ai],
+                                             f"mg{ai}_{pi}"))
+                        chain = f"[mo{ai}_{pi}]asetpts=PTS-STARTPTS"
+                    elif mute_needed:
                         chain += (f",asetpts=PTS+{a0:.6f}/TB,volume=enable='{expr}':volume=0,"
                                   f"asetpts=PTS-STARTPTS")
                     if it.afade_in:
@@ -323,9 +369,11 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["expected_duration"] = round(cutplan.output_duration(items), 3)
     elif mute_needed:
         for ai in range(na):
-            fc.append(f"[{ain}:a:{ai}]volume=enable='{expr}':volume=0[am{ai}]")
+            fc.extend(mute_graph(f"[{ain}:a:{ai}]", f"[am{ai}]", expr, lays[ai], oexprs[ai], f"mg{ai}"))
         a_out = [f"[am{ai}]" for ai in range(na)]
         notes["audio"] = "re-encode (mutes)"
+    if mute_needed:
+        notes["mute_mode"] = {str(ai): ("centre-aware" if lays[ai] else "all channels") for ai in range(na)}
     else:
         notes["audio"] = "copy" if na else "none"
 
@@ -403,6 +451,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            mask_subs: bool = True, wordlist: str | None = None, tiers: list[str] | None = None, force_unapproved: bool = False,
            hard_cuts: bool = False, snap: bool = True,
            subtitle_style: str | None = None, substitutions: str | None = None,
+           mute_mode: str | None = None, centre_threshold_db: float = -12.0,
            log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
     snap=False: keep cut edges exactly where the review put them (fades and cards still apply)."""
@@ -436,6 +485,11 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                              "review JSON, or pass --force.")
         segs = load_segments(edl)
     mutes = merge([dict(s) for s in segs if s["action"] == "mute"], gap=0.0)
+    forced_all = [{"start": float(s["start"]), "end": float(s["end"])} for s in segs
+                  if s["action"] == "mute" and s.get("mute_all")]
+    mute_mode = (mute_mode or ((doc or {}).get("audio") or {}).get("mute_mode") or DEFAULT_MUTE_MODE).lower()
+    if mute_mode not in ("all", "centre"):
+        raise SystemExit("mute mode must be 'all' or 'centre'")
     cut_segs = [s for s in segs if s["action"] == "skip"]
     skips = merge([{"start": s["start"], "end": s["end"], "action": "skip"} for s in cut_segs], gap=0.0)
     blurs = [s for s in segs if s["action"] == "blur"]
@@ -489,10 +543,33 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         tdp = Path(td)
         tmp_video = tdp / f"main{ext}"
         plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin) if blurs else None
+        others, centre_notes = {}, {}
+        if mutes and mute_mode == "centre":
+            from . import centre as centre_mod
+            astr = [x for x in info["streams"] if x["codec_type"] == "audio"]
+            for ai, st_ in enumerate(astr):
+                lay = media.layout_of(st_)
+                if lay["centre"] is None or not lay["ffmpeg_layout"]:
+                    centre_notes[ai] = "full mute (no centre channel)"
+                    continue
+                if dry_run:
+                    others[ai] = forced_all
+                    centre_notes[ai] = "centre-aware (plan skipped in a dry run)"
+                    continue
+                print(f"[centre] audio stream {ai} ({lay['layout']}): checking {len(mutes)} mutes", file=log, flush=True)
+                pl = centre_mod.plan(video, ai, mutes, lay=lay, threshold_db=centre_threshold_db,
+                                     forced=forced_all, log=log)
+                others[ai] = pl["others"]
+                centre_notes[ai] = {k: v for k, v in pl.items() if k != "others"}
+                print(f"[centre] stream {ai}: {len(pl['others'])} of {len(mutes)} mutes also silence the "
+                      f"other channels ({pl['level']} by level, {pl['heard']} heard there, "
+                      f"{pl['forced']} set by hand)", file=log, flush=True)
         cmd, notes, pipe = build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
                                  container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
                                  blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
-                                 blur_margin=blur_margin)
+                                 blur_margin=blur_margin, mute_mode=mute_mode, others=others)
+        if centre_notes:
+            notes["centre_plan"] = {str(k): v for k, v in centre_notes.items()}
         notes.update(plan_info)
         pretty = "ffmpeg " + " ".join(shlex.quote(c) for c in cmd[1:])
         if dry_run:
