@@ -167,6 +167,9 @@ class UnigramTokenizer:
 
 def _providers(device: str) -> list[str]:
     import onnxruntime as ort
+    if device != "cpu":
+        from . import devices
+        devices.preload_onnx_dlls()
     avail = ort.get_available_providers()
     if device != "cpu" and "CUDAExecutionProvider" in avail:
         return ["CUDAExecutionProvider", "CPUExecutionProvider"]

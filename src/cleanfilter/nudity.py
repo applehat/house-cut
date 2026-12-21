@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import functools
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -100,11 +101,23 @@ def _sha256(path: Path) -> str:
 
 def _fetch(url: str, dest: Path, log=sys.stderr, label: str = "640m.onnx") -> None:
     """Stream url into dest (a temp path), logging '[nudity-download]' progress lines."""
+    import urllib.error
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": "cleanfilter",
                                                "Accept": "application/octet-stream"})
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
+    try:
+        r = urllib.request.urlopen(req, timeout=60)
+    except urllib.error.URLError as e:
+        # Windows: Python's OpenSSL can lack an intermediate certificate that the OS store
+        # (used by curl.exe, which ships with Windows 10+) fetches on demand.
+        if "CERTIFICATE_VERIFY_FAILED" in str(e) and shutil.which("curl"):
+            print("[nudity-download] TLS verification failed in Python; retrying with curl", file=log, flush=True)
+            subprocess.run(["curl", "-fsSL", "-H", "Accept: application/octet-stream", "-A", "cleanfilter",
+                            "-o", str(dest), url], check=True, timeout=1800)
+            return
+        raise
+    with r, open(dest, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done, next_pct, next_t = 0, 0, t0 + 10
         while True:
@@ -198,8 +211,10 @@ class NudeNetModel:
 
     def __init__(self, path: Path, dev: str = "cpu"):
         import onnxruntime as ort
+        from . import devices
         providers = ["CPUExecutionProvider"]
         if dev == "cuda":
+            devices.preload_onnx_dlls()
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
         self.session = ort.InferenceSession(str(path), providers=providers)
         self.dev = "cuda" if "CUDAExecutionProvider" in self.session.get_providers() else "cpu"
@@ -286,6 +301,9 @@ def input_geometry(resolution: int, crop: tuple[float, float] | None, frame_w: i
 # With CLEANFILTER_HWDECODE=auto we only try CUDA for codecs every NVDEC generation supports;
 # =cuda tries CUDA for any codec (falls back to CPU if ffmpeg fails).
 NVDEC_SAFE_CODECS = {"h264", "mpeg2video", "vc1", "mpeg1video"}
+# Newer codecs are tried in auto mode on GPUs known to decode them (Turing and later: HEVC 10-bit,
+# VP9; Ampere and later: AV1). Any ffmpeg failure still falls back to CPU decoding.
+NVDEC_MIN_CC = {"hevc": (7, 5), "vp9": (7, 5), "av1": (8, 0)}
 
 
 @functools.lru_cache(maxsize=32)
@@ -320,6 +338,10 @@ def choose_hwdecode(video: Path, mode: str | None = None) -> tuple[bool, str]:
         return True, f"forced (codec {codec})"
     if codec in NVDEC_SAFE_CODECS:
         return True, f"codec {codec} supported by NVDEC"
+    cc = devices.compute_capability()
+    for c, min_cc in NVDEC_MIN_CC.items():
+        if codec == c and cc is not None and cc >= min_cc:
+            return True, f"codec {codec} supported by NVDEC on compute capability {cc[0]}.{cc[1]}"
     return False, f"codec {codec} not tried on NVDEC in auto mode"
 
 

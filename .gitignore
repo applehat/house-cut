@@ -25,3 +25,6 @@ models/
 .env
 NOTES.md
 .dev/
+
+# Windows GPU setup output (scripts/setup-windows-gpu.ps1)
+/tools/

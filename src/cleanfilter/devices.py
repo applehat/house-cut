@@ -85,6 +85,23 @@ def whisper_cuda_available() -> bool:
 
 
 @functools.lru_cache(maxsize=None)
+def preload_onnx_dlls() -> None:
+    """Make onnxruntime-gpu find the CUDA/cuDNN libraries it needs.
+
+    On Windows (and with pip-installed ``nvidia-*`` wheels) the CUDA DLLs are not on the DLL
+    search path; ``onnxruntime.preload_dlls()`` (onnxruntime 1.21+) loads them from the
+    ``nvidia-*`` packages or the CUDA toolkit. A no-op where it is missing or not needed.
+    """
+    try:
+        import onnxruntime as ort
+        fn = getattr(ort, "preload_dlls", None)
+        if fn:
+            fn()
+    except Exception:
+        pass
+
+
+@functools.lru_cache(maxsize=None)
 def onnx_cuda_available() -> bool:
     if not cuda_available():
         return False
@@ -92,6 +109,7 @@ def onnx_cuda_available() -> bool:
         return False
     try:
         import onnxruntime as ort
+        preload_onnx_dlls()
         return "CUDAExecutionProvider" in ort.get_available_providers()
     except Exception:
         return False

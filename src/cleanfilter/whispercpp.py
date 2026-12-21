@@ -62,6 +62,13 @@ def binary() -> str | None:
     for p in ("/usr/local/bin/whisper-cli", "/opt/whisper.cpp/bin/whisper-cli"):
         if Path(p).exists():
             return p
+    # Windows: the folder created by scripts/setup-windows-gpu.ps1 (tools/whispercpp/Release)
+    from .wordlist import project_root
+    for base in (models_dir().parent / "tools", project_root() / "tools"):
+        for sub in ("whispercpp/Release", "whispercpp"):
+            p = base / sub / "whisper-cli.exe"
+            if p.exists():
+                return str(p)
     return None
 
 
@@ -111,6 +118,10 @@ def binary_info(path: str) -> dict:
         info["dtw"] = "--dtw" in txt
     except Exception:
         pass
+    if sys.platform == "win32":
+        # Windows builds ship ggml-cuda.dll (and the CUDA runtime) next to whisper-cli.exe
+        info["cuda_build"] = (Path(path).resolve().parent / "ggml-cuda.dll").exists()
+        return info
     try:
         ldd = subprocess.run(["ldd", path], capture_output=True, text=True, timeout=30)
         info["cuda_build"] = "libggml-cuda" in ldd.stdout or "libcudart" in ldd.stdout
