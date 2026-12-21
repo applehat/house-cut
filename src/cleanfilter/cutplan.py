@@ -387,15 +387,27 @@ def probe_shot_bounds(video: str, t: float, window: float = SNAP_WINDOW_S, thres
     downscaled copy (a couple of seconds of decoding per edge)."""
     a = max(0.0, t - window - 0.2)
     dur = 2 * window + 0.4
+    # An .m2ts/.ts has no index: a plain -ss lands on frames whose references are missing, which decode
+    # as grey garbage, and the jump from garbage to the first clean keyframe scores as a "cut". So seek
+    # a pre-roll earlier and ignore bounds before `a`. With -copyts the times include the container's
+    # start time (600 s on a Blu-ray), which is subtracted.
+    try:
+        from . import frames
+        info = frames.probe(video)
+        pre, t0 = info.preroll, info.start_time
+    except Exception:
+        pre, t0 = 0.0, 0.0
+    seek = max(0.0, a - pre)
     # -t as an INPUT option: with -copyts an output -t would not stop the decode at the window end
-    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "info", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-copyts",
-           "-i", str(video), "-map", "0:v:0", "-an", "-sn",
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-v", "info", "-ss", f"{seek:.3f}", "-t", f"{dur + a - seek:.3f}",
+           "-copyts", "-i", str(video), "-map", "0:v:0", "-an", "-sn",
            "-vf", f"scale=320:-2,select='gt(scene,{threshold})',showinfo", "-f", "null", "-"]
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return []
-    return [float(x) for x in re.findall(rb"pts_time:\s*([0-9.]+)", p.stderr)]
+    out = [float(x) - t0 for x in re.findall(rb"pts_time:\s*([0-9.]+)", p.stderr)]
+    return [b for b in out if b >= a + 0.05]
 
 
 def scene_threshold(color_transfer: str | None) -> float:

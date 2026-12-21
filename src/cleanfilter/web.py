@@ -887,24 +887,23 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                     nearest = min(samples, key=_dist)
                     draw = [b for b in (nearest.get("boxes") or []) if isinstance(b, (list, tuple)) and len(b) >= 4]
         box_key = hashlib.sha1(json.dumps(draw, default=str).encode()).hexdigest()[:10] if draw else "nobox"
-        out = frame_dir / f"{video_id}_{item['mtime']}_{t:.2f}_{w}_{box_key}.jpg"
+        out = frame_dir / f"{video_id}_{item['mtime']}_{t:.2f}_{w}_{box_key}_v2.jpg"  # v2: correct seek, tone-mapped
         if not out.exists():
             with frame_lock:
                 if not out.exists():
                     tmp = frame_dir / f".tmp_{os.getpid()}_{threading.get_ident()}_{out.name}"
-                    cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(p),
-                           "-frames:v", "1", "-vf", f"scale={w}:-2", "-q:v", "4", "-f", "image2", str(tmp)]
-                    res = subprocess.run(cmd, capture_output=True, text=True)
-                    if (res.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0) and t > 0:
-                        # seeking past the end: fall back to the last decodable frame
-                        tmp.unlink(missing_ok=True)
-                        cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-sseof", "-1", "-i", str(p),
-                               "-vf", f"scale={w}:-2", "-q:v", "4", "-update", "1", "-f", "image2", str(tmp)]
-                        res = subprocess.run(cmd, capture_output=True, text=True)
-                    if res.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                    # frames.write_jpeg: decoded from before t (a plain -ss on an .m2ts returns grey
+                    # garbage), tone-mapped if HDR, the last frame if t is past the end
+                    from . import frames as frames_mod
+                    try:
+                        ok = frames_mod.write_jpeg(p, t, tmp, width=w)
+                        err = ""
+                    except Exception as e:  # ffprobe/ffmpeg missing or failing
+                        ok, err = False, str(e)
+                    if not ok or not tmp.exists() or tmp.stat().st_size == 0:
                         tmp.unlink(missing_ok=True)
                         raise HTTPException(status_code=500, detail=(
-                            "Frame extraction failed: " + (res.stderr or "ffmpeg error").strip()[:300]))
+                            "Frame extraction failed: " + (err or "nothing could be decoded").strip()[:300]))
                     if draw:
                         _draw_boxes(tmp, draw)
                     tmp.replace(out)
