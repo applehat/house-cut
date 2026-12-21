@@ -39,14 +39,11 @@ The Docker image starts the web UI by default.
 
 - Browse and search the mounted libraries (movies and TV), with badges for titles that
   already have a review file or a Clean edition.
-- Start **Analyze** as a background job (one at a time) with live progress and logs.
-- Review screen: every segment with time, action, category, confidence and reason.
-  Play a short preview around each segment (a small transcoded clip, or the original
-  streamed with HTTP Range/seek). Change the action, adjust start and end, add or
-  delete segments, and save back to the JSON.
-- For a **cut**, the panel also shows *In the clean edition*: **Fade to a card** (a bridge
-  card) or **Gentle cut, no card**, an editable card text, and a **Write summary** button that
-  asks a local language model to describe what the story loses in that cut.
+- Start **Analyze** as a background job (one at a time) with live progress and logs. The
+  Analyze dialog lets you turn profanity, nudity and sex-scene detection on or off; the
+  progress bar shows which stage is running (transcription, nudity scan, nudity confirmation,
+  model downloads, sex scenes).
+- **Review** each title on the Review tab (see [Reviewing a title](#reviewing-a-title)).
 - **Approve**, then **Render** with progress. If `PLEX_URL` and `PLEX_TOKEN` are set,
   a Plex library scan can be triggered after the render.
 - Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original) or
@@ -60,6 +57,96 @@ Run it locally:
 ```bash
 ./cleanfilter serve --host 0.0.0.0 --port 8787 --library /data/Movies --library "/data/TV Series"
 ```
+
+### Reviewing a title
+
+The **Review** tab, with no title picked, lists every title whose review is waiting for
+approval, newest first. Pick one (or use **Review** on a library row) to open it. The page
+address contains the title (`#review/<id>`), so you can bookmark it or send the link;
+`#jobs` opens the Jobs tab the same way.
+
+- **Player and timelines.** A large player sits above two timelines. The *whole-movie* bar
+  shows every segment as a marker (tap or drag to seek). The *zoomed strip* shows the
+  selected segment's neighbourhood with handles you drag to adjust its start and end.
+  *Lead-in* (2, 3 or 5 s) sets how much plays before a segment. Previews are short
+  browser-playable clips made on demand (the original is streamed with Range requests
+  when your browser can play it); the clips for the next segments are fetched ahead of time.
+- **Preview filter.** With *Preview filter* on, the player applies the segment's action while
+  it plays: muted words are silenced, blurred regions are blurred and cuts are skipped, so
+  you see roughly what the clean edition will do.
+- **Actions.** Language segments (profanity and crude sentences) can only be **mute** or
+  **keep**. Picture segments (nudity and sex scenes) can be **blur**, **cut** or **keep**.
+  *Keep* means "leave this alone".
+- **Cuts.** For a **cut**, the panel also shows *In the clean edition*: **Fade to a card** (a
+  bridge card) or **Gentle cut, no card**, an editable card text, and a **Write summary** button
+  that asks a local language model to describe what the story loses in that cut (see
+  [Cuts and bridge cards](#cuts-and-bridge-cards)).
+- **Subtitles.** *Subtitles for muted words* (under the title) picks how muted words look in
+  this film's subtitles: `*****`, clean words, playful words or removed (see
+  [Subtitles](#what-each-step-does)). The segment panel shows what the selected word will
+  become and lets you type custom subtitle text for that segment; a muted crude sentence
+  shows `[...]` for the whole line.
+- **Review queue.** *Start review queue* plays each flagged moment with a lead-in. Press
+  **M** (mute), **B** (blur), **C** (cut) or **K** (keep) to decide, **Enter** to accept and
+  move to the next, **Left**/**Backspace** for the previous, **Right** to skip, **Space** to
+  play or pause, **R** to replay and **Esc** to leave the queue. The same choices are buttons on
+  touch screens. Progress ("12 / 40 reviewed") is shown in the queue bar.
+- **Bulk actions.** The *Bulk actions* panel can mute all words of a tier (strong, moderate,
+  blasphemy...), mute all crude sentences, blur or cut all of a visual category, *Accept all high-confidence (90%+)*
+  and *Reset to suggested*.
+- **List views and filters.** Switch the list between **By time** and **By word** (all
+  occurrences of a word together, with one-click mute or keep for the whole group). Chips filter
+  by category and tier, and *Unreviewed only* hides what you have already decided.
+- **Detection thumbnails and viewer.** Nudity and sex-scene segments show thumbnails (with the
+  detected boxes drawn on nudity detections). Tap a thumbnail to open the full-screen viewer: zoom, toggle
+  the boxes, step through detections (**Left**/**Right**, **Up**/**Down** to change segment)
+  and decide with **B**, **C** or **K**; deciding moves on to the next detection.
+- **Unconfirmed detections.** Nudity hits seen in too few neighbouring frames (see
+  [Nudity](#what-each-step-does)), weaker sex-scene blocks and low-scoring crude sentences
+  arrive as *unconfirmed* with the action *keep*. They are hidden by default; *Show unconfirmed detections (n)* reveals them so
+  you can promote any that are real.
+- **Saving.** *Save* writes the review file. Editing an approved review sets it back to
+  *pending review*, so it has to be approved again before rendering.
+
+The layout also works on a phone: the library becomes one card per title, the review screen
+stacks with the player pinned at the top, and dialogs open as bottom sheets.
+
+For trying the interface without a real library, `scripts/dev_server.py` starts the web UI on
+a throwaway synthetic library with a realistic review file (everything lives under `.dev/`):
+
+```bash
+uv run --no-project --python 3.12 --with fastapi --with uvicorn --with numpy python scripts/dev_server.py --port 8791
+```
+
+Options: `--port N` (default 8790), `--lib DIR` (also serve a folder, repeatable), `--host H`
+(use `0.0.0.0` to open it from a phone on your network) and `--reset` (regenerate the sample
+review).
+
+### Automatic analysis of new media (off by default)
+
+The **Auto** tab can analyse new files by itself, so they are already waiting in the Review
+queue when their age rating is at or above a level you choose (for example "PG-13 and above").
+It only ever *analyses*: nothing is rendered until you review and approve the title.
+
+- **Ratings** come from your Plex server (`PLEX_URL` and `PLEX_TOKEN`, matched to the file by
+  path), then from `.nfo` files next to the media (`<mpaa>` / `<certification>`). No paid
+  services. The rating is shown next to each title in the library, which can be filtered by it.
+- Only the US film scale (G, PG, PG-13, R, NC-17, Unrated) and US TV scale (TV-Y, TV-Y7, TV-G,
+  TV-PG, TV-14, TV-MA) are understood; a TV rating is compared with a film threshold as
+  TV-14 = PG-13 and TV-MA = R. Another country's rating, or no rating, shows as
+  **Rating unknown**, and by default unknown titles are *not* analysed (you can choose to
+  analyse them anyway).
+- Separate thresholds for movies and TV, which libraries to watch, what to detect (profanity,
+  nudity, sex scenes) and optional quiet hours. Settings are saved in the config folder
+  (`auto-analyze.json`).
+- The watcher scans the library every two minutes (`CLEANFILTER_AUTO_INTERVAL`, seconds), waits
+  until a new file has stopped changing, skips trailers/extras, rendered editions and anything
+  that already has a review or Clean edition, and queues **one job at a time**. It does not start
+  while a job you started is running unless you allow that. Jobs it starts are marked "auto" in
+  the Jobs list with the reason (for example "new, rated R").
+- Only media that appears after you switch it on is considered. **Queue existing media...**
+  is a separate action that first tells you how many titles it would queue and asks you to
+  confirm.
 
 ## Install on Unraid
 
@@ -110,6 +197,8 @@ so paths line up if you use the optional Plex scan.
   for sm_53 and newer. whisper.cpp is built with CUDA for sm_52, sm_61, sm_75 and sm_86,
   so it runs Whisper on the GPU on Maxwell cards such as the Quadro M4000 too.
   See [Transcription backends](#transcription-backends) for how the backend is chosen.
+  The job log shows how whisper.cpp initialised (`[whisper.cpp] ...` lines) and prints a
+  warning if the GPU was requested but the run used the CPU, so a silent CPU fallback is visible.
 * The CUDA 12.6 base image is used because CUDA 13 dropped Maxwell.
 
 ## Install from source
@@ -139,12 +228,17 @@ $CF render "$V" --dry-run           # print the ffmpeg command
 $CF render "$V" --no-snap           # keep cut edges exactly as reviewed
 $CF render "$V" --hard-cuts         # old-style hard splices: no snapping, fades or cards
 $CF summarize "Movie (2010).cleanfilter.json"   # write bridge-card text for long cuts (local model)
+$CF render "$V" --subtitle-style clean   # stars (default) | clean | playful | remove
+$CF analyze "$V" --crude            # also flag crude/sexual sentences (experimental)
 $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)
 $CF detect-profanity "$V" [--source whisper|subs|auto|both] [--backend auto|whispercpp|faster-whisper] [--model large-v3-turbo|small|...] [--tiers strong,blasphemy|all]
 $CF compare-reviews A.cleanfilter.json B.cleanfilter.json   # diff two analyses of the same title
 $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
+$CF detect-crude "$V" | movie.srt [--subs movie.srt] [--mute-threshold 0.5]   # crude-sentence scores
+$CF detect-scenes "$V" [--nudity review.json] [--prompts FILE]   # sex-scene blocks (experimental)
+$CF analyze "$V" --scenes                                        # include scene detection in a full analysis
 
 # EDL export for review in other tools
 $CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combined.json
@@ -153,16 +247,21 @@ $CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combi
 Useful options: `--review-dir`, `--work-dir`, `--out-dir`, `--edition Name`,
 `--encoder auto|nvenc|qsv|vaapi|software`, `--codec auto|h264|hevc`,
 `--blur-method gaussian|box|pixelate`, `--blur-boxes interpolate|hold`,
-`--no-subtitles`, `--no-mask-subs`, `--overwrite`, `--device auto|cpu|cuda`.
+`--no-subtitles`, `--no-mask-subs`, `--subtitle-style stars|clean|playful|remove`,
+`--substitutions FILE`, `--overwrite`, `--device auto|cpu|cuda`.
 
 Environment variables: `CLEANFILTER_CONFIG` (folder holding `profanity.txt`, default
 `/config` in Docker), `CLEANFILTER_LIBRARIES`, `CLEANFILTER_OUTPUT_MODE`,
 `CLEANFILTER_REVIEW_DIR`, `CLEANFILTER_WORK_DIR`, `CLEANFILTER_OUTPUT_DIR`,
 `CLEANFILTER_WHISPER_MODEL`, `CLEANFILTER_WHISPER_BACKEND`, `CLEANFILTER_MODELS_DIR`,
 `CLEANFILTER_WHISPERCPP_BIN`, `CLEANFILTER_THREADS`, `CLEANFILTER_DEVICE`,
-`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `PLEX_URL`, `PLEX_TOKEN`,
-`CLEANFILTER_SUMMARY_MODEL` (`qwen3-4b` default, `phi4-mini`, `qwen2.5-1.5b`),
-`CLEANFILTER_SUMMARY_DOWNLOAD` (`0` = never download the summary model),
+`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `CLEANFILTER_NUDITY_MODEL`,
+`CLEANFILTER_NUDENET_DOWNLOAD`, `CLEANFILTER_NUDENET_640M`, `PLEX_URL`, `PLEX_TOKEN`,
+`CLEANFILTER_SUBTITLE_STYLE` (global default subtitle style, `stars` if unset),
+`CLEANFILTER_SUBSTITUTIONS` (substitution map file), `CLEANFILTER_CRUDE_DOWNLOAD=0`
+(never download the crude-sentence model),
+`CLEANFILTER_SUMMARY_MODEL` (bridge-card summary model: `qwen3-4b` default, `phi4-mini`,
+`qwen2.5-1.5b`), `CLEANFILTER_SUMMARY_DOWNLOAD=0` (never download the summary model),
 `CLEANFILTER_CARD_FONT` (TrueType font for bridge cards).
 
 In Docker, CLI commands work too, e.g.
@@ -192,6 +291,13 @@ VC-1, MPEG-1). HEVC and other codecs stay on the CPU in auto mode, because Maxwe
 scan falls back to CPU decoding. `CLEANFILTER_HWDECODE=auto|cuda|cpu` overrides this. The
 nudity JSON records `decoder` and `decoder_reason`.
 * `docker-compose.yml`: example for non-Unraid hosts.
+
+**Bridge cards in Docker.** The images include the DejaVu font (`fonts-dejavu-core`, about
+3 MB) for card text; `tokenizers` (also used by the crude-sentence model) and onnxruntime run
+the summary model. The summary model itself is not in the image: about 4 GB is downloaded into
+`/config/models/summary` the first time someone presses **Write summary** or runs `summarize`
+(sha256-checked; `CLEANFILTER_SUMMARY_DOWNLOAD=0` turns this off, and cards then say "Scene
+removed." unless you type text).
 
 ## Transcription backends
 
@@ -283,6 +389,15 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 * `confidence` 0..1: Whisper word probability for speech; NudeNet score for visuals;
   0.4 for "subtitles only" suggestions; max 0.6 for subtitle-timed hits.
 * Times are seconds on the original timeline. `samples[].boxes` are normalised 0..1.
+* `category` is `profanity`, `nudity`, `sex scene`, `crude sentence` or `manual`. Nudity segments also carry
+  `confirmed` (false = seen in too few nearby frames, suggested action `keep`) and `confirm`
+  (how many dense frames were checked and how many hit). Crude-sentence segments quote the line
+  in `label`; `confirmed: false` marks low-score, review-only suggestions (action `keep`).
+  Unknown extra fields on a segment are preserved when the review is saved from the web UI.
+* `subtitles` (optional, top level): `{"style": "stars" | "clean" | "playful" | "remove"}`,
+  how muted words look in this film's subtitles. Missing = the global default.
+* `subtitle_text` (optional, per segment): replacement text for this segment's word in the
+  subtitles (`""` drops it); for a crude sentence it replaces the whole line.
 * `treatment` (cuts only): `bridge`, `plain` or `obscure` (reserved; renders as `bridge` for
   now). Missing = the default: `bridge` for "sex scene" segments and cuts of 5 s or more,
   otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".
@@ -299,12 +414,49 @@ Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`, `mild` (op
 `blasphemy` (phrases like "oh my god", "jesus christ", "for god's sake"). Bare "God"
 is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.12 s after.
 
-**Nudity.** Frames sampled at 2 fps through NudeNet (320n). Default classes:
+**Nudity.** Frames sampled at 2 fps through NudeNet. Default classes:
 exposed genitalia, female breast, buttocks, anus. Hits are merged across gaps up to
 1.5 s and padded 0.5 s. Boxes are stored per sampled frame.
 Policy `auto`: cut if an explicit class (genitalia/anus exposed) appears or the
 segment is longer than `--cut-longer-than` (10 s); otherwise blur.
-NudeNet can produce false positives, which is one reason for review-first.
+A single frame is weak evidence, so each hit is **confirmed** before it is trusted: the
+moments around it are re-sampled densely (`--confirm-fps`, default 12 fps) and the hit counts
+only if the same class shows up in at least `--confirm-min-frames` (default 5) consecutive
+dense frames with a consistent box, tolerating `--confirm-max-gap` (default 2) misses.
+Hits that fail are not discarded: they stay in the review as *unconfirmed* with the action
+*keep*, hidden until you choose to show them. The confirmed blur boxes are grown by 25 %
+on each side (`--box-margin`) so the blur covers the whole area. Per-class confirmation
+thresholds can be set with `--class-thresholds` (the default raises exposed male genitalia
+to 0.55 because that class produces the most false alarms; `none` removes the overrides).
+Black letterbox bars are cropped before detection so films shot in wide formats are not
+squashed into the model's square input (`--no-letterbox-crop` turns that off).
+Two NudeNet models are supported (`--nudity-model`): `320n` (bundled, fast) and `640m`
+(larger and more accurate, recommended on a GPU). `auto`, the default, uses `640m` when the
+scan runs on CUDA and `320n` otherwise. `640m.onnx` (about 104 MB) is downloaded on first use
+into the models folder (`/config/models` in Docker), checked against a sha256, and the job
+log shows the download progress; if the download fails the scan falls back to `320n` with a
+warning. Set `CLEANFILTER_NUDENET_DOWNLOAD=0` to never download (offline setups): `640m` is
+then used only if the file is already in the models folder or `CLEANFILTER_NUDENET_640M`
+points to it.
+NudeNet can still produce false positives, which is one reason for review-first.
+
+**Sex scenes (optional, off by default).** Scattered nudity frames do not tell you where a
+scene starts and ends, so an optional second detector looks for whole scenes. Turn it on
+with `--scenes` on `analyze`, or the *Detect sex scenes* box in the Analyze dialog (it adds
+roughly 10 to 30 minutes per film), or run it alone with `detect-scenes "$V"`.
+It decodes only the keyframes, finds shot boundaries, scores each frame with a local zero-shot
+image model (SigLIP base, Apache-2.0, downloaded on first use into the models folder) against a list of text prompts, and groups the shots into scene blocks, snapping the
+edges to shot cuts and gaps in dialogue. Sound tags in subtitles such as "(moaning)" and
+overlapping nudity hits count as small extra evidence.
+A block is only suggested as a **cut** when the evidence is strong: at least two distinct
+shots with a frame scoring 0.8 or more, and a peak frame of 0.9 or more. Anything weaker
+that still looks suspicious becomes an *unconfirmed* **keep** segment for you to look at, and
+its confidence is capped so it can never become a cut by itself. The prompts live in
+`scene-prompts.txt` in the config folder (written there with the defaults on first use, so you
+can edit it):
+add a line under `[neutral]` when something scores high wrongly, or under `[positive]` for
+something it misses. The thresholds were tuned on a single film, so treat the detector as
+experimental and always check its segments in review.
 
 **Render.**
 * mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
@@ -322,9 +474,52 @@ NudeNet can produce false positives, which is one reason for review-first.
 **Subtitles.** All embedded text subtitle tracks and sidecar `.srt`/`.vtt` files are
 collected (sidecars duplicating an embedded track are skipped). Cues inside cuts are
 dropped, cues partly overlapping a cut are clipped, the rest are shifted earlier by
-the cut time before them (minus the time of any bridge cards before them). Listed words/phrases are masked with `*`. Results are
-embedded in the MKV and written as `<name> {edition-Clean}.srt` (or `.{lang}.srt`
-when there are several tracks). Image-based subtitles (PGS/VobSub) are skipped.
+the cut time before them (minus the time of any bridge cards before them). Cleaning
+happens on the original timeline, before this shift, so it matches the review's segment times. Results are embedded in the MKV and written as
+`<name> {edition-Clean}.srt` (or `.{lang}.srt` when there are several tracks).
+Image-based subtitles (PGS/VobSub) are skipped.
+
+Subtitle text follows your review, so what you read matches what you hear:
+
+* A listed word is changed only if its language segment is set to **mute**. Words you set
+  to **keep** stay as they are. Segments are matched to subtitle words by word and time
+  (subtitle timing is approximate, so up to 3.5 s apart; the closest segment decides; one
+  segment can cover several cues).
+* A listed word with **no segment nearby** (for example one Whisper did not hear and the
+  subtitle cross-check did not add, or a segment you deleted) is still hidden. This is the
+  safe default; add a segment and set it to keep if you want the word shown.
+* A manual mute segment hides the subtitle words spoken inside it.
+* A muted **crude sentence** replaces the whole subtitle line with `[...]`.
+
+How a muted word looks is set per film in the review screen ("Subtitles for muted words")
+or with `render --subtitle-style`; the global default is `CLEANFILTER_SUBTITLE_STYLE`:
+
+| Style | "What the fuck? Shit." becomes |
+| --- | --- |
+| `stars` (default) | `What the *****? *****.` |
+| `clean` | `What the heck? Shoot.` |
+| `playful` | `What the french toast? Shiitake.` |
+| `remove` | `What the?` (cues left empty are dropped) |
+
+Clean and playful words come from the editable `subtitle-substitutions.txt` in your config
+folder (copied there on first start in Docker). Give a base word (`damn = darn`) and the
+-s/-ed/-er/-ing/-in' forms are derived (`damned` → `darned`); phrases can include context
+words (`what the fuck = what the heck`, `this shit = this stuff`). Words without an entry
+fall back to `*****`. In the review panel you can also type custom subtitle text for one
+segment.
+
+**Crude sentences (experimental, off by default).** Tick "Detect crude sentences" in
+Analyze (or `analyze --crude`) to also catch lines that are sexual or crude by meaning,
+even with no listed word ("I'd love a blow job."). Each transcript sentence and subtitle
+line is scored by a local text model, Detoxify
+[`unbiased-toxic-roberta`](https://huggingface.co/unitary/unbiased-toxic-roberta)
+(`sexual_explicit` score, ONNX export, 125 MB, Apache-2.0, downloaded into `/config/models`
+on first use). Before scoring, listed swear words are softened with the clean map
+("ass" → "butt"), so a plain swear word does not count as sexual; "butt" alone is fine.
+Lines scoring 0.5 or more become `crude sentence` segments that mute the whole line; lines
+between 0.25 and 0.5 are added as review-only suggestions (hidden behind "Show unconfirmed
+detections"). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
+obvious lines well but misses euphemisms, so keep reviewing.
 
 ## Cuts and bridge cards
 

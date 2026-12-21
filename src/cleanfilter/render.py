@@ -9,9 +9,10 @@ Cuts always re-encode; so does blur. Mutes only touch audio.
 Mutes use volume=enable='between(t,a,b)' on the ORIGINAL timeline (timestamps are
 shifted back inside each trimmed piece), or a bleep tone is mixed in.
 
-Subtitles: every embedded text stream and sidecar is retimed after cuts, cues
-inside cuts dropped, profanity masked, then embedded in the output MKV and
-written as sidecars named like the edition.
+Subtitles: every embedded text stream and sidecar is cleaned as the review says
+(subclean: muted words become *****, clean words or are removed; kept words stay;
+muted crude sentences become [...]), retimed after cuts, cues inside cuts dropped,
+then embedded in the output MKV and written as sidecars named like the edition.
 """
 from __future__ import annotations
 
@@ -384,7 +385,9 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            blur_method: str = "gaussian", blur_strength: float = 1.0, blur_boxes: str = "interpolate",
            blur_margin: float = 0.15, subtitles: bool = True, sidecar: bool = True,
            mask_subs: bool = True, wordlist: str | None = None, tiers: list[str] | None = None, force_unapproved: bool = False,
-           hard_cuts: bool = False, snap: bool = True, log=sys.stderr) -> dict:
+           hard_cuts: bool = False, snap: bool = True,
+           subtitle_style: str | None = None, substitutions: str | None = None,
+           log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
     snap=False: keep cut edges exactly where the review put them (fades and cards still apply)."""
     video = Path(video)
@@ -406,6 +409,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                     "Review it, then run: cleanfilter approve <review.json>  (or pass --force to override)")
             segs = review_mod.to_render_segments(doc)
         else:
+            doc = None
             if not force_unapproved and not dry_run:
                 raise SystemExit("Refusing to render from a detector JSON that is not a review file; "
                                  "run 'cleanfilter analyze' first, or pass --force.")
@@ -499,9 +503,18 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         sub_files: list[tuple[Path, dict]] = []
         skipped_subs: list[dict] = []
         if subtitles:
-            wl = WordList.load(wordlist, tiers if tiers is not None else DEFAULT_TIERS) if mask_subs else None
-            # cuts as removed ranges plus the card time inserted at each (bridge cards add time back)
+            from . import subclean
+            # tiers: explicit > the tiers the film was analysed with > default
+            wl_tiers = tiers if tiers is not None else (((doc or {}).get("analysis") or {}).get("tiers") or DEFAULT_TIERS)
+            wl = WordList.load(wordlist, wl_tiers) if mask_subs else None
+            style = subclean.style_for(doc, subtitle_style)
+            smap = subclean.SubstitutionMap.load(substitutions) if style in ("clean", "playful") else None
+            # Cleaning runs on the original timeline: review segments incl. "keep" decide which
+            # subtitle words are cleaned. Retiming comes after, with the cuts as removed ranges plus
+            # the card time inserted at each (bridge cards add time back).
+            sub_segs = doc.get("segments", []) if doc is not None else segs
             sources, skipped_subs = subs_mod.process_sources(video, cutplan.retime_cuts(cuts), wl, mask_subs,
+                                                             segments=sub_segs, style=style, subs_map=smap,
                                                              sources=(sub_sources, sub_skipped))
             for i, src in enumerate(sources):
                 if not src["cues"]:  # an empty track (e.g. a forced track with nothing left) cannot be muxed

@@ -23,9 +23,16 @@ def default_wordlist_path() -> Path:
     return project_root() / "config" / "profanity.txt"
 
 
+_LL = re.compile(r"(?<=\w)'ll\b")
+
+
 def normalize(token: str) -> str:
-    """Lowercase, drop apostrophes, strip other punctuation."""
-    t = token.lower().replace("\u2019", "'").replace("'", "")
+    """Lowercase, drop apostrophes, strip other punctuation.
+
+    A "'ll" contraction is dropped with its apostrophe ("he'll" -> "he", "she'll" -> "she"):
+    joining it would turn "he'll" into "hell" and "she'll" into "shell"."""
+    t = token.lower().replace("\u2019", "'").replace("\u2018", "'")
+    t = _LL.sub("", t).replace("'", "")
     return _PUNCT.sub("", t)
 
 

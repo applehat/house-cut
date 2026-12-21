@@ -67,8 +67,15 @@ def find_sidecar(video: Path) -> Path | None:
             cands.insert(0, p)
         elif p.stem.startswith(stem + "."):
             lang = p.stem[len(stem) + 1:].lower()
-            (cands.insert(0, p) if lang.split(".")[0] in ("en", "eng", "english") else cands.append(p))
+            english = lang.split(".")[0] in ("en", "eng", "english") and "forced" not in lang.split(".")
+            (cands.insert(0, p) if english else cands.append(p))
     return cands[0] if cands else None
+
+
+def is_forced(stream: dict) -> bool:
+    """A forced-subtitles track (disposition flag, or "forced" in the title)."""
+    return bool((stream.get("disposition") or {}).get("forced")) or \
+        "forced" in str((stream.get("tags") or {}).get("title") or "").lower()
 
 
 def extract_embedded(video: Path, index: int | None = None) -> str | None:
@@ -78,7 +85,10 @@ def extract_embedded(video: Path, index: int | None = None) -> str | None:
         return None
     if index is None:
         eng = [s for s in text_subs if s.get("tags", {}).get("language", "").lower() in ("eng", "en")]
-        chosen = (eng or text_subs)[0]
+        pool = eng or text_subs
+        # a FORCED track only has the foreign-language lines (Deadpool: 1 cue); prefer a full one
+        full = [s for s in pool if not is_forced(s)]
+        chosen = (full or pool)[0]
     else:
         chosen = next((s for s in subs if s["index"] == index), None)
         if chosen is None:

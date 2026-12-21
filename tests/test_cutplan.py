@@ -3,6 +3,7 @@ and (when ffmpeg is available) a small real render checked for duration and sync
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -198,6 +199,57 @@ class TestSubtitleRetimeWithCards(unittest.TestCase):
         self.assertAlmostEqual(out[0]["start"], 9.0)
 
 
+
+class TestCleanThenRetime(unittest.TestCase):
+    """Subtitle cleaning runs on the original timeline (it matches review segment times), and only
+    then are cues retimed for cuts and bridge-card time."""
+
+    def test_masked_word_and_crude_line_after_card(self):
+        from cleanfilter import subtitles
+        wl = WordList.load(None, DEFAULT_TIERS)
+        cues = [{"start": 10, "end": 12, "text": "Before the scene."},
+                {"start": 40, "end": 42, "text": "Inside the scene."},
+                {"start": 120, "end": 122, "text": "Oh shit, that is cold."},      # kept by the reviewer
+                {"start": 130, "end": 132, "text": "What the fuck, Wade?"},        # muted
+                {"start": 140, "end": 143, "text": "A crude line with no listed word."},
+                {"start": 150, "end": 151, "text": "He'll be fine."}]
+        segs = [{"start": 20, "end": 100, "action": "cut", "category": "sex scene"},
+                {"start": 120.4, "end": 120.8, "action": "keep", "category": "profanity", "label": "shit,"},
+                {"start": 130.5, "end": 130.9, "action": "mute", "category": "profanity", "label": "fuck,"},
+                {"start": 140.0, "end": 143.0, "action": "mute", "category": "crude sentence",
+                 "label": "A crude line with no listed word."}]
+        cuts = cutplan.quantize(cutplan.plan(segs[:1], 300, snap=False), FPS, 300)
+        self.assertTrue(cuts[0].bridge and cuts[0].card_s > 3)
+        src = {"origin": "test.srt", "cues": [dict(c) for c in cues]}
+        sources, _ = subtitles.process_sources(Path("unused.mkv"), cutplan.retime_cuts(cuts), wl, True,
+                                               segments=segs, style="stars", sources=([src], []))
+        out = {c["text"]: c for c in sources[0]["cues"]}
+        self.assertNotIn("Inside the scene.", out)
+        # the "keep" segment only matches on the original timeline: retiming first would mask it
+        self.assertIn("Oh shit, that is cold.", out)
+        self.assertIn("What the *****, Wade?", out)
+        self.assertIn("[...]", out)
+        self.assertIn("He'll be fine.", out)   # not "hell"
+        for orig, text in ((120, "Oh shit, that is cold."), (130, "What the *****, Wade?"), (140, "[...]")):
+            self.assertAlmostEqual(out[text]["start"], cutplan.map_time(orig, cuts), places=3)
+        # after the card: 80 s removed, card time added back
+        self.assertAlmostEqual(out["What the *****, Wade?"]["start"], 130 - cuts[0].length + cuts[0].card_s, places=3)
+        self.assertEqual(sources[0]["stats"]["sentences_replaced"], 1)
+
+
+class TestContractions(unittest.TestCase):
+    def test_ll_is_not_hell(self):
+        from cleanfilter.subtitles import mask_text
+        from cleanfilter.wordlist import normalize
+        wl = WordList.load(None, DEFAULT_TIERS)
+        self.assertEqual(normalize("He'll"), "he")
+        self.assertEqual(normalize("she\u2019ll"), "she")
+        self.assertEqual(normalize("hell"), "hell")
+        self.assertEqual(mask_text("He'll go. Go to hell.", wl), ("He'll go. Go to ****.", 1))
+        # the summary filter agrees with subtitle masking
+        self.assertEqual(summary.clean_line("He'll go to hell.", wl), "He will go to")
+
+
 CUES = [
     {"start": 95, "end": 97, "text": "Weasel: Hey Wade, over here."},
     {"start": 99, "end": 100, "text": "Cuddle?"},
@@ -330,13 +382,19 @@ class TestRenderSynthetic(unittest.TestCase):
              "-map", "0:v", "-map", "[a1]", "-map", "[a2]", "-c:v", "libx264", "-preset", "ultrafast",
              "-pix_fmt", "yuv420p", "-c:a", "ac3", str(cls.video)], check=True)
         (d / "synth.srt").write_text("1\n00:00:02,000 --> 00:00:03,000\nbefore\n\n"
-                                     "2\n00:00:21,000 --> 00:00:22,000\nafter\n", encoding="utf-8")
+                                     "2\n00:00:21,000 --> 00:00:22,000\nafter\n\n"
+                                     "3\n00:00:23,000 --> 00:00:24,000\nWhat the fuck?\n\n"
+                                     "4\n00:00:25,000 --> 00:00:26,500\nA crude line.\n", encoding="utf-8")
         cls.review = d / "synth.cleanfilter.json"
         cls.review.write_text(json.dumps({
             "schema": "cleanfilter-review", "version": 1, "status": "approved", "video": {"name": "synth.mkv"},
             "segments": [{"id": "s1", "start": 6.0, "end": 15.0, "action": "cut", "category": "sex scene",
                           "card_text": "They talk."},
-                         {"id": "s2", "start": 19.0, "end": 20.5, "action": "cut", "category": "nudity"}]}),
+                         {"id": "s2", "start": 19.0, "end": 20.5, "action": "cut", "category": "nudity"},
+                         {"id": "s3", "start": 23.3, "end": 23.6, "action": "mute", "category": "profanity",
+                          "label": "fuck?"},
+                         {"id": "s4", "start": 25.0, "end": 26.5, "action": "mute", "category": "crude sentence",
+                          "label": "A crude line."}]}),
             encoding="utf-8")
         from cleanfilter.render import render
         cls.out = d / "out.mkv"
@@ -374,7 +432,8 @@ class TestRenderSynthetic(unittest.TestCase):
         cuts = [cutplan.Cut(c["start"], c["end"], c["treatment"], c.get("card_text", "")) for c in self.res["cuts"]]
         for c, rc in zip(cuts, self.res["cuts"]):
             c.frame = 1 / FPS
-        expected = [cutplan.map_time(float(t), cuts) for t in range(30)]
+        muted = [(23.3, 23.6), (25.0, 26.5)]  # the mute segments in the review silence these clicks
+        expected = [cutplan.map_time(float(t), cuts) for t in range(30) if not any(a <= t <= b for a, b in muted)]
         expected = [e for e in expected if e is not None]
         # every expected click (away from fades) is found within 25 ms
         for e in expected:
@@ -386,9 +445,11 @@ class TestRenderSynthetic(unittest.TestCase):
         srt = self.out.with_suffix(".srt").read_text(encoding="utf-8")
         cuts = self.res["cuts"]
         shift = (cuts[0]["end"] - cuts[0]["start"]) - cuts[0]["card_s"] + (cuts[1]["end"] - cuts[1]["start"])
-        t = 21.0 - shift
-        stamp = f"{int(t // 60):02d}:{t % 60:06.3f}".replace(".", ",")
-        self.assertIn(stamp, srt)
+        for orig, text in ((21.0, "after"), (23.0, "What the *****?"), (25.0, "[...]")):
+            t = orig - shift
+            stamp = f"{int(t // 60):02d}:{t % 60:06.3f}".replace(".", ",")
+            self.assertRegex(srt, re.escape(stamp) + r" --> [0-9:,]+\n" + re.escape(text) + "\n")
+        self.assertNotIn("fuck", srt)
 
 
 if __name__ == "__main__":

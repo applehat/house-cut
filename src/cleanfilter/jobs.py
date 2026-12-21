@@ -85,6 +85,8 @@ class Job:
     error: str | None = None
     plex_scan: bool = False
     expected_output: str | None = None
+    origin: str = "user"  # "user" | "auto" (started by the auto-analysis watcher)
+    reason: str | None = None  # why an automatic job was started, e.g. "new, rated R"
 
     def summary(self) -> dict[str, Any]:
         return {
@@ -101,6 +103,8 @@ class Job:
             "error": self.error,
             "result": self.result,
             "log_count": len(self.logs),
+            "origin": self.origin,
+            "reason": self.reason,
         }
 
     def detail(self) -> dict[str, Any]:
@@ -132,6 +136,8 @@ class JobQueue:
         options: dict[str, Any] | None = None,
         plex_scan: bool = False,
         expected_output: str | None = None,
+        origin: str = "user",
+        reason: str | None = None,
     ) -> Job:
         with self._lock:
             for jid in reversed(self._order):
@@ -149,6 +155,8 @@ class JobQueue:
                 options=options or {},
                 plex_scan=plex_scan,
                 expected_output=expected_output,
+                origin=origin,
+                reason=reason,
             )
             self._jobs[jid] = job
             self._order.append(jid)
@@ -167,6 +175,14 @@ class JobQueue:
         with self._lock:
             j = self._jobs.get(job_id)
             return j.detail() if j else None
+
+    def active_jobs(self, origin: str | None = None) -> list[dict[str, Any]]:
+        """Queued or running jobs, optionally only those started by `origin` ("user" / "auto")."""
+        with self._lock:
+            return [
+                j.summary() for j in self._jobs.values()
+                if j.status in ("queued", "running") and (origin is None or j.origin == origin)
+            ]
 
     def active_for_video(self, video_id: str) -> dict[str, Any] | None:
         with self._lock:
@@ -233,6 +249,9 @@ class JobQueue:
                 if line.startswith("[scenes"):
                     self._scenes_progress(job, line)
                     return
+                if line.startswith("[crude] "):
+                    self._crude_progress(job, line)
+                    return
                 if "[profanity]" in low:
                     job.stage = "profanity done"
                     job.progress = max(job.progress, 55.0)
@@ -257,6 +276,23 @@ class JobQueue:
                 elif "[render]" in line.lower():
                     job.stage = "finalizing"
                     job.progress = max(job.progress, 98.0)
+
+    @staticmethod
+    def _crude_progress(job: Job, line: str) -> None:
+        """Stage for crude.detect lines (optional, seconds long; runs before writing the review)."""
+        rest = line[len("[crude] "):]
+        pct = re.search(r":\s*(\d+)%", rest)
+        if rest.startswith("downloading model"):
+            job.stage = "crude sentences (downloading model" + (f" {pct.group(1)}%" if pct else "") + ")"
+        elif rest.startswith("reading subtitles"):
+            job.stage = "crude sentences (reading subtitles)"
+        elif rest.startswith("scoring"):
+            job.stage = "crude sentences (" + rest + ")"
+        elif "crude-sentence segments" in rest:
+            job.stage = "crude sentences done"
+        else:
+            return
+        job.progress = max(job.progress, SCENES_BAND[1])
 
     @staticmethod
     def _scenes_progress(job: Job, line: str) -> None:

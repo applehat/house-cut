@@ -1,0 +1,157 @@
+# cleanfilter subtitle substitutions (used by the "clean" and "playful" subtitle styles)
+# ---------------------------------------------------------------
+# Format:
+#   word = replacement            one entry per line; case is matched to the subtitle
+#   phrase of words = replacement a phrase may include context words around a listed word
+#                                 ("what the fuck = what the heck"); longest phrase wins
+#   [clean]                       entries used by the "clean" style
+#   [playful]                     entries used by the "playful" style first; anything not listed
+#                                 there falls back to [clean]
+#   # comment
+#
+# Grammar: give the base word and the -s/-es/-ed/-er/-ers/-ing/-in' forms are derived
+# ("damn = darn" also turns "damned" into "darned"; "suck = stink" turns "sucking" into
+# "stinking"). Add an explicit line when the derived form reads badly ("fucked = messed").
+# Words with no entry (and no derivable base) are shown as ***** .
+# Matching ignores case and punctuation; apostrophes are dropped ("god's" == "gods").
+# Keep replacements free of words from your wordlist, or they would be flagged themselves.
+
+[clean]
+# --- phrases (context words included so the sentence still reads well)
+what the fuck = what the heck
+the fuck = the heck
+shut the fuck up = shut up
+fuck you = forget you
+fuck off = buzz off
+fuck it = forget it
+fuck me = oh, man
+fucked up = messed up
+fuck up = mess up
+fucking up = messing up
+fucks up = messes up
+what the shit = what the heck
+no shit = no kidding
+shitting me = kidding me
+shitting you = kidding you
+shitting on = pooping on
+shit in = poop in
+shit emoji = poop emoji
+# "shit" as a noun reads better as "stuff" than "shoot"
+this shit = this stuff
+that shit = that stuff
+the shit = the stuff
+some shit = some stuff
+my shit = my stuff
+your shit = your stuff
+his shit = his stuff
+her shit = her stuff
+our shit = our stuff
+their shit = their stuff
+piss off = buzz off
+pissed off = ticked off
+holy shit = holy cow
+holy fuck = holy cow
+holy crap = holy cow
+piece of shit = piece of junk
+son of a bitch = son of a gun
+sons of bitches = sons of guns
+kick ass = kick butt
+oh my god = oh my goodness
+my god = my gosh
+oh god = oh gosh
+good god = good grief
+dear god = dear me
+god almighty = good grief
+god damn = gosh darn
+god damn it = gosh darn it
+for gods sake = for goodness' sake
+gods sake = goodness' sake
+for christs sake = for Pete's sake
+christs sake = Pete's sake
+jesus christ = jeez
+oh jesus = oh jeez
+oh christ = oh jeez
+oh lord = oh boy
+
+# --- words
+fuck = heck
+fucking = freaking
+fuckin = freakin
+fucked = messed
+fucker = jerk
+motherfucker = jerk
+motherfucking = freaking
+motherfuckin = freakin
+clusterfuck = mess
+shit = shoot
+shitty = crummy
+shitting = pooping
+shithead = dummy
+dipshit = dummy
+bullshit = baloney
+bullshitting = kidding
+ass = butt
+asshole = jerk
+arse = butt
+arsehole = jerk
+jackass = jerk
+dumbass = dummy
+smartass = smart aleck
+badass = tough
+bitch = witch
+bitching = whining
+bitchy = cranky
+bastard = creep
+damn = darn
+dammit = darn it
+damnit = darn it
+goddamn = gosh darn
+goddamned = gosh darned
+goddammit = gosh darn it
+goddamnit = gosh darn it
+hell = heck
+crap = crud
+crappy = cruddy
+piss = pee
+pissed = ticked
+dick = jerk
+dickhead = jerk
+prick = jerk
+douchebag = jerk
+suck = stink
+sucked = stunk
+bollocks = nonsense
+omg = oh my goodness
+
+[playful]
+what the fuck = what the french toast
+the fuck = the fudge
+fuck you = fudge you
+fuck off = buzz off
+holy shit = holy guacamole
+holy fuck = holy guacamole
+holy crap = holy moly
+son of a bitch = son of a biscuit
+sons of bitches = sons of biscuits
+oh my god = oh my goodness gracious
+jesus christ = jumping jehoshaphat
+fuck = fudge
+motherfucker = mother-trucker
+motherfucking = mother-trucking
+fucker = fudger
+shit = shiitake
+shitty = shabby
+bullshit = bull-pucky
+asshole = butthead
+dick = dingus
+dickhead = dingus
+damn = dang
+dammit = dang it
+damnit = dang it
+goddammit = gosh dang it
+goddamnit = gosh dang it
+goddamn = gosh dang
+god damn = gosh dang
+god damn it = gosh dang it
+bitch = witch
+crap = crud

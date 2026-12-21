@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, devices, encoders, media, plex, review
+from . import __version__, autoanalyze, devices, encoders, media, plex, ratings as ratings_mod, review, subclean
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from .render import edition_output_path
@@ -178,6 +178,7 @@ class LibraryIndex:
         self._ordered_ids: list[str] = []
         self._libraries: list[str] = []
         self._last_scan: float = 0.0
+        self.rating_lookup: Any = None  # set by create_app: path -> ratings.RatingInfo (cache only)
 
     def _is_excluded(self, p: Path, root: Path | None = None) -> bool:
         # hidden files/folders inside the library only; the library root itself may live under a dot-dir
@@ -301,7 +302,13 @@ class LibraryIndex:
             "has_clean_edition": clean_path is not None,
             "clean_edition_path": clean_path,
             "active_job": jobs.active_for_video(item["id"]),
+            "rating": self._rating_fields(video),
         }
+
+    def _rating_fields(self, video: Path) -> dict[str, Any] | None:
+        if self.rating_lookup is None:
+            return None
+        return self.rating_lookup(video).to_dict()
 
     def list_items(
         self,
@@ -310,6 +317,7 @@ class LibraryIndex:
         q: str = "",
         library: str = "",
         status: str = "all",
+        rating: str = "",
     ) -> dict[str, Any]:
         self.ensure_scanned()
         with self._lock:
@@ -324,6 +332,8 @@ class LibraryIndex:
             if ql and ql not in it["name"].lower() and ql not in it["rel_path"].lower():
                 continue
             enriched = self.enrich(it, jobs)
+            if rating and not ratings_mod.matches_filter(enriched.get("rating"), rating):
+                continue
             if status == "has_clean" and not enriched["has_clean_edition"]:
                 continue
             elif status in ("none", "pending_review", "approved") and enriched["review_status"] != status:
@@ -343,6 +353,7 @@ class AnalyzeRequest(BaseModel):
     no_profanity: bool = False
     no_nudity: bool = False
     scenes: bool = False  # scene-level sex-scene detection (experimental)
+    crude: bool = False  # crude-sentence filter on transcript/subtitle lines (experimental)
     fps: float = 2.0
     threshold: float = 0.45
     policy: str = "auto"
@@ -378,8 +389,14 @@ class SegmentModel(BaseModel):
     reviewed: bool = False
 
 
+class SubtitleOptions(BaseModel):
+    # how muted words look in the clean edition's subtitles; None = the global default
+    style: str | None = None
+
+
 class ReviewUpdateRequest(BaseModel):
     segments: list[SegmentModel]
+    subtitles: SubtitleOptions | None = None  # omitted = leave the film's setting unchanged
 
 
 class ApproveRequest(BaseModel):
@@ -390,6 +407,25 @@ class SummaryRequest(BaseModel):
     segment_id: str | None = None
     start: float = Field(ge=0.0)
     end: float = Field(gt=0.0)
+
+
+# Auto-analysis settings (see the separate block in create_app)
+class AutoSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool | None = None
+    movie_threshold: str | None = None
+    tv_threshold: str | None = None
+    unknown_policy: str | None = None
+    libraries: list[str] | None = None
+    options: dict[str, Any] | None = None
+    quiet_enabled: bool | None = None
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    allow_during_user_job: bool | None = None
+
+class QueueExistingRequest(BaseModel):
+    confirm: bool = False
+    expected_count: int | None = None
 
 
 # ------------------------------------------------------------------ App factory
@@ -433,6 +469,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "whisper_backend_default": os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto",
             "plex_configured": plex.is_configured(),
             "summary_model": _summary_status(),
+            "subtitle_styles": list(subclean.STYLES),
+            "subtitle_style_default": subclean.default_style(),
         }
 
     # ---- bridge-card summaries (local model; weights downloaded on first use in the background)
@@ -489,8 +527,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         q: str = Query(default=""),
         library: str = Query(default=""),
         status: str = Query(default="all"),
+        rating: str = Query(default=""),
     ) -> dict[str, Any]:
-        return index.list_items(jobs, q=q, library=library, status=status)
+        return index.list_items(jobs, q=q, library=library, status=status, rating=rating)
 
     @app.post("/api/library/refresh")
     def api_library_refresh() -> dict[str, Any]:
@@ -555,6 +594,16 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
 
         changed = doc.get("segments") != new_segs
         doc["segments"] = new_segs
+        if body.subtitles is not None:
+            style = (body.subtitles.style or "").strip().lower() or None
+            if style is not None and style not in subclean.STYLES:
+                raise HTTPException(status_code=400, detail=f"Invalid subtitle style: {style!r}")
+            before = (doc.get("subtitles") or {}).get("style")
+            if style is None:
+                doc.pop("subtitles", None)
+            else:
+                doc["subtitles"] = {"style": style}
+            changed = changed or before != style
         if changed and doc.get("status") == "approved":
             doc["status"] = "pending_review"
             doc["approved_at"] = None
@@ -616,6 +665,21 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if res.get("stats"):
             out["seconds"] = res["stats"].get("total_s")
         return out
+
+    @app.get("/api/subtitles/preview")
+    def api_subtitle_preview(text: str = Query(..., max_length=200), style: str | None = None) -> dict[str, Any]:
+        """What a muted word/phrase looks like in the clean subtitles with the given style."""
+        from .wordlist import WordList
+        st = (style or subclean.default_style()).strip().lower()
+        if st not in subclean.STYLES:
+            raise HTTPException(status_code=400, detail=f"Invalid subtitle style: {st!r}")
+        try:
+            wl = WordList.load(wordlist_path(None), ["all"])
+        except (OSError, SystemExit):
+            wl = None
+        seg = {"start": 0.0, "end": 1.0, "action": "mute", "category": "profanity", "label": text}
+        cues, _ = subclean.clean_cues([{"start": 0.0, "end": 1.0, "text": text}], [seg], wl, st)
+        return {"style": st, "input": text, "text": cues[0]["text"] if cues else ""}
 
     @app.post("/api/review/{video_id}/approve")
     def api_approve_review(video_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
@@ -830,9 +894,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Job not found")
         return j
 
-    @app.post("/api/jobs/analyze")
-    def api_start_analyze(body: AnalyzeRequest) -> dict[str, Any]:
-        item = _require_video(body.video_id)
+    def _enqueue_analyze(body: AnalyzeRequest, item: dict[str, Any], origin: str = "user", reason: str | None = None):
         video: Path = item["path"]
         backend = (body.backend or os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto").strip().lower()
         if backend not in ("auto", "whispercpp", "faster-whisper"):
@@ -864,6 +926,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--no-nudity")
         if body.scenes:
             cmd.append("--scenes")
+        if body.crude:
+            cmd.append("--crude")
         if body.overwrite:
             cmd.append("--overwrite")
         if cfg.review_dir:
@@ -878,8 +942,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd=cmd,
             options=body.model_dump(),
             expected_output=str(review.review_path_for(video, cfg.review_dir)),
+            origin=origin,
+            reason=reason,
         )
-        return job.summary()
+        return job
+
+    @app.post("/api/jobs/analyze")
+    def api_start_analyze(body: AnalyzeRequest) -> dict[str, Any]:
+        item = _require_video(body.video_id)
+        return _enqueue_analyze(body, item).summary()
 
     @app.post("/api/jobs/render")
     def api_start_render(body: RenderRequest) -> dict[str, Any]:
@@ -932,6 +1003,66 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             item = _require_video(video_id)
             target = item["path"]
         return plex.trigger_scan(target)
+
+    # ---------------------------------------------------------- Auto-analysis and ratings (separate block)
+    # Logic lives in ratings.py and autoanalyze.py; these are thin endpoints. Off by default.
+    rating_svc = ratings_mod.RatingService(config_dir() / "ratings-cache.json")
+    index.rating_lookup = rating_svc.lookup
+
+    def _auto_enqueue(item: dict[str, Any], options: dict[str, Any], reason: str) -> dict[str, Any]:
+        opts = {k: v for k, v in options.items() if v is not None}
+        body = AnalyzeRequest(video_id=item["id"], **opts)
+        return _enqueue_analyze(body, item, origin="auto", reason=reason).summary()
+
+    auto = autoanalyze.AutoAnalyzer(
+        index=index, jobs=jobs, ratings=rating_svc, web_settings=cfg,
+        enqueue=_auto_enqueue, config_dir=config_dir(),
+    )
+    app.state.auto = auto
+    app.state.ratings = rating_svc
+    if os.environ.get("CLEANFILTER_AUTO_THREAD", "1") != "0":
+        auto.start()
+        if rating_svc.plex_available():  # warm the ratings cache without blocking startup
+            threading.Thread(target=rating_svc.refresh_plex, name="cleanfilter-ratings", daemon=True).start()
+
+    def _auto_payload() -> dict[str, Any]:
+        return {
+            "settings": auto.get_settings().to_dict(),
+            "status": auto.status(),
+            "scales": {"movie": ratings_mod.MOVIE_SCALE, "tv": ratings_mod.TV_SCALE},
+            "libraries": index.list_items(jobs)["libraries"],
+            "plex_configured": rating_svc.plex_available(),
+            "plex_age_seconds": rating_svc.plex_age(),
+            "plex_error": rating_svc.last_error,
+        }
+
+    @app.get("/api/auto")
+    def api_auto_get() -> dict[str, Any]:
+        return _auto_payload()
+
+    @app.put("/api/auto")
+    def api_auto_put(body: AutoSettingsPatch) -> dict[str, Any]:
+        try:
+            auto.update_settings(body.model_dump(exclude_none=True))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return _auto_payload()
+
+    @app.post("/api/auto/queue-existing")
+    def api_auto_queue_existing(body: QueueExistingRequest) -> dict[str, Any]:
+        """Library-wide: without confirm=true this only reports how many items it would queue."""
+        if not body.confirm:
+            prev = auto.preview_existing()
+            prev.pop("_paths", None)
+            return {"confirmed": False, **prev}
+        try:
+            return {"confirmed": True, **auto.queue_existing(body.expected_count)}
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+
+    @app.post("/api/ratings/refresh")
+    def api_ratings_refresh() -> dict[str, Any]:
+        return rating_svc.refresh_plex(force=True)
 
     # Branding assets (favicon, touch icon, header logo) from the static folder.
     def _static_asset(name: str, media_type: str):
