@@ -120,6 +120,46 @@ class DecideTests(unittest.TestCase):
         self.assertGreaterEqual(t.end, 20.8)
 
 
+class SteadyTests(unittest.TestCase):
+    """The steadiness check: the target's cue aligned in three differently cut windows per channel."""
+
+    def run_steady(self, spans):
+        calls = iter(spans)
+
+        def fake_ctc(audio, a, b, words, ch, log):
+            s, e, sc = next(calls)
+            return [align.AlignedWord(0, "oh", s - 0.4, s - 0.2, 0.99), align.AlignedWord(1, "fuck", s, e, sc),
+                    align.AlignedWord(2, "it", e + 0.1, e + 0.3, 0.99)]
+        old = C._ctc
+        C._ctc = fake_ctc
+        try:
+            return C._steady(T(), FakeAudio([]), None)
+        finally:
+            C._ctc = old
+
+    def test_runs_that_agree_make_a_steady_word(self):
+        st = self.run_steady([(11.00, 11.30, 0.2), (11.02, 11.31, 0.05), (11.01, 11.30, 0.1),
+                              (11.00, 11.29, 0.3), (11.03, 11.32, 0.2), (12.5, 12.8, 0.4)])
+        self.assertIsNotNone(st)
+        a, b, n, score = st
+        self.assertEqual(n, 5)
+        self.assertAlmostEqual(a, 11.00)
+        self.assertAlmostEqual(b, 11.32)
+        t = T()
+        C._make_steady(t, st)
+        self.assertEqual(t.timing, "steady")
+        self.assertAlmostEqual(t.start, 11.00 - C.STEADY_PAD, places=3)
+        self.assertAlmostEqual(t.end, 11.32 + C.STEADY_PAD, places=3)
+
+    def test_runs_that_wander_are_not_steady(self):
+        self.assertIsNone(self.run_steady([(11.0, 11.3, 0.5), (11.2, 11.5, 0.5), (10.6, 10.9, 0.5),
+                                           (11.0, 11.3, 0.5), (11.4, 11.6, 0.5), (11.0, 11.3, 0.5)]))
+
+    def test_agreeing_runs_with_no_score_are_not_trusted(self):
+        # a one-word cue aligned with near-zero scores lands somewhere consistently, but not on the word
+        self.assertIsNone(self.run_steady([(11.0, 11.3, 0.01)] * 6))
+
+
 class AlignmentTests(unittest.TestCase):
     def test_anchors_are_nearest_confident_neighbours_within_reach(self):
         res = [align.AlignedWord(0, "far", 1.0, 1.2, 0.99), align.AlignedWord(1, "near", 3.0, 3.2, 0.95),

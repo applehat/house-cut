@@ -21,6 +21,10 @@ the sentence. The close pass combines them:
 * the aligner's score for the listed word itself is often low (the model learnt on audiobooks, which
   have little swearing), but the ordinary words around it align with near certainty; a word that sits
   between two such *anchors* is *bracketed*: the whole gap between them is muted;
+* a word the aligner puts in the same place (within 60 ms) whichever way the window around its cue
+  is cut, on both channels, is *steady*, even when its score is low: against the truth set such a
+  place was right every time, also where the Whisper windows disagreed with it by a second or more
+  (the mute test sided with the aligner); the mute is that place plus a wider padding;
 * otherwise the word is not guessed at: the whole span where it could be (the cue's span with a
   margin, joined with every place any method put it, trimmed only at anchors every channel agrees
   on) is muted and marked, so the reviewer sees "could not pin down the word; muting the line".
@@ -51,10 +55,16 @@ CTC_OK = 0.50          # aligner score (mean per-letter probability) to trust an
 ANCHOR = 0.70          # a neighbouring word aligned at least this well bounds the listed word
 MAX_ANCHOR_GAP = 1.5   # ... when it is at most this far from it (s)
 MAX_BRACKET = 2.5      # longest gap between two anchors muted as "bracketed" (s)
-BRACKET_PAD = 0.04     # padding into the anchor words (s)
-AGREE_TOL = 0.40       # a Whisper window word this close to the aligned word supports it (s)
-PAD_BEFORE = 0.10      # padding around a pinned word (s), on top of the energy-refined edges
-PAD_AFTER = 0.15
+BRACKET_PAD = 0.10     # padding into the anchor words (s)
+AGREE_TOL = 1.0        # a Whisper window word this close to the aligned word supports it (s); short-window
+                       # Whisper word times are often 0.5-1 s off, the aligner's are not
+PAD_BEFORE = 0.20      # padding around a pinned word (s), on top of the energy-refined edges: the
+PAD_AFTER = 0.20       # aligner's edges were up to 0.19 s late / 0.16 s early against the truth set
+STEADY_RUNS = ((1.0, 1.0), (2.0, 0.5), (0.5, 2.0))  # cue window margins (before, after) for the steadiness check
+STEADY_AGREE = 0.06    # aligner runs whose edges are this close agree (s)
+STEADY_MIN = 5         # ... this many of the six (three windows x centre and mix) must agree
+STEADY_SCORE = 0.10    # ... and the best of them must score at least this
+STEADY_PAD = 0.25      # padding around a steady word (s)
 LINE_MARGIN = 0.50     # margin around a cue span for a whole-line mute (s)
 WIN_MARGIN_A = 4.0     # Whisper window A (centre channel): cue +- this much
 WIN_MARGIN_B = (1.5, 1.0)  # Whisper window B (full mix): cue - [0], cue + [1], offset-corrected
@@ -485,9 +495,49 @@ def locate(targets: list[Target], audio: FilmAudio, wl: WordList, *, backend: st
                 ev["whisper_long"] = [round(t.heard[0], 3), round(t.heard[1], 3)]
             t.evidence = ev
             _decide(t, als, wins, audio)
+            if t.timing == "line":
+                st = _steady(t, audio, log)
+                if st:
+                    ev["steady"] = [round(st[0], 3), round(st[1], 3), st[2], round(st[3], 3)]
+                    _make_steady(t, st)
     info["align_s"] = round(time.time() - t2, 1)
     info["elapsed_s"] = round(time.time() - t0, 1)
     return info
+
+
+def _steady(t: Target, audio: FilmAudio, log) -> tuple[float, float, int, float] | None:
+    """Align the target's own cue with three differently cut windows on each channel; when the runs
+    agree on the word's place, return (start, end, runs agreeing, best score)."""
+    if t.cue is None or t.cue_word is None:
+        return None
+    words = _cue_words(t.cue["text"])
+    a, b = t.expect
+    runs: list[Alignment] = []
+    for ma, mb in STEADY_RUNS:
+        for ch in (("fc", "mix") if audio.has_centre else ("mix",)):
+            res = _ctc(audio, max(0.0, a - ma), min(audio.duration, b + mb), words, ch, log)
+            al = _alignment(res, t.cue_word, t.n_words, ch)
+            if al:
+                runs.append(al)
+    best: list[Alignment] = []
+    for x in runs:
+        c = [y for y in runs if abs(y.start - x.start) <= STEADY_AGREE and abs(y.end - x.end) <= STEADY_AGREE]
+        if len(c) > len(best):
+            best = c
+    need = STEADY_MIN if audio.has_centre else STEADY_MIN // 2
+    score = max((y.score for y in best), default=0.0)
+    if len(best) < need or score < STEADY_SCORE:
+        return None
+    return min(y.start for y in best), max(y.end for y in best), len(best), score
+
+
+def _make_steady(t: Target, st: tuple[float, float, int, float]) -> None:
+    a, b, n, score = st
+    t.word = (round(a, 3), round(b, 3))
+    t.start, t.end = round(max(0.0, a - STEADY_PAD), 3), round(b + STEADY_PAD, 3)
+    t.timing = "steady"
+    t.reason = (f"word placed by the aligner in the same spot whichever way its line was cut "
+                f"({n} of {len(STEADY_RUNS) * 2} runs agree)")
 
 
 def _refine(audio: FilmAudio, a: float, b: float, lo: float, hi: float) -> tuple[float, float]:
@@ -581,7 +631,7 @@ def segments(targets: list[Target], dur: float | None = None) -> list[dict]:
         if t.start is None:
             continue
         end = min(t.end, dur) if dur else t.end
-        conf = {"pinned": 0.95, "bracketed": 0.9}.get(t.timing, 0.6)
+        conf = {"pinned": 0.95, "bracketed": 0.9, "steady": 0.85}.get(t.timing, 0.6)
         if t.timing == "unconfirmed":
             conf = 0.4
         s = {"start": t.start, "end": round(end, 3), "action": "mute", "reason": "profanity",
@@ -718,7 +768,7 @@ def merge_segments(segs: list[dict], gap: float = 0.05) -> list[dict]:
     its own timing), so the review can show and split them."""
     order = sorted(segs, key=lambda s: (s["start"], s["end"]))
     out: list[dict] = []
-    rank = {"run": 0, "line": 1, "unconfirmed": 2, "approximate": 3, "bracketed": 4, "pinned": 5}
+    rank = {"run": 0, "line": 1, "unconfirmed": 2, "approximate": 3, "steady": 4, "bracketed": 5, "pinned": 6}
     for s in order:
         if out and s.get("action") == out[-1].get("action") and s["start"] <= out[-1]["end"] + gap:
             m = out[-1]
