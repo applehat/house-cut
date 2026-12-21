@@ -19,6 +19,26 @@ from pathlib import Path
 import numpy as np
 
 from cleanfilter.closepass import FilmAudio
+from cleanfilter.wordlist import WordList, normalize
+
+
+def stars(text: str, wl: WordList) -> str:
+    """The forced cue as the default subtitle style shows it: listed words as *****."""
+    toks = text.split()
+    norm = [normalize(t) for t in toks]
+    i = 0
+    while i < len(toks):
+        m = wl.match_at(norm, i)
+        if m:
+            for k in range(i, i + m[0]):
+                core = normalize(toks[k])
+                lead = toks[k][:len(toks[k]) - len(toks[k].lstrip("-\"'(\u266a"))]
+                tail = toks[k][len(toks[k].rstrip("!?.,;:\"')")):]
+                toks[k] = lead + "*****" + tail if core else toks[k]
+            i += m[0]
+        else:
+            i += 1
+    return " ".join(toks)
 
 
 def fmt(t: float) -> str:
@@ -62,6 +82,7 @@ def main() -> None:
     doc = json.loads(Path(a.segments).read_text(encoding="utf-8"))
     segs = [s for s in doc["segments"] if s.get("action", "mute") == "mute"]
     ref = FilmAudio(Path(a.ref_mix))
+    wl = WordList.load(None, None)
     names = a.names.split(",") if a.names else None
     rows = []
     for k, t in enumerate(float(x) for x in a.times.split(",")):
@@ -74,7 +95,7 @@ def main() -> None:
         lg = lag(before, ref, s0)
         rel = [(round(ma - s0, 2), round(mb - s0, 2)) for ma, mb in mutes]
         notes = [s.get("timing_note") or s.get("timing") or "" for s in segs if float(s["end"]) > s0 and float(s["start"]) < s0 + 10]
-        texts = [s.get("line_text") for s in segs if s.get("run") and float(s["end"]) > s0 and float(s["start"]) < s0 + 10]
+        texts = [stars(s.get("line_text") or "", wl) for s in segs if s.get("run") and float(s["end"]) > s0 and float(s["start"]) < s0 + 10]
         if texts:
             srt = "".join(f"{i + 1}\n00:00:{max(0, ma - s0):06.3f} --> 00:00:{min(10, mb - s0):06.3f}\n{tx}\n\n".replace(".", ",")
                           for i, ((ma, mb), tx) in enumerate(zip([(float(s['start']), float(s['end'])) for s in segs
