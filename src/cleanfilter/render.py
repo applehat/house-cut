@@ -9,13 +9,15 @@ Cuts always re-encode; so does blur. Mutes only touch audio.
 Mutes use volume=enable='between(t,a,b)' on the ORIGINAL timeline (timestamps are
 shifted back inside each trimmed piece), or a bleep tone is mixed in.
 
-Subtitles: every embedded text stream and sidecar is retimed after cuts, cues
-inside cuts dropped, profanity masked, then embedded in the output MKV and
-written as sidecars named like the edition.
+Subtitles: every embedded text stream and sidecar is cleaned as the review says
+(subclean: muted words become *****, clean words or are removed; kept words stay;
+muted crude sentences become [...]), retimed after cuts, cues inside cuts dropped,
+then embedded in the output MKV and written as sidecars named like the edition.
 """
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -26,8 +28,15 @@ from pathlib import Path
 
 import numpy as np
 
-from . import encoders, media
+from . import cutplan, encoders, media
+from . import blur as blur_mod
 from .blur import BlurPlan
+
+# source pixel format -> (format with alpha for the blurred layer, overlay format)
+_ALPHA_FMT = {"yuv420p": ("yuva420p", "yuv420"), "yuvj420p": ("yuva420p", "yuv420"),
+              "yuv420p10le": ("yuva420p10le", "yuv420p10"), "yuv422p": ("yuva422p", "yuv422"),
+              "yuv422p10le": ("yuva422p10le", "yuv422p10"), "yuv444p": ("yuva444p", "yuv444"),
+              "yuv444p10le": ("yuva444p10le", "yuv444p10")}
 from .edl import load_segments
 from .segments import merge
 from . import subtitles as subs_mod
@@ -68,15 +77,105 @@ def in_ranges(t: float, ranges: list[dict]) -> bool:
     return any(r["start"] <= t < r["end"] for r in ranges)
 
 
-def build(video: Path, tmp_video: Path, mutes: list[dict], skips: list[dict], blur: bool, *,
+def _esc_path(p: str | Path) -> str:
+    """A file path as a filter option value (forward slashes, ':' escaped, single-quoted)."""
+    s = str(p).replace("\\", "/").replace("'", "")
+    return "'" + s.replace(":", "\\:") + "'"
+
+
+FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",          # Debian/Ubuntu (fonts-dejavu-core)
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/Library/Fonts/Arial.ttf",
+)
+
+
+def card_font() -> str | None:
+    import os
+    env = os.environ.get("CLEANFILTER_CARD_FONT")
+    for c in ([env] if env else []) + list(FONT_CANDIDATES):
+        if c and Path(c).is_file():
+            return c
+    return None
+
+
+def card_text_colour(transfer: str | None) -> str:
+    """Card text grey: about SDR reference white (~200 nits) on HDR, off-white on SDR.
+    PQ code 0.58 ~ 203 nits; HLG 0.75 ~ reference white."""
+    if transfer == "smpte2084":
+        return "0x949494"
+    if transfer == "arib-std-b67":
+        return "0xBFBFBF"
+    return "0xE6E6E6"
+
+
+def card_filter(cut: cutplan.Cut, vs: dict, fps: str, card_dir: Path, k: int) -> str:
+    """Video chain (a source) for one bridge card: black, the title and wrapped summary centred
+    in the source's size / pixel format / colour signalling, fading in and out."""
+    w, h = int(vs["width"]), int(vs["height"])
+    sar = str(vs.get("sample_aspect_ratio") or "1:1").replace(":", "/")
+    if sar in ("0/1", "N/A", "0/0"):
+        sar = "1/1"
+    pix = vs.get("pix_fmt") or "yuv420p"
+    nfr = cut.card_frames or max(1, int(round(cut.card_s * float(cutplan.parse_fps(fps) or 24))))
+    dur = nfr / (cutplan.parse_fps(fps) or 24)
+    # size text to the picture area inside letterbox bars: base it on the smaller of h and w*9/16
+    ref = min(h, w * 9 / 16)
+    t_size, b_size = int(ref * 0.070), int(ref * 0.056)
+    lines = [(cut.title, t_size)] + [(ln, b_size) for ln in cutplan.wrap_lines(cut.body, 38)]
+    heights = [int(sz * 1.45) for _, sz in lines]
+    heights[0] += int(b_size * 0.6)  # gap under the title
+    y = (h - sum(heights)) // 2
+    font = card_font()
+    colour = card_text_colour(vs.get("color_transfer"))
+    chain = [f"color=c=black:s={w}x{h}:r={fps}", f"trim=end_frame={nfr}", f"format={pix}", f"setsar={sar}"]
+    for i, ((text, size), lh) in enumerate(zip(lines, heights)):
+        tf = card_dir / f"card{k}_{i}.txt"
+        tf.write_text(text, encoding="utf-8")
+        opt = [f"textfile={_esc_path(tf)}", "expansion=none", f"fontsize={size}", f"fontcolor={colour}",
+               "x=(w-text_w)/2", f"y={y}"]
+        if font:
+            opt.insert(0, f"fontfile={_esc_path(font)}")
+        chain.append("drawtext=" + ":".join(opt))
+        y += lh
+    f = min(cutplan.CARD_FADE_S, dur / 3)
+    chain += [f"fade=t=in:st=0:d={f:.3f}", f"fade=t=out:st={dur - f:.3f}:d={f:.3f}"]
+    params = []
+    for key, val in (("color_primaries", vs.get("color_primaries")), ("color_trc", vs.get("color_transfer")),
+                     ("colorspace", vs.get("color_space")), ("range", vs.get("color_range"))):
+        if val and val not in ("unknown", "reserved"):
+            params.append(f"{key}={val}")
+    if params:
+        chain.append("setparams=" + ":".join(params))
+    return ",".join(chain)
+
+
+def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: bool, *,
           enc: dict, bleep: bool = False, bleep_freq: int = 1000, bleep_level: float = 0.25,
-          container: str = ".mkv") -> tuple[list[str], dict, dict]:
-    """Build the main ffmpeg command. Returns (cmd, notes, pipe_info)."""
+          container: str = ".mkv", card_dir: Path | None = None, hard_cuts: bool = False,
+          blur_plan: BlurPlan | None = None, blur_method: str = "gaussian", blur_strength: float = 1.0,
+          blur_margin: float = 0.15) -> tuple[list[str], dict, dict]:
+    """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
+
+    cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
+    are treated as plain cuts. hard_cuts=True reproduces the old hard splice (no fades/cards)."""
     info = media.probe(video)
     vs = [s for s in info["streams"] if s["codec_type"] == "video"
           and not s.get("disposition", {}).get("attached_pic")][0]
     astreams = [s for s in info["streams"] if s["codec_type"] == "audio"]
     dur = float(info["format"].get("duration") or media.duration(video))
+    fps = vs.get("avg_frame_rate") if cutplan.parse_fps(vs.get("avg_frame_rate")) else vs.get("r_frame_rate")
+    if not cutplan.parse_fps(fps):
+        fps = "24"
+    cuts = [c if isinstance(c, cutplan.Cut) else cutplan.Cut(float(c["start"]), float(c["end"]), "plain")
+            for c in cuts]
+    if hard_cuts:
+        for c in cuts:
+            c.treatment = "plain"
     na = len(astreams)
     mute_needed = bool(mutes) and na > 0
     expr = _mute_expr(mutes) if mutes else None
@@ -87,25 +186,35 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], skips: list[dict], bl
     fc: list[str] = []
 
     if blur:
-        # input 0: raw frames from our OpenCV pass; input 1: original (audio)
+        # input 0: the original (decoded, blurred and encoded by ffmpeg itself, so bit depth,
+        # colour tags and HDR side data are kept as on the cut-only route); input 1: a small
+        # greyscale mask per frame from blur.mask_frame (every frame of the original timeline)
         w, h = int(vs["width"]), int(vs["height"])
-        fps = vs.get("avg_frame_rate") or vs.get("r_frame_rate") or "24"
-        cmd += ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", fps, "-i", "-",
-                "-i", str(video)]
-        vin, ain = "0:v", "1"
-        pipe = {"width": w, "height": h, "fps": fps}
-        notes["video"] = f"re-encode (region blur{', cuts' if skips else ''}) with {enc['encoder']}"
+        mw, mh = blur_mod.mask_size(w, h)
+        cmd += encoders.input_args(enc)
+        cmd += ["-i", str(video), "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{mw}x{mh}", "-r", fps, "-i", "-"]
+        ain = "0"
+        start = float(vs.get("start_time") or 0.0)
+        pix = vs.get("pix_fmt") or "yuv420p"
+        afmt, ofmt = _ALPHA_FMT.get(pix, ("yuva444p", "auto"))
+        depth = 10 if "10" in pix else 12 if "12" in pix else 8
+        gray = {8: "gray", 10: "gray10le", 12: "gray12le"}[depth]
+        segs = (blur_plan.segs if blur_plan is not None else [])
+        chain = ",".join(blur_mod.segment_filter(sg, w, h, blur_method, blur_strength, blur_margin) for sg in segs) or "null"
+        en = "+".join(f"between(t,{float(sg['start']):.3f},{float(sg['end']):.3f})" for sg in segs) or "0"
+        fc.append("[0:v:0]split[vbase][vbl0]")
+        fc.append(f"[vbl0]{chain},format={afmt}[vbl1]")
+        fc.append(f"[1:v]setpts=PTS+{start:.6f}/TB,scale={w}:{h}:flags=bilinear,format={gray}[vmask]")
+        fc.append("[vbl1][vmask]alphamerge[vbla]")
+        fc.append(f"[vbase][vbla]overlay=format={ofmt}:eof_action=pass:enable='{en}'[vblur]")
+        vin = "vblur"
+        pipe = {"width": w, "height": h, "fps": fps, "mask_w": mw, "mask_h": mh, "start": start, "dur": dur}
+        notes["video"] = f"re-encode (region blur{', cuts' if cuts else ''}) with {enc['encoder']}"
     else:
-        cmd += encoders.input_args(enc) if (skips) else []
+        cmd += encoders.input_args(enc) if cuts else []
         cmd += ["-i", str(video)]
         vin, ain = "0:v:0", "0"
-        notes["video"] = f"re-encode (frame-accurate cuts) with {enc['encoder']}" if skips else "copy"
-
-    if blur:
-        cmd_pre = encoders.input_args(enc)
-        # vaapi device must precede inputs; simplest is to insert at start
-        if cmd_pre:
-            cmd = cmd[:6] + cmd_pre + cmd[6:]
+        notes["video"] = f"re-encode (frame-accurate cuts) with {enc['encoder']}" if cuts else "copy"
 
     sine_idx = None
     if bleep and mute_needed:
@@ -113,44 +222,105 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], skips: list[dict], bl
         cmd += ["-f", "lavfi", "-i", f"sine=frequency={bleep_freq}:sample_rate=48000"]
 
     a_out: list[str] = []
-    if skips:
-        kept = kept_ranges(skips, dur)
-        n = len(kept)
-        if n == 0:
-            raise SystemExit("Skip ranges cover the whole video")
-        if not blur:
-            if n > 1:
-                fc.append(f"[{vin}]split={n}" + "".join(f"[vs{i}]" for i in range(n)))
-            for i, (a, b) in enumerate(kept):
-                src = f"[vs{i}]" if n > 1 else f"[{vin}]"
-                fc.append(f"{src}trim=start={a:.3f}:end={b:.3f},setpts=PTS-STARTPTS[v{i}]")
-        if n > 1:
-            for ai in range(na):
-                fc.append(f"[{ain}:a:{ai}]asplit={n}" + "".join(f"[as{ai}_{i}]" for i in range(n)))
-        for i, (a, b) in enumerate(kept):
-            for ai in range(na):
-                src = f"[as{ai}_{i}]" if n > 1 else f"[{ain}:a:{ai}]"
-                chain = f"{src}atrim=start={a:.3f}:end={b:.3f},asetpts=PTS-STARTPTS"
-                if mute_needed:
-                    chain += (f",asetpts=PTS+{a:.3f}/TB,volume=enable='{expr}':volume=0,"
-                              f"asetpts=PTS-STARTPTS")
-                fc.append(chain + f"[p{ai}_{i}]")
-        if n > 1:
-            if blur:
-                seq = "".join("".join(f"[p{ai}_{i}]" for ai in range(na)) for i in range(n))
-                if na:
-                    fc.append(seq + f"concat=n={n}:v=0:a={na}" + "".join(f"[am{ai}]" for ai in range(na)))
-            else:
-                seq = "".join(f"[v{i}]" + "".join(f"[p{ai}_{i}]" for ai in range(na)) for i in range(n))
-                fc.append(seq + f"concat=n={n}:v=1:a={na}[vout]" + "".join(f"[am{ai}]" for ai in range(na)))
+    if cuts:
+        if hard_cuts:
+            items = [cutplan.Item("piece", a, b) for a, b in cutplan.kept_pieces(cuts, dur)]
+            if not items:
+                raise SystemExit("Skip ranges cover the whole video")
         else:
-            if not blur:
-                fc.append("[v0]null[vout]")
-            for ai in range(na):
-                fc.append(f"[p{ai}_0]anull[am{ai}]")
+            try:
+                items = cutplan.timeline(cuts, dur)
+            except ValueError:
+                raise SystemExit("Skip ranges cover the whole video")
+        pieces = [it for it in items if it.kind == "piece"]
+        n = len(pieces)
+        fr = cutplan.parse_fps(fps)
+        half = 0.5 / fr if fr else 0.0
+        # ---- video: trim each kept piece (frame-grid midpoints so each piece has exactly
+        # round((b - a) * fps) frames), fade, and generate the cards
+        if n > 1:
+            fc.append(f"[{vin}]split={n}" + "".join(f"[vs{i}]" for i in range(n)))
+        vlabels: list[str] = []
+        pi = ci = 0
+        for it in items:
+            if it.kind == "piece":
+                src = f"[vs{pi}]" if n > 1 else f"[{vin}]"
+                # trim (generous, for an early end of stream) + select (exact, pts-based): some
+                # ffmpeg builds drop a frame in trim when pts + duration passes the end, and only
+                # some inputs (the blur pipe) carry frame durations
+                first, last = it.start <= 0, it.end >= dur - 1e-3
+                a = it.start - half
+                b = it.end - half
+                chain = f"{src}trim=start={0.0 if first else max(0.0, a - 2 * half):.6f}"
+                chain += f":end={dur + 1.0 if last else b + 4 * half:.6f}"
+                conds = ([] if first else [f"gte(t,{a:.6f})"]) + ([] if last else [f"lt(t,{b:.6f})"])
+                if conds:
+                    chain += ",select='" + "*".join(conds) + "'"
+                chain += ",setpts=PTS-STARTPTS"
+                if it.fade_in:
+                    chain += f",fade=t=in:st=0:d={it.fade_in:.3f}"
+                if it.fade_out:
+                    chain += f",fade=t=out:st={it.length - it.fade_out:.3f}:d={it.fade_out:.3f}"
+                fc.append(chain + f"[v{pi}]")
+                vlabels.append(f"[v{pi}]")
+                pi += 1
+            else:
+                fc.append(card_filter(it.cut, vs, fps, card_dir or Path(tempfile.gettempdir()), ci) + f"[c{ci}]")
+                vlabels.append(f"[c{ci}]")
+                ci += 1
+        if len(vlabels) > 1:
+            fc.append("".join(vlabels) + f"concat=n={len(vlabels)}:v=1:a=0[vout]")
+        else:
+            fc.append(f"{vlabels[0]}null[vout]")
+        # ---- audio, per stream: trim (reaching XFADE/2 into the cut at plain joins), mutes on
+        # the original timeline, fades; then join: crossfade at plain joins, silence for cards
+        for ai in range(na):
+            st = astreams[ai]
+            sr = int(st.get("sample_rate") or 48000)
+            layout = st.get("channel_layout") or f"{int(st.get('channels') or 2)}c"
+            if n > 1:
+                fc.append(f"[{ain}:a:{ai}]asplit={n}" + "".join(f"[as{ai}_{i}]" for i in range(n)))
+            labels: list[tuple[str, cutplan.Item]] = []
+            pi = ci = 0
+            for it in items:
+                if it.kind == "piece":
+                    src = f"[as{ai}_{pi}]" if n > 1 else f"[{ain}:a:{ai}]"
+                    a0 = it.start - it.a_ext_start
+                    b0 = it.end + it.a_ext_end
+                    end_opt = f":end={b0:.6f}" if it.end < dur - 1e-3 else ""
+                    chain = f"{src}atrim=start={a0:.6f}{end_opt},asetpts=PTS-STARTPTS"
+                    if mute_needed:
+                        chain += (f",asetpts=PTS+{a0:.6f}/TB,volume=enable='{expr}':volume=0,"
+                                  f"asetpts=PTS-STARTPTS")
+                    if it.afade_in:
+                        chain += f",afade=t=in:st={it.a_ext_start:.6f}:d={it.afade_in:.3f}"
+                    if it.afade_out:
+                        chain += f",afade=t=out:st={it.length + it.a_ext_start - it.afade_out:.6f}:d={it.afade_out:.3f}"
+                    lab = f"[p{ai}_{pi}]"
+                    pi += 1
+                else:
+                    nsamp = int(round(it.cut.card_frames / fr * sr)) if (fr and it.cut.card_frames) else int(round(it.card_s * sr))
+                    lab = f"[ac{ai}_{ci}]"
+                    fc.append(f"anullsrc=channel_layout={layout}:sample_rate={sr},atrim=end_sample={nsamp}{lab}")
+                    ci += 1
+                    labels.append((lab, it))
+                    continue
+                fc.append(chain + lab)
+                labels.append((lab, it))
+            cur, cur_it = labels[0]
+            for j, (lab, it) in enumerate(labels[1:], 1):
+                out = f"[j{ai}_{j}]"
+                if cur_it.kind == "piece" and it.kind == "piece" and cur_it.xfade_next > 0:
+                    fc.append(f"{cur}{lab}acrossfade=d={cur_it.xfade_next:.6f}:c1=tri:c2=tri{out}")
+                else:
+                    fc.append(f"{cur}{lab}concat=n=2:v=0:a=1{out}")
+                cur, cur_it = out, it
+            fc.append(f"{cur}anull[am{ai}]")
         a_out = [f"[am{ai}]" for ai in range(na)]
         notes["audio"] = "re-encode" if na else "none"
-        notes["kept_ranges"] = [(round(a, 3), round(b, 3)) for a, b in kept]
+        notes["kept_ranges"] = [(round(p.start, 3), round(p.end, 3)) for p in pieces]
+        notes["cards"] = sum(1 for it in items if it.kind == "card")
+        notes["expected_duration"] = round(cutplan.output_duration(items), 3)
     elif mute_needed:
         for ai in range(na):
             fc.append(f"[{ain}:a:{ai}]volume=enable='{expr}':volume=0[am{ai}]")
@@ -160,27 +330,27 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], skips: list[dict], bl
         notes["audio"] = "copy" if na else "none"
 
     if sine_idx is not None:
+        # the tone is laid on the OUTPUT timeline: mutes mapped through the cuts and cards
+        out_mutes = cutplan.map_ranges(mutes, cuts) if cuts else mutes
+        oexpr = _mute_expr(out_mutes) if out_mutes else "0"
         fc.append((f"[{sine_idx}:a]asplit={na}" + "".join(f"[bs{ai}]" for ai in range(na))) if na > 1
                   else f"[{sine_idx}:a]anull[bs0]")
         outs = []
         for ai in range(na):
-            tone = f"[bs{ai}]volume=enable='{expr}':volume={bleep_level},volume=enable='not({expr})':volume=0"
-            if skips:
-                tone += "".join(f",aselect='not(between(t,{s['start']:.3f},{s['end']:.3f}))'" for s in skips)
-                tone += ",asetpts=N/SR/TB"
+            tone = f"[bs{ai}]volume=enable='{oexpr}':volume={bleep_level},volume=enable='not({oexpr})':volume=0"
             fc.append(tone + f"[bl{ai}]")
             fc.append(f"{a_out[ai]}[bl{ai}]amix=inputs=2:duration=first:normalize=0[ab{ai}]")
             outs.append(f"[ab{ai}]")
         a_out = outs
         notes["bleep"] = True
 
-    reencode_video = bool(skips or blur)
+    reencode_video = bool(cuts or blur)
     if reencode_video and enc["pre_filters"]:
-        src = "[vout]" if (skips and not blur) else f"[{vin}]"
+        src = "[vout]" if cuts else f"[{vin}]"
         fc.append(src + ",".join(enc["pre_filters"]) + "[vhw]")
         vmap = "[vhw]"
     else:
-        vmap = "[vout]" if (skips and not blur) else vin
+        vmap = "[vout]" if cuts else (f"[{vin}]" if blur else vin)
 
     if fc:
         cmd += ["-filter_complex", ";".join(fc)]
@@ -194,7 +364,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], skips: list[dict], bl
     cmd += ["-map_metadata", f"{ain}"]
     if reencode_video:
         cmd += ["-c:v", enc["encoder"], *enc["args"]]
-        if skips:
+        if cuts:
             cmd += ["-map_chapters", "-1"]
     else:
         cmd += ["-c:v", "copy"]
@@ -207,24 +377,21 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], skips: list[dict], bl
     return cmd, notes, pipe
 
 
-def _blur_pipe(video: Path, proc: subprocess.Popen, plan: BlurPlan, skips: list[dict],
-               method: str, strength: float) -> int:
-    """Decode original frames, drop cut frames, blur, write to encoder stdin."""
-    import av
+def _mask_pipe(proc: subprocess.Popen, plan: BlurPlan, pipe: dict) -> int:
+    """Write one blur mask per frame of the original timeline to ffmpeg's stdin."""
+    fps = cutplan.parse_fps(pipe["fps"]) or 24.0
+    mw, mh, start = pipe["mask_w"], pipe["mask_h"], pipe["start"]
+    zero = bytes(mw * mh)
+    n_frames = int(math.ceil(pipe["dur"] * fps)) + int(math.ceil(2 * fps))  # a little extra; ffmpeg stops reading
     n = 0
-    with av.open(str(video)) as c:
-        st = c.streams.video[0]
-        tb = st.time_base
-        for frame in c.decode(st):
-            t = float(frame.pts * tb) if frame.pts is not None else float(frame.time or 0)
-            if skips and in_ranges(t, skips):
-                continue
-            img = frame.to_ndarray(format="bgr24")
-            if plan.active:
-                img = plan.apply(np.ascontiguousarray(img), t, method, strength)
-            proc.stdin.write(img.tobytes())
+    try:
+        for k in range(n_frames):
+            m = blur_mod.mask_frame(plan, start + k / fps, mw, mh)
+            proc.stdin.write(zero if m is None else m.tobytes())
             n += 1
-    proc.stdin.close()
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass  # ffmpeg finished (or failed; its exit code tells)
     return n
 
 
@@ -234,12 +401,17 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            blur_method: str = "gaussian", blur_strength: float = 1.0, blur_boxes: str = "interpolate",
            blur_margin: float = 0.15, subtitles: bool = True, sidecar: bool = True,
            mask_subs: bool = True, wordlist: str | None = None, tiers: list[str] | None = None, force_unapproved: bool = False,
+           hard_cuts: bool = False, snap: bool = True,
+           subtitle_style: str | None = None, substitutions: str | None = None,
            log=sys.stderr) -> dict:
+    """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
+    snap=False: keep cut edges exactly where the review put them (fades and cards still apply)."""
     video = Path(video)
     from . import review as review_mod
     from .segments import read_json
     edl_p = Path(edl)
     review_status = None
+    doc = None
     if edl_p.suffix.lower() == ".json":
         doc = read_json(edl_p)
         if doc.get("schema") == review_mod.SCHEMA:
@@ -253,6 +425,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                     "Review it, then run: cleanfilter approve <review.json>  (or pass --force to override)")
             segs = review_mod.to_render_segments(doc)
         else:
+            doc = None
             if not force_unapproved and not dry_run:
                 raise SystemExit("Refusing to render from a detector JSON that is not a review file; "
                                  "run 'cleanfilter analyze' first, or pass --force.")
@@ -263,7 +436,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                              "review JSON, or pass --force.")
         segs = load_segments(edl)
     mutes = merge([dict(s) for s in segs if s["action"] == "mute"], gap=0.0)
-    skips = merge([{"start": s["start"], "end": s["end"], "action": "skip"} for s in segs if s["action"] == "skip"], gap=0.0)
+    cut_segs = [s for s in segs if s["action"] == "skip"]
+    skips = merge([{"start": s["start"], "end": s["end"], "action": "skip"} for s in cut_segs], gap=0.0)
     blurs = [s for s in segs if s["action"] == "blur"]
     out = Path(out) if out else edition_output_path(video, edition, Path(out_dir) if out_dir else None, ext)
     if out.resolve() == video.resolve():
@@ -275,11 +449,51 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
     vcodec = next(s["codec_name"] for s in info["streams"] if s["codec_type"] == "video")
     enc = encoders.choose(vcodec, encoder, out_codec) if (skips or blurs) else {"encoder": "copy", "hw": False, "pre_filters": []}
 
-    with tempfile.TemporaryDirectory(prefix="cleanfilter-", dir=str(out.parent) if out.parent.exists() else None) as td:
+    # ---- plan the cuts: snap edges to shot boundaries / dialogue gaps, treatments, frame grid
+    sub_sources = sub_skipped = None
+    if subtitles and not dry_run:
+        sub_sources, sub_skipped = subs_mod.collect_sources(video)
+    cuts: list[cutplan.Cut] = []
+    plan_info: dict = {}
+    if skips:
+        dur = float(info["format"].get("duration") or media.duration(video))
+        vs0 = next(s for s in info["streams"] if s["codec_type"] == "video")
+        fps = cutplan.parse_fps(vs0.get("avg_frame_rate")) or cutplan.parse_fps(vs0.get("r_frame_rate"))
+        speech: list = []
+        bounds: list = []
+        if snap and not hard_cuts:
+            transcript = (doc or {}).get("transcript") or []
+            if transcript:
+                speech, plan_info["speech_source"] = cutplan.speech_from_cues(transcript), "transcript"
+            elif sub_sources:
+                full = [x for x in sub_sources if not x.get("forced")] or sub_sources
+                best = max(full, key=lambda x: len(x["cues"]))
+                speech, plan_info["speech_source"] = cutplan.speech_from_cues(best["cues"]), best["origin"]
+            if not dry_run:
+                t_snap = time.time()
+                edges = sorted({e for s in skips for e in (float(s["start"]), float(s["end"]))})
+                bounds = cutplan.probe_all_bounds(str(video), edges,
+                                                  threshold=cutplan.scene_threshold(vs0.get("color_transfer")))
+                plan_info["shot_probe_s"] = round(time.time() - t_snap, 2)
+                plan_info["shot_bounds_found"] = len(bounds)
+        cuts = cutplan.plan(cut_segs, dur, bounds, speech, snap=snap and not hard_cuts)
+        cuts = cutplan.quantize(cuts, fps, dur)
+        if hard_cuts:
+            for c in cuts:
+                c.treatment = "plain"
+        plan_info["cuts"] = [c.as_dict() for c in cuts]
+        plan_info["mode"] = "hard" if hard_cuts else "gentle"
+
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-", dir=str(out.parent) if out.parent.exists() else None) as td, \
+            tempfile.TemporaryDirectory(prefix="cleanfilter-cards-") as card_td:
         tdp = Path(td)
         tmp_video = tdp / f"main{ext}"
-        cmd, notes, pipe = build(video, tmp_video, mutes, skips, bool(blurs), enc=enc, bleep=bleep,
-                                 container=ext)
+        plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin) if blurs else None
+        cmd, notes, pipe = build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
+                                 container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
+                                 blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
+                                 blur_margin=blur_margin)
+        notes.update(plan_info)
         pretty = "ffmpeg " + " ".join(shlex.quote(c) for c in cmd[1:])
         if dry_run:
             return {"command": pretty, "notes": notes, "output": str(out), "encoder": enc["encoder"]}
@@ -287,16 +501,12 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         t0 = time.time()
         print(pretty, file=log)
         if blurs:
-            plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin)
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-            try:
-                frames = _blur_pipe(video, proc, plan, skips, blur_method, blur_strength)
-            except BrokenPipeError:
-                frames = -1
+            frames = _mask_pipe(proc, plan, pipe)
             rc = proc.wait()
             if rc != 0:
                 raise SystemExit(f"ffmpeg failed with code {rc}")
-            notes["frames_written"] = frames
+            notes["mask_frames_written"] = frames
             if any(not s.get("samples") for s in blurs):
                 notes["blur_warning"] = "some blur segments had no boxes (e.g. from an .edl); those ranges were fully blurred"
         else:
@@ -308,9 +518,23 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         sub_files: list[tuple[Path, dict]] = []
         skipped_subs: list[dict] = []
         if subtitles:
-            wl = WordList.load(wordlist, tiers if tiers is not None else DEFAULT_TIERS) if mask_subs else None
-            sources, skipped_subs = subs_mod.process_sources(video, skips, wl, mask_subs)
+            from . import subclean
+            # tiers: explicit > the tiers the film was analysed with > default
+            wl_tiers = tiers if tiers is not None else (((doc or {}).get("analysis") or {}).get("tiers") or DEFAULT_TIERS)
+            wl = WordList.load(wordlist, wl_tiers) if mask_subs else None
+            style = subclean.style_for(doc, subtitle_style)
+            smap = subclean.SubstitutionMap.load(substitutions) if style in ("clean", "playful") else None
+            # Cleaning runs on the original timeline: review segments incl. "keep" decide which
+            # subtitle words are cleaned. Retiming comes after, with the cuts as removed ranges plus
+            # the card time inserted at each (bridge cards add time back).
+            sub_segs = doc.get("segments", []) if doc is not None else segs
+            sources, skipped_subs = subs_mod.process_sources(video, cutplan.retime_cuts(cuts), wl, mask_subs,
+                                                             segments=sub_segs, style=style, subs_map=smap,
+                                                             sources=(sub_sources, sub_skipped))
             for i, src in enumerate(sources):
+                if not src["cues"]:  # an empty track (e.g. a forced track with nothing left) cannot be muxed
+                    skipped_subs.append({"origin": src["origin"], "reason": "no cues left after cuts"})
+                    continue
                 p = tdp / f"sub{i}.srt"
                 p.write_text(subs_mod.write_srt(src["cues"]), encoding="utf-8")
                 sub_files.append((p, src))
@@ -355,6 +579,6 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
 
     return {"review_status": review_status, "output": str(out), "mutes": len(mutes), "skips": len(skips), "blurs": len(blurs),
             "encoder": enc["encoder"], "elapsed_s": round(el, 2), "main_pass_s": round(t_main, 2),
-            "notes": notes, "command": pretty, "subtitles": sub_report,
+            "notes": notes, "command": pretty, "subtitles": sub_report, "cuts": plan_info.get("cuts", []),
             "subtitles_skipped": skipped_subs, "sidecars": sidecar_paths,
             "output_duration": round(media.duration(out), 3)}

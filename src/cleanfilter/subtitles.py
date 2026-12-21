@@ -1,7 +1,7 @@
 """Subtitle handling for rendered editions.
 
 * collect embedded text subtitle streams and sidecar .srt/.vtt files
-* mask profane words/phrases with ***
+* clean profane words/phrases as the review says (subclean: *****, clean words, removal)
 * drop cues that fall inside cut ranges, clip cues that partly overlap a cut,
   and retime the rest onto the cut timeline
 * write SRT (for embedding in the MKV and as sidecars named like the edition)
@@ -161,11 +161,15 @@ def mask_text(text: str, wl: WordList, mask_char: str = "*") -> tuple[str, int]:
 
 # ---------------------------------------------------------------- retiming
 def removed_before(t: float, cuts: list[dict]) -> float:
+    """Net seconds removed before t: cut time minus any time inserted at a cut ("insert", e.g. a
+    bridge card), counted once t is at or past the end of that cut."""
     r = 0.0
     for c in cuts:
         if c["start"] >= t:
             break
         r += min(t, c["end"]) - c["start"]
+        if t >= c["end"]:
+            r -= float(c.get("insert") or 0.0)
     return r
 
 
@@ -207,15 +211,27 @@ def retime_cues(cues: list[dict], cuts: list[dict], min_dur: float = 0.3) -> tup
     return out, stats
 
 
-def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bool = True) -> tuple[list[dict], list[dict]]:
-    sources, skipped = collect_sources(video)
+def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bool = True,
+                    segments: list[dict] | None = None, style: str = "stars",
+                    subs_map=None, sources: tuple | None = None) -> tuple[list[dict], list[dict]]:
+    """Collect text subtitle tracks, clean them as the review says (see subclean), then retime.
+
+    segments are the review segments (including "keep" ones) on the original timeline; cleaning
+    happens before retiming so subtitle and segment times are comparable. cuts may carry an
+    "insert" (bridge-card seconds added back at that cut, see cutplan.retime_cuts).
+    sources: (sources, skipped) from an earlier collect_sources() call, to avoid reading again.
+    """
+    from .subclean import Cleaner
+    sources, skipped = sources if sources and sources[0] is not None else collect_sources(video)
+    cleaner = Cleaner(segments or [], wl, style, subs_map) if mask else None
     for src in sources:
-        cues, st = retime_cues(src["cues"], cuts)
-        masked = 0
-        if mask and wl is not None:
-            for c in cues:
-                c["text"], n = mask_text(c["text"], wl)
-                masked += n
+        n_in = len(src["cues"])
+        clean_stats: dict = {}
+        cues = src["cues"]
+        if cleaner is not None:
+            cues, clean_stats = cleaner.clean(cues)
+        cues, st = retime_cues(cues, cuts)
         src["cues"] = cues
-        src["stats"] = {"input_cues": len(src["cues"]) + st["dropped_in_cut"], **st, "masked_words": masked}
+        src["stats"] = {"input_cues": n_in, **st, "masked_words": clean_stats.get("masked_words", 0),
+                        **{k: v for k, v in clean_stats.items() if k != "masked_words"}}
     return sources, skipped

@@ -1,6 +1,6 @@
 # Roadmap and handoff notes
 
-Status as of Dec 20, 2026. This is the source of truth for remaining work, so read it before changing anything.
+Status as of Dec 21, 2026. This is the source of truth for remaining work, so read it before changing anything.
 
 ## Owner preferences (must follow)
 - **Review first, then render.** Analysis produces an editable segment list (mute / cut / blur / keep). Rendering happens only after approval.
@@ -29,7 +29,7 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
   - Mutation: `docker { updateContainer(id: "...") { ... } }`
   - It returns a 504 after 60 s through nginx, but the update continues. Poll `docker { containers { id names state status image } }` for status.
 - **Images:**
-  - `ghcr.io/applehat/plex-clean-filter:latest` is built by GitHub Actions (CUDA 12.6) and was last deployed at commit 5d0778b.
+  - `ghcr.io/applehat/plex-clean-filter:latest` is built by GitHub Actions (CUDA 12.6) and was last deployed at commit 0f29701.
   - whisper.cpp comes from the prebuilt public image `ghcr.io/applehat/whispercpp-cuda:v1.9.6` (recipe in `docker/whispercpp.Dockerfile`, manual workflow `whispercpp.yml`). This brings CI down to ~4 min, versus ~45 min building CUDA from source.
 - **Transcription backend auto-selection:**
   1. faster-whisper/CTranslate2 on GPU (sm_53+ only)
@@ -37,7 +37,7 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
   3. faster-whisper on CPU
 - NudeNet runs through onnxruntime-gpu pinned to 1.20.0, the last release with sm_52 kernels.
 - Hardware decode: `CLEANFILTER_HWDECODE=auto|cuda|cpu`.
-- **API:** `/api/info`, `/api/library`, `/api/jobs`, `/api/jobs/{id}`, `/api/review/{video_id}`, `POST /api/jobs/analyze`, `POST /api/jobs/render`.
+- **API:** `/api/info`, `/api/library`, `/api/jobs`, `/api/jobs/{id}`, `/api/review/{video_id}`, `POST /api/jobs/analyze`, `POST /api/jobs/render`, `GET /api/reviews/pending`, `GET /api/media/{id}/info|stream|clip|frame`, `GET /static/{name}`.
 - A `compare-reviews` CLI command diffs two review JSONs.
 
 ### Native Windows GPU analysis (done, December 2026)
@@ -48,50 +48,108 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 - Multi-pass transcription and centre-channel muting were measured on Deadpool (2016): see `docs/multipass-report.md`. Not built: a centre-channel second pass is the cheapest worthwhile option; a post-render verification pass is recommended.
 
 ## Unfinished code
-- Branch `wip/review-ui-playback` has ~266 lines of unfinished, untested browser-playback helpers in `src/cleanfilter/web.py` (ffprobe-based codec checks for in-browser playback). This was the start of step 2. Reuse it or discard it.
+- None. The browser-playback helpers that were on `wip/review-ui-playback` were reused for the review redesign (`_probe_streams` / `_browser_playable` in `web.py`, `/api/media/{id}/info`).
 
-## Resume order (do one at a time; steps 2–4 touch the same files)
+## Resume order (steps 1 and 2 are done, step 3 except nudity tiers, step 4 bridge cards; see "Agreed order of remaining work" below for what comes next)
 
-### 1. large-v3-turbo benchmark
-- Run an analysis on tower with whisper.cpp CUDA + large-v3-turbo.
-- Compare against the medium-on-CPU baseline for "I Know What You Did Last Summer (2025) WEBDL-2160p.mp4" (video_id `61102c1d164e487d`, 6670 s). Baseline: 3456 s, 127 segments (117 mute, 10 blur; 67 whisper hits + 50 subtitle-only).
-- Use `compare-reviews`. Report wall time, segment counts, and the notable differences.
-- Optional extra benchmark: Deadpool (2016), if it's in the library (check `/api/library` first).
+### 1. large-v3-turbo benchmark (done)
+- Benchmark on "I Know What You Did Last Summer (2025)" (6670 s), compared with `compare-reviews`:
 
-### 2. Review UI redesign
-- Big player with a timeline that shows segment markers. Drag a marker's edges to adjust it.
-- Queue mode: auto-play each flagged moment with a lead-in. Keys M/B/C/K choose mute/blur/cut/keep, and Enter accepts and moves to the next.
-- Bulk actions: accept all high-confidence hits, and group by word.
-- One-click "mute all" per category or tier (strong, moderate, blasphemy, mild, crude sentence).
-- Nudity thumbnails showing the detected box.
-- Live preview of the mute or blur.
-- The Review tab, with no title picked, lists pending reviews instead of an empty state.
-- Add endpoints and tests as needed. Capture screenshots when done.
+  | Run | Total | Transcribing | Segments |
+  |---|---|---|---|
+  | medium on CPU (baseline) | 3456 s | 1406 s | 127 |
+  | large-v3-turbo via whisper.cpp on the Quadro M4000 | 2186 s | 530 s | 132 |
 
-### 3. Nudity tiers, crude-sentence filter, clean subtitles
-- **Nudity tiers** (from NudeNet covered/exposed classes; defaults adjustable per movie):
+  114 segments matched between the two runs, 3 were only in the baseline and 8 only in the turbo run.
+- Optional extra benchmark on Deadpool (2016) was done as part of the detection work below.
+
+### 2. Review UI redesign (done)
+- Built in `static/review.js` and `static/review.css` (no build step): big player with an overview timeline and a zoomed strip with draggable handles, review queue with M/B/C/K/Enter keys, bulk actions (mute all per tier, blur/cut all per visual category, accept all >= 90 %, reset to suggested), by-word grouping, live preview of mute/blur/cut, pending-reviews list on the Review tab, detection thumbnails with boxes and a full-screen detection viewer with decide-and-next, clip prefetch for the next segments, undo.
+- Language segments are mute/keep only; nudity and sex-scene segments are blur/cut/keep. The review screen shows the text a muted word gets in the subtitles; since step 3 the style is chosen per film and the text can be overridden per segment.
+- Unconfirmed detections (`confirmed: false`) are hidden behind a toggle; detector-specific segment fields survive a save from the UI.
+- Phone layout: card library, stacked review and jobs, bottom-sheet dialogs, deep links (`#review/<id>`, `#jobs`). `tests/test_static_ui.py` guards it.
+- New endpoints: `GET /api/reviews/pending`, `GET /api/media/{id}/info` (ffprobe codec check and whether the browser can play the original), `GET /api/media/{id}/frame` (JPEG at time `t`, optionally with a segment's boxes drawn), `GET /static/{name}`.
+- `scripts/dev_server.py` runs the app on a synthetic library under `.dev/` for UI work.
+- Still open from this step: screenshots for the README (step "README screenshots" below).
+
+### 3. Nudity tiers, crude-sentence filter, clean subtitles (crude-sentence filter and clean subtitles done; nudity tiers deferred)
+- **Nudity tiers** (not started, deferred) (from NudeNet covered/exposed classes; defaults adjustable per movie):
   - Revealing (covered breast/buttocks/genitalia; exposed belly optional): light blur on the box.
   - Partial (exposed breast/buttocks; exposed male breast optional): heavy pixelate.
   - Full (exposed genitalia/anus): solid black box. If it lasts several seconds, escalate to the scene treatment (step 4).
-- **Crude-sentence filter:**
-  - Score each transcript sentence and subtitle cue with a local text model (Detoxify `sexual_explicit` or a small local LLM on CPU).
-  - When a sentence is sexual or crude by meaning, mute the whole sentence span and replace its subtitle with `[…]`.
-  - Add a new segment category "crude sentence" that quotes the line.
-- **Clean subtitles option:**
-  - Swap profanity for clean alternatives ("What the heck?", playful ones like "What the french toast!?") instead of `***`.
-  - Editable substitution map, with a per-movie toggle.
+- **Crude-sentence filter: done (Dec 21, 2026), experimental, off by default** (`analyze --crude`, Analyze checkbox, `detect-crude`).
+  - `src/cleanfilter/crude.py`. Transcript sentences (Whisper words split at . ? ! or pauses) and the fullest English subtitle track's cues are scored; overlapping hits become one segment with transcript timing.
+  - Category `crude sentence`, label quotes the line, action mute for the whole span, subtitle becomes `[...]`. Score >= 0.5: mute (confirmed). 0.25 to 0.5: review-only `keep` with `confirmed: false`, like unconfirmed nudity.
+  - Listed swear words are softened with the clean substitution map before scoring ("ass" -> "butt", also inside "ass-kicking"); this keeps "butt"-level lines out, as the owner asked.
+  - Model comparison on Deadpool (2016), English subtitle track (1,548 cues), CPU, judged by hand:
 
-### 4. Sex-scene detection with bridge cards
+    | Model | Size | Licence | Time | Result |
+    | --- | --- | --- | --- | --- |
+    | Detoxify `unbiased-toxic-roberta` (`sexual_explicit`), ONNX int8, softened text | 125 MB | Apache-2.0 | 10-15 s | **chosen.** 16 lines muted, 13 right (precision 0.81). The 3 misses are harmless ("I squeezed this ass into red spandex", "Go get silver balls", "What in the ass?"). On raw text: 24 flagged, 15 right (0.62). |
+    | `distilbert-nsfw-text-classifier` (eliasalbouzidi, ONNX port jdp8) | 67 MB | Apache-2.0 (base) | 5 s | 329 lines >= 0.5, fires on any swear word. Unusable. |
+    | Zero-shot NLI `nli-deberta-v3-xsmall` ("This is a sexual or crude sexual remark.") | 87 MB | Apache-2.0 | 11 s | 1,413 of 1,548 lines >= 0.5. Unusable. |
+    | Qwen2.5-0.5B-Instruct, ONNX int8, yes/no logits | 512 MB | Apache-2.0 | 0.21 s/line (~5 min) | Rated 36 of the first 60 ordinary lines "yes". Unusable. |
+    | Qwen2.5-1.5B-Instruct, ONNX int8 | 1.6 GB | Apache-2.0 | 0.47 s/line (~12 min) | "I give you a blow job" 0.04, "Yeah, sir, you called for it" 0.97. Unusable. |
+
+  - Recall is moderate. Of about 20 clearly sexual Deadpool lines, 10 are muted and 3 more appear as review-only ("clown porn", "pure pornography", "sex object"). Missed: euphemisms such as "I spanked it to Bernadette Peters", "sandpaper dildo", "mouth-sexed a can of helium", "hate-fucking", "Hip-deep in hookers".
+  - Left to do: measure on more films (transcript and subtitles) before turning it on by default; a larger local LLM could help recall but is too slow on CPU; the fp32 model was not compared with the int8 one.
+- **Clean subtitles: done (Dec 21, 2026).** `src/cleanfilter/subclean.py`, `config/subtitle-substitutions.txt`.
+  - Subtitle masking now follows the review. A word is cleaned only if its language segment is muted (matched by word and time, 3.5 s tolerance, the closest segment decides, one segment may cover several cues); kept words stay. Manual mutes clean the words inside them; muted crude sentences become `[...]`.
+  - Decision: a listed word with no segment nearby is still masked (safe default for children reading along). On Deadpool this catches about 50 words Whisper missed. Part of the cause was fixed: the subtitle cross-check read the FORCED track (1 cue), and now reads a full one, so re-analysing adds those words as segments.
+  - Styles, per film in the review JSON (`"subtitles": {"style"}`) and the review screen, with the global default from `CLEANFILTER_SUBTITLE_STYLE`: `stars` (fixed `*****`, default), `clean`, `playful`, `remove`. Per-segment `subtitle_text` override.
+  - Word-list matching no longer turns "he'll" into "hell" (or "she'll" into "shell"): `wordlist.normalize` drops a "'ll" contraction instead of joining it. This affected subtitle masking, Whisper word matching and the bridge-card summary filter alike.
+  - Subtitle cleaning runs on the original timeline, then cues are retimed for cuts and bridge-card time (`render.py` passes `cutplan.retime_cuts`; tested in `test_cutplan.TestCleanThenRetime` and the synthetic render).
+  - Substitution map with derived -s/-ed/-er/-ing/-in' forms and context phrases ("this shit" -> "this stuff"). Checked on Deadpool for all four styles. Remaining awkward cases are context-dependent (e.g. "You sadistic fuck!" -> "You sadistic heck!"); add phrases to the map as they come up.
+
+### 4. Sex-scene detection with bridge cards (detection and bridge cards done; trim/obscure alternatives open)
 - **Detection:** CLIP zero-shot on sampled frames, combined with NudeNet hits and audio/subtitle cues over a sliding window, to flag scene blocks rather than scattered frames.
-- **Default treatment is a bridge card:**
-  - Fade to black, show a short card like "Skipped 0:48: they spend the night together", then fade back.
-  - The summary is written by a local LLM from the dialogue and is editable in review.
+- **Bridge cards and gentle cuts: done** (`cutplan.py`, `render.py`, `summary.py`, review panel).
+  - Every cut: edges snapped outward to a shot change or dialogue gap within 1 s, cuts under 1.5 s apart merged, dip to black (0.25 s each side) and 0.12 s audio crossfade. Edges on the frame grid so A/V cannot drift.
+  - Per-segment `treatment` in the review JSON: `bridge` (default for "sex scene" and cuts of 5 s or more), `plain`, `obscure` (reserved, renders as `bridge`). `card_text` editable in the review panel; "Write summary" calls `POST /api/review/{id}/summary`.
+  - Bridge: 0.75 s fade out, card ("Skipped 1:19" + text, 3.5 to 9 s by text length, HDR-safe grey), 0.75 s fade in, silence under the card. Subtitles shift by cut time minus card time.
+  - Checked on two Deadpool (2016) excerpts (HDR10 4K, 10 audio tracks, NVENC): output keeps 3840x2160 yuv420p10le, BT.2020/PQ tags and mastering-display metadata, all audio layouts; frame count exact (6741 - 2026 cut + 216 card = 4931 after the final edge snapping); after the card the picture matches the expected source frame exactly and audio cross-correlation shows the same constant offset (-21 ms, the AAC priming that matches the video start) before and after every join; subtitles retimed by the same amount as A/V. Re-rendered after merging clean subtitles (style stars): masked words land at the same retimed times (e.g. a cue at 4:28.894 in the source is at 3:13.402 in the output, as expected); the blur excerpt (3222 frames) also has frame offset 0 after every join.
+  - Summary model benchmark (ONNX q4 via onnxruntime, greedy, CPU = laptop i7 shared with another job, 8-thread default; GPU = RTX 3070 Ti Laptop with onnxruntime-gpu 1.22):
+
+    | Model (licence, download) | Deadpool 23:21 "year of holidays" card | Deadpool 71:09 "strip club" card | s/card CPU (GPU) |
+    |---|---|---|---|
+    | Qwen3-4B-Instruct-2507 (Apache-2.0, 4.0 GB) **default** | "Vanessa and Wade celebrate many holidays together, from Halloween to Thanksgiving, with fun messages and jokes." (good) | "Wade and Francis are looking for Vanessa in the crowd..." (place right, wrong friend: it is Weasel) | 10-15 (5-7) |
+    | Phi-4-mini-instruct (MIT, 2.8 GB) | "Five mini-lion-bots cuddle on Valentine's Day..." (wrong) | "Wade arrives on stage to greet Vanessa, calling her irony..." (wrong) | 9-10 |
+    | Qwen2.5-1.5B-Instruct (Apache-2.0, 1.8 GB) | "Vanessa and Halloween are engaged in a playful argument..." (wrong) | "Wade is stalking a fox, and Francis is on stage." (wrong) | 3-4 |
+    | Qwen3-1.7B, SmolLM2-1.7B (Apache-2.0), Gemma-3-1B (Gemma terms) | generic or invented plots ("escape the prison") | | 3-5 |
+
+    1-2B models are not good enough; Qwen3-4B is the smallest that names the right people. In a short excerpt (little dialogue before the cut) even Qwen3-4B guessed names wrongly ("Vanessa and the Defender"), so the card stays a draft the reviewer checks. The prompt gets the film title, character names heard nearby (SDH speaker labels and repeated capitalised words), 4 lines before, the lines inside and 3 after; sound tags and listed words are stripped first; answers with sexual/nudity words or listed words are rejected (plain card instead).
+  - **Card accuracy (after the Hollywood/Irony cards):** the model now gets up to 20 lines from 3 min before and 12 lines from 2 min after the cut in marked sections, names only from that text (speaker labels, or capitalised words said twice, once mid-sentence, never lower case), a one-sentence brief, and a grounding check (names, places and content words must be in the dialogue; one retry with the bad words banned; else the plain card). Whole-film Deadpool SDH subtitles, Qwen3-4B on CPU, 5 runs each (greedy, so identical): scene 1 (23:22, holidays montage) "Wade and Vanessa celebrate many holidays and say "I love you" throughout the year." every run (13-15 s per card after loading); scene 2 (71:10, strip club) plain card every run, because both attempts added unsupported details ("spot ... crowd ... rush ... taken", "surprise performance"). Remaining risk: a wrong choice between two names that both appear nearby (e.g. Francis vs Weasel) is not caught.
+  - Left: `obscure` treatment; a smarter name source (Plex cast metadata) for better cards; chapters are still dropped on cut renders (could be remapped with `cutplan.map_time`); cards are not added as subtitle cues.
+- **HDR on the blur route: done.** FFmpeg blurs the decoded frames (gblur/boxblur/pixelize per segment, enabled only inside it) and overlays them through a soft mask streamed from Python (480 px wide gray, one per frame). The blur render keeps 10-bit, BT.2020/PQ tags and mastering-display metadata identical to the cut-only route (checked on Deadpool excerpt 2 with ffprobe; an unblurred 4K frame is 54 dB PSNR on 10-bit luma against the source, i.e. encode loss only; `test_cutplan.TestBlurKeepsHdr` compares both routes on a synthetic HDR10 clip with MaxCLL). It is also faster (89 s instead of 142 s for the 140 s excerpt), since 4K frames no longer pass through Python. The whole stream is still re-encoded (no smart-render of only the blurred spans); Dolby Vision RPU/EL and HDR10+ are dropped.
 - **Alternatives:**
   - Trim: cut only the explicit seconds and blur the lead-in and lead-out.
   - Obscure: full-frame heavy blur or dim, keeping the dialogue audio.
 
 ### 5. README screenshots
 - Capture real screenshots from tower (library, jobs with progress, review screen) and add a short usage walkthrough to the README.
+
+## Detection work (done)
+- **Nudity confirmation.** Each NudeNet hit is re-sampled at 12 fps around it and counts only if the same class appears in at least 5 consecutive dense frames with a consistent box (2 missed frames tolerated). Failures stay in the review as unconfirmed `keep` segments. Per-class thresholds (default `MALE_GENITALIA_EXPOSED=0.55`), blur boxes grown by 25 %, letterbox bars cropped before inference. Tests: `tests/test_nudity_confirm.py`.
+- **640m model.** `--nudity-model auto|320n|640m|<path>`; `auto` picks 640m when inference runs on CUDA. `640m.onnx` is downloaded in-app on first use into the models dir with a sha256 check and job-log progress, falls back to 320n with a warning, and `CLEANFILTER_NUDENET_DOWNLOAD=0` disables downloading. Tests: `tests/test_nudity_download.py`.
+- **whisper.cpp GPU logging.** Backend init lines are echoed to the job log, a warning is printed when the GPU was requested but not used, and the VAD model's "no GPU found" line no longer counts as a CPU fallback.
+- **Scene-level sex-scene detection** (`scenes.py`, `detect-scenes` and `analyze --scenes`, **off by default**). Keyframes only, shot boundaries from the encoder's keyframe cadence, SigLIP base zero-shot scoring against editable prompts (`scene-prompts.txt`), blocks with hysteresis snapped to shot cuts and dialogue gaps, sound tags and nudity hits as weak cues. A cut needs strong evidence (2 or more shots with a frame >= 0.8 and a peak >= 0.9); weaker blocks are unconfirmed `keep` segments with confidence capped at 0.55. Job progress for the stage is shown in the jobs list. Tests: `tests/test_scenes.py`.
+- **Results on Deadpool (2016), on the server.** Before: 153 segments, 42 of them nudity, 40 of those false. After: 157 segments; nudity 10 confirmed and 28 unconfirmed (2 of the 10 confirmed are known real, the other 8 not yet checked by hand); scene cuts at 23:21-24:40 and 71:09-71:33, both real. Total 83 min (profanity 1067 s, nudity 3365 s, scenes 358 s).
+- **Caveats.** The scene thresholds were tuned on one film, so scene detection stays off by default until more films have been tested. The 8 unchecked confirmed nudity segments should be reviewed against the film.
+
+## Agreed order of remaining work
+1. Bridge cards for skipped scenes (done, see step 4).
+2. Clean subtitles and the crude-sentence filter (done, see step 3; the crude filter stays off by default, and auto-analysis does not run it yet).
+3. Auto-analysis by age rating (built, see below).
+4. Running natively on a Windows GPU.
+5. Nudity tiers (deferred).
+6. README screenshots.
+
+## Automatic analysis by age rating (built)
+- `ratings.py`: US film and TV scales, parsing (other countries -> unknown), Plex lookup (`/library/sections/{key}/all?type=1|2|4`, matched to files by path suffix, cached in `ratings-cache.json`), `.nfo` fallback.
+- `autoanalyze.py`: settings (`auto-analyze.json`, off by default), watcher thread (scan, stable-file check, skip rules, one auto job at a time, not during user jobs, quiet hours), confirmed "queue existing" action. Endpoints `GET/PUT /api/auto`, `POST /api/auto/queue-existing`, `POST /api/ratings/refresh`. Jobs carry `origin` and `reason`.
+- UI: **Auto** tab, rating pill and filter in the library, "auto" badge and reason in the jobs list.
+- Not yet verified against a real Plex server (all Plex responses are mocked in tests): the exact `contentRating` fields for episodes, and whether path matching holds for the owner's mounts.
+- Ideas: optional free metadata source (for example OMDb or TMDb with the owner's own key) as a third rating source; per-title rating override in the UI.
 
 ## Later ideas
 - NudeNet threshold tuning (320n gives false positives); CLIP as a second opinion.
@@ -104,6 +162,8 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 - Whisper can miss shouted lines over music. The subtitle cross-check adds them back at confidence 0.4.
 - Timing from subtitles alone is estimated.
 - Cuts drop chapters, and image-based subtitles can't be retimed.
+- Cut and blur renders re-encode the whole video and drop Dolby Vision layers and HDR10+ metadata (the HDR10 base and mastering metadata are kept). A Dolby Vision profile 5 file has no HDR10 base and would render with wrong colours.
+- Bridge-card summaries are drafts from a 4B model; names and details can be wrong.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
 - All audio tracks are processed the same way, and a mute covers every channel of every audio track (nothing is channel-aware).
 - Word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate; about 40% of mutes still leave a listed word recognisable by Whisper (`docs/multipass-report.md`).

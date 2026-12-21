@@ -13,12 +13,25 @@ function rvActionsFor(s) {
   if (c === "manual") return RV_ACTIONS;
   return RV_VISUAL_CATS[c] ? ["blur", "cut", "keep"] : ["mute", "keep"];
 }
-// what the clean edition does to the subtitle text of a muted word (fixed for now)
-const RV_SUB_MASK = "*****";
+// what the clean edition does to the subtitle text of a muted word: per-film style (review JSON
+// "subtitles": {"style"}), else the server default; previews come from /api/subtitles/preview
+const RV_SUB_STYLES = { stars: "*****", clean: "Clean words", playful: "Playful words", remove: "Remove the word" };
+const RV_CRUDE = "crude sentence";
+const RV_SENTENCE_MASK = "[...]";
+function rvSubStyle() {
+  const st = currentReview && currentReview.subtitles && currentReview.subtitles.style;
+  return st || (typeof sysInfo !== "undefined" && sysInfo && sysInfo.subtitle_style_default) || "stars";
+}
 const RV_SNAP = 0.05;
 const RV_ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
 const RV_ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>';
 const RV_ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+
+/* cut treatment (see cutplan.py): bridge = fade to a short card, plain = gentle cut, obscure = reserved */
+const RV_BRIDGE_MIN_S = 5;
+function rvDefaultTreatment(s) { return s.category === "sex scene" || (s.end - s.start) >= RV_BRIDGE_MIN_S ? "bridge" : "plain"; }
+function rvTreatment(s) { return s.treatment === "bridge" || s.treatment === "plain" || s.treatment === "obscure" ? s.treatment : rvDefaultTreatment(s); }
+function rvSkipped(sec) { const t = Math.max(1, Math.round(sec)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? h + ":" + String(m).padStart(2, "0") + ":" + String(x).padStart(2, "0") : m + ":" + String(x).padStart(2, "0"); }
 
 function rvLoad(key, dflt) { try { const v = localStorage.getItem(key); return v == null ? dflt : v; } catch (e) { return dflt; } }
 function rvStore(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
@@ -482,13 +495,14 @@ async function saveReview(opts) {
   const vid = currentVideoId, rev = rv.rev;
   const body = JSON.stringify({ segments: currentReview.segments.map(function(s) {
     const o = Object.assign({}, s); o.reviewed = !!s.reviewed; return o;
-  }) });
+  }), subtitles: { style: (currentReview.subtitles && currentReview.subtitles.style) || null } });
   const p = (async function() {
     try {
       const data = await api("/api/review/" + encodeURIComponent(vid), { method: "PUT", body: body });
       if (vid !== currentVideoId) return;
       currentVideo = data.video;
       for (const k of Object.keys(data.review || {})) if (k !== "segments") currentReview[k] = data.review[k];
+      if (data.review && !data.review.subtitles && rv.rev === rev) delete currentReview.subtitles;
       rv.saveErr = "";
       if (rv.rev === rev) dirty = false;
       else { clearTimeout(rv.saveTimer); rv.saveTimer = setTimeout(rvAutosaveTick, 800); }
@@ -556,6 +570,7 @@ function rvUndo() {
 /* ================= rendering ================= */
 
 function rvRenderAll() {
+  rvRenderSubStyle();
   rvRenderBulk();
   rvRenderFilters();
   rvRenderList();
@@ -645,7 +660,7 @@ function rvRowHtml(s) {
       '<div class="rv-l2"><span>' + conf + "%</span>" +
       (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
       (s.category && s.category !== "profanity" ? '<span class="pill ' + rvCatCls(s.category) + '">' + esc(s.category) + "</span>" : "") +
-      (s.confirmed === false ? '<span class="pill" title="Seen in too few neighbouring frames to be sure">unconfirmed</span>' : "") +
+      (s.confirmed === false ? '<span class="pill" title="' + (s.category === RV_CRUDE ? "Scored below the mute threshold; review only" : "Seen in too few neighbouring frames to be sure") + '">unconfirmed</span>' : "") +
       "<span>" + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div></div>" +
     '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="Mark reviewed">' + RV_ICON_CHECK + "</button>" +
     '<div class="rv-acts">' + btns + "</div></div>";
@@ -854,14 +869,118 @@ function rvRenderPanel() {
       '<span class="pill ' + rvCatCls(s.category || "manual") + '">' + esc(s.category || "manual") + "</span>" +
       '<span class="subtext" style="margin:0;">' + conf + '% &middot; <span id="pDur"></span></span></div>' +
     (s.reason ? '<div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div>" : "") +
-    (rvIsLanguage(s) ? '<div class="rv-subnote">Subtitle when muted: <b>' + RV_SUB_MASK + "</b></div>" : "") +
+    rvSubNoteHtml(s, true) +
     '<div class="rv-p-row">' +
       '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
       '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
     "</div>" +
     '<div class="rv-p-row"><div class="rv-acts" style="flex:1 1 220px;">' + btns + "</div>" +
-      '<button class="sm" data-p="replay">Replay</button><button class="sm danger" data-p="del">Delete</button></div>';
+      '<button class="sm" data-p="replay">Replay</button><button class="sm danger" data-p="del">Delete</button></div>' +
+    (s.action === "cut" ? rvCardHtml(s) : "");
   rvPanelTimes(s);
+  rvFillSubPreview(s);
+}
+
+/* ---- subtitle text of a muted segment ---- */
+
+function rvSubNoteHtml(s, editable) {
+  const manual = (s.category || "manual") === "manual";
+  if (!rvIsLanguage(s) && !(manual && s.action === "mute")) return "";
+  const custom = s.subtitle_text != null;
+  const crude = s.category === RV_CRUDE;
+  const auto = crude ? RV_SENTENCE_MASK : manual ? "words spoken here" : "";
+  let html = '<div class="rv-subnote">Subtitle when muted: <b class="rv-subprev" data-id="' + esc(s.id || "") + '">' +
+    esc(custom ? (s.subtitle_text === "" ? "(removed)" : s.subtitle_text) : auto) + "</b>" +
+    (crude ? " (whole line)" : custom ? " (custom)" : ' <span class="rv-substy">' + esc(RV_SUB_STYLES[rvSubStyle()] || "") + "</span>") + "</div>";
+  if (editable) {
+    html += '<div class="rv-subedit"><label>Custom subtitle text <input type="text" id="rvSubText" maxlength="200" placeholder="automatic" value="' +
+      esc(custom ? s.subtitle_text : "") + '"></label>' + (custom ? '<button class="sm" data-p="subauto">Automatic</button>' : "") + "</div>";
+  }
+  return html;
+}
+
+const rvSubCache = new Map();
+async function rvFillSubPreview(s) {
+  if (!s || s.subtitle_text != null || s.category === RV_CRUDE || !rvIsLanguage(s)) return;
+  const text = String(s.label || "").split(",")[0].trim();
+  const style = rvSubStyle();
+  const key = style + "|" + text;
+  let val = rvSubCache.get(key);
+  if (val == null) {
+    if (!text) val = "*****";
+    else if (style === "stars") val = "*****";
+    else {
+      try {
+        const d = await api("/api/subtitles/preview?style=" + encodeURIComponent(style) + "&text=" + encodeURIComponent(text));
+        val = d.text === "" ? "(removed)" : d.text;
+      } catch (e) { val = "*****"; }
+    }
+    rvSubCache.set(key, val);
+  }
+  document.querySelectorAll('.rv-subprev[data-id="' + CSS.escape(s.id || "") + '"]').forEach(function(el) { el.textContent = val; });
+}
+
+function rvSetSubText(s, val) {
+  if (val == null) delete s.subtitle_text;
+  else s.subtitle_text = val;
+  rvMarkDirty();
+  rvRenderPanel();
+  rvRenderQueue();
+}
+
+function rvSetSubStyle(v) {
+  if (!currentReview) return;
+  if (v) currentReview.subtitles = { style: v };
+  else delete currentReview.subtitles;
+  rvMarkDirty();
+  rvRenderPanel();
+  rvRenderQueue();
+}
+
+function rvRenderSubStyle() {
+  const sel = rvEl("rvSubStyle");
+  if (!sel) return;
+  const dflt = (typeof sysInfo !== "undefined" && sysInfo && sysInfo.subtitle_style_default) || "stars";
+  sel.options[0].textContent = "Default (" + (RV_SUB_STYLES[dflt] || dflt) + ")";
+  sel.value = (currentReview && currentReview.subtitles && currentReview.subtitles.style) || "";
+}
+
+function rvCardHtml(s) {
+  const t = rvTreatment(s), dflt = rvDefaultTreatment(s);
+  const opt = function(v, label) { return '<option value="' + v + '"' + (t === v ? " selected" : "") + ">" + label + (v === dflt ? " (default)" : "") + "</option>"; };
+  let h = '<div class="rv-card"><div class="rv-p-row"><label class="rv-cl" for="pTreat">In the clean edition</label>' +
+    '<select id="pTreat">' + opt("bridge", "Fade to a card") + opt("plain", "Gentle cut, no card") + "</select></div>";
+  if (t !== "plain") {
+    h += '<div class="rv-card-prev"><b>Skipped ' + rvSkipped(s.end - s.start) + "</b></div>" +
+      '<textarea id="pCard" rows="2" maxlength="220" placeholder="Scene removed.">' + esc(s.card_text || "") + "</textarea>" +
+      '<div class="rv-p-row"><span class="subtext" style="margin:0;flex:1 1 180px;" id="pCardNote">' +
+      (s.card_source ? "Written by " + esc(String(s.card_source).replace(/^model:/, "")) + ". Check it before approving." : "What the story loses here, in a sentence or two. Empty = \u201cScene removed.\u201d") +
+      '</span><button class="sm" data-p="summary" id="pSumBtn">Write summary</button></div>';
+  }
+  return h + "</div>";
+}
+
+async function rvWriteSummary(s) {
+  const btn = rvEl("pSumBtn"), note = rvEl("pCardNote");
+  if (btn) { btn.disabled = true; btn.textContent = "Writing\u2026"; }
+  if (note) note.textContent = "Reading the dialogue and asking the local model (10\u201330 s on a CPU)\u2026";
+  try {
+    const r = await api("/api/review/" + encodeURIComponent(currentVideoId) + "/summary",
+      { method: "POST", body: JSON.stringify({ segment_id: s.id, start: s.start, end: s.end }) });
+    if (r.text) {
+      s.card_text = r.text;
+      s.card_source = "model:" + (r.model || "local");
+      rvMarkDirty();
+      if (s.id === rv.sel) rvRenderPanel();
+    } else {
+      if (note) note.textContent = (r.reason || "No summary") + (r.downloading ? "" : " \u2014 the card will say \u201c" + (r.fallback || "Scene removed.") + "\u201d");
+    }
+  } catch (e) {
+    if (note) note.textContent = "Summary failed: " + e.message;
+  } finally {
+    const b2 = rvEl("pSumBtn");
+    if (b2) { b2.disabled = false; b2.textContent = "Write summary"; }
+  }
 }
 
 function rvPanelTimes(s) {
@@ -1309,8 +1428,9 @@ function rvRenderQueue() {
     (s.tier ? " &middot; " + esc(s.tier) : "") + '</span><span class="rv-q-count">' + prog + "</span></div>" +
     '<div class="rv-q-actions">' + btns + "</div>" +
     '<div class="rv-q-nav"><button class="primary" data-q="accept">Accept &amp; next</button><button data-q="prev">Back</button><button data-q="skip">Skip</button><button data-q="exit">Exit</button></div>' +
-    (rvIsLanguage(s) ? '<div class="rv-subnote">Subtitle when muted: <b>' + RV_SUB_MASK + "</b></div>" : "") +
+    rvSubNoteHtml(s, false) +
     '<div class="rv-legend">' + acts.map(function(a) { return "<kbd>" + a.charAt(0).toUpperCase() + "</kbd> " + a; }).join(" ") + ' &nbsp; <kbd>Enter</kbd> accept &amp; next &nbsp; <kbd>&larr;</kbd>/<kbd>Backspace</kbd> back <kbd>&rarr;</kbd> skip &nbsp; <kbd>Space</kbd> play/pause <kbd>R</kbd> replay <kbd>Esc</kbd> exit</div></div>';
+  rvFillSubPreview(s);
 }
 
 /* ================= keyboard ================= */
@@ -1423,6 +1543,28 @@ function rvKey(ev) {
     else if (b.dataset.n) { const p = b.dataset.n.split(":"); rvNudge(p[0], Number(p[1])); }
     else if (b.dataset.p === "replay") rvPlaySeg(s.id);
     else if (b.dataset.p === "del") rvDeleteSelected();
+    else if (b.dataset.p === "summary") rvWriteSummary(s);
+    else if (b.dataset.p === "subauto") rvSetSubText(s, null);
+  });
+  rvEl("rvPanel").addEventListener("change", function(ev) {
+    const s = rvSelSeg();
+    if (!s || !ev.target) return;
+    if (ev.target.id === "pTreat") {
+      const v = ev.target.value;
+      if (v === rvDefaultTreatment(s)) delete s.treatment; else s.treatment = v;
+      rvMarkDirty();
+      rvRenderPanel();
+    } else if (ev.target.id === "rvSubText") {
+      const v = ev.target.value.trim();
+      rvSetSubText(s, v ? v : null);
+    }
+  });
+  rvEl("rvPanel").addEventListener("input", function(ev) {
+    const s = rvSelSeg();
+    if (!s || ev.target.id !== "pCard") return;
+    s.card_text = ev.target.value;
+    delete s.card_source;  // edited by a person
+    rvMarkDirty();
   });
 
   rvEl("rvQueue").addEventListener("click", function(ev) {

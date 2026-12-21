@@ -11,7 +11,7 @@ ENV PYTHONUNBUFFERED=1 \
     LIBVA_DRIVER_NAME=iHD
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg libva2 libva-drm2 vainfo intel-media-va-driver \
+        ffmpeg libva2 libva-drm2 vainfo intel-media-va-driver fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

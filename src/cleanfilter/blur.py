@@ -3,7 +3,16 @@
 Boxes come from NudeNet samples (normalised [x1, y1, x2, y2, class, score]).
 Between sampled frames, boxes are either linearly interpolated (default; matched
 to the nearest box in the next sample) or held from the previous sample.
-Frames are streamed: ffmpeg decodes to raw BGR -> this module blurs -> ffmpeg encodes.
+
+Rendering (see render.build): ffmpeg decodes, blurs and encodes the picture itself, so bit
+depth, colour signalling and HDR side data stay as they are. This module only supplies:
+
+* ``segment_filter``: the blur filter for one segment (gblur / boxblur / pixelize, strength
+  from the segment's typical box size), enabled only inside that segment;
+* ``mask_frame``: a small soft-edged greyscale mask per frame (255 = blurred), streamed to
+  ffmpeg, scaled up there and used as the alpha of the blurred layer.
+
+``BlurPlan.apply`` still blurs a BGR array in Python (OpenCV); it is kept for previews/tests.
 """
 from __future__ import annotations
 
@@ -123,3 +132,65 @@ class BlurPlan:
             mask = cv2.GaussianBlur(mask, (k, k), 0)[..., None]
             frame[y1:y2, x1:x2] = (blurred * mask + roi * (1 - mask)).astype(np.uint8)
         return frame
+
+
+MASK_W = 480  # mask stream width (height follows the aspect); ffmpeg scales it up smoothly
+
+
+def mask_size(w: int, h: int) -> tuple[int, int]:
+    mw = min(MASK_W, w)
+    mh = max(2, int(round(mw * h / w / 2)) * 2)
+    return mw, mh
+
+
+def mask_frame(plan: BlurPlan, t: float, mw: int, mh: int) -> np.ndarray | None:
+    """Greyscale mask (mh x mw, uint8) for time t: soft ellipses over the boxes, as in apply().
+    None = nothing to blur at t."""
+    boxes = plan.boxes_at(t)
+    if boxes == []:
+        return None
+    if boxes is None:
+        return np.full((mh, mw), 255, np.uint8)
+    import cv2
+    m = np.zeros((mh, mw), np.float32)
+    for b in boxes:
+        x1, y1 = b[0] * mw, b[1] * mh
+        x2, y2 = b[2] * mw, b[3] * mh
+        if x2 - x1 < 1 or y2 - y1 < 1:
+            continue
+        one = np.zeros_like(m)
+        cv2.ellipse(one, (int(round((x1 + x2) / 2)), int(round((y1 + y2) / 2))),
+                    (max(1, int(round((x2 - x1) / 2))), max(1, int(round((y2 - y1) / 2)))), 0, 0, 360, 1.0, -1)
+        k = max(3, int(min(x2 - x1, y2 - y1) * 0.15) | 1)
+        np.maximum(m, cv2.GaussianBlur(one, (k, k), 0), out=m)
+    return (np.clip(m, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
+def typical_box_px(seg: dict, w: int, h: int, margin: float) -> float:
+    """Median of min(box width, box height) in pixels over a segment's samples (frame size if none)."""
+    sizes = []
+    for smp in seg.get("samples") or []:
+        for b in smp.get("boxes") or []:
+            bw, bh = (b[2] - b[0]) * w * (1 + 2 * margin), (b[3] - b[1]) * h * (1 + 2 * margin)
+            sizes.append(min(bw, bh))
+    if not sizes:
+        return float(min(w, h))
+    return float(np.median(sizes))
+
+
+def segment_filter(seg: dict, w: int, h: int, method: str, strength: float, margin: float) -> str:
+    """ffmpeg filter that blurs the whole frame like apply() would blur a box of this segment's
+    typical size; enabled only inside the segment (disabled filters pass frames through)."""
+    px = typical_box_px(seg, w, h, margin)
+    en = f"enable='between(t,{float(seg['start']):.3f},{float(seg['end']):.3f})'"
+    if method == "pixelate":
+        f = max(2, int(px / (12 / strength)))
+        return f"pixelize=width={f}:height={f}:{en}"
+    if method == "box":
+        r = max(1, int(px * 0.25 * strength) // 2)
+        r = min(r, min(w, h) // 2 - 1)
+        cr = max(1, min(r // 2, min(w, h) // 4 - 1))
+        return f"boxblur=luma_radius={r}:luma_power=2:chroma_radius={cr}:chroma_power=2:{en}"
+    # two Gaussian passes of sigma s (apply()) = one pass of s * sqrt(2)
+    sigma = min(1000.0, max(3.0, px * 0.12 * strength) * 2 ** 0.5)
+    return f"gblur=sigma={sigma:.1f}:steps=3:{en}"

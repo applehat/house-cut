@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -240,6 +241,42 @@ class TestReviewUiBackend(unittest.TestCase):
         for k, v in seg.items():
             self.assertEqual(got[0][k], v, k)
         self.assertIs(got[1]["reviewed"], False)
+
+    def test_bridge_card_fields(self) -> None:
+        seg = {"id": "c1", "start": 1.0, "end": 9.0, "action": "cut", "category": "sex scene",
+               "treatment": "bridge", "card_text": "They talk about the plan.", "card_source": "model:qwen3-4b"}
+        r = self._put(self.alpha, [seg])
+        self.assertEqual(r.status_code, 200, r.text)
+        got = self.client.get(f"/api/review/{self.alpha}").json()["review"]["segments"][0]
+        for k in ("treatment", "card_text", "card_source"):
+            self.assertEqual(got[k], seg[k])
+        bad = self._put(self.alpha, [dict(seg, treatment="explode")])
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("treatment", bad.text)
+
+    def test_summary_endpoint(self) -> None:
+        from unittest import mock
+        from cleanfilter import summary
+        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {
+                "CLEANFILTER_MODELS_DIR": td, summary.DOWNLOAD_ENV: "0"}):
+            r = self.client.post(f"/api/review/{self.alpha}/summary", json={"start": 1.0, "end": 9.0})
+        self.assertEqual(r.status_code, 200, r.text)
+        d = r.json()
+        self.assertEqual(d["source"], "fallback")
+        self.assertEqual(d["fallback"], "Scene removed.")
+        self.assertIn("not installed", d["reason"])
+        # with a model: the answer comes back, the review file is not touched
+        with mock.patch.object(summary, "status", return_value={
+                "model": "x", "installed": True, "download_enabled": True, "size_mb": 1, "path": td}), \
+                mock.patch.object(summary, "dialogue_cues", return_value=(
+                    [{"start": 2.0, "end": 3.0, "text": "We leave for the city tonight."}], "test")), \
+                mock.patch.object(summary, "summarize", return_value={
+                    "text": "They decide to leave for the city.", "source": "model", "model": "x"}):
+            d = self.client.post(f"/api/review/{self.alpha}/summary", json={"start": 1.0, "end": 9.0}).json()
+        self.assertEqual(d["text"], "They decide to leave for the city.")
+        self.assertEqual(d["dialogue_source"], "test")
+        self.assertEqual(self.client.post(f"/api/review/{self.alpha}/summary",
+                                          json={"start": 5.0, "end": 2.0}).status_code, 400)
 
     def test_pending_list(self) -> None:
         self.assertEqual(self.client.get("/api/reviews/pending").json(), {"total": 0, "items": []})
