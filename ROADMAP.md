@@ -176,6 +176,17 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
   - The full re-run of both films with the new code (tone-mapped scan, verifier inline) is still owed: the GPU was busy with transcription, and the results above re-check the existing detections instead. Expected time with a free GPU, not yet measured end to end: about 15-25 min per 2-hour 4K film (decode ~15x real time, 640m ~20 ms per frame at 2 fps, dense windows and verifier a few minutes).
   - Nudity tiers (covered vs exposed) are still deferred; the verifier only judges exposed classes.
 
+## Blur must not flicker: whole-shot coverage (built Dec 21, `coverage.py`)
+- Accepted nudity segments are replaced by the shots that hold their hits, from the first frame of each shot to its last. The shots come from cuts found at half the cut-snapping scene threshold (0.075 on HDR). At 0.15, Deadpool's dark club gave a 20 s "shot" spanning the street, the bar and the stage. Each shot is re-detected at 6 fps. Boxes are united within 0.5 s, joined across longer misses and held to the shot edges; inside the shot, boxes down to 0.6x the threshold count. A shot is blurred whole-frame when tracking is uncertain (hit rate < 0.3, area > 0.35, centre speed > 0.6 frame widths/s) or when it is longer than 30 s. Bridging: gaps <= 3 s always, <= 12 s while covered shots are the majority. Runs get 0.1 s slack at each end, because ffmpeg's scene score lands about a frame after the decoder's first frame of the new shot. Hits within 0.2 s of a cut do not pull in the neighbouring shot (before this fix, a hit 0.04 s before a cut pulled in a 7.7 s dialogue shot).
+- **Measured on Deadpool (2016) 71:04-71:38, 6 fps, by eye** (`detect(span=(4245, 4315))`; frames and sheets in `cleanfilter-devlib/scratch/cover/`, not in the repo).
+  - **Before:** cut 71:07.0-71:15.7, blur 71:30.1-71:32.4 and 71:34.0-71:35.6. Nudity was visible outside any blur or cut in 16 frames: 71:06.2-71:07.0, the first 0.8 s of the stage shot before the cut starts, 6 frames; and 71:33.7-71:35.2, 10 frames. In the second stretch NudeNet's box sat on the dancer at the left edge, while the topless dancer at the pole scored only 0.35-0.42 and was never boxed.
+  - **After:** cut 71:06.1-71:15.8 and blur 71:30.6-71:35.4, which includes a whole-frame bridge over the 1.75 s cutaway. 0 frames with nudity outside the blur, and also 0 with the cut forced to blur.
+  - **Caveat:** the shot 71:17.7-71:23.0 (legs and heels, with a dancer's bare hip and buttock in a thong at the frame edge) has no NudeNet hit at all, so neither version covers it.
+  - **Run time:** coverage added 40 s (7 shots) to the 70 s span; whole-film cost scales with the number of accepted shots.
+- **Open:**
+  - Frame timestamps from `frames.frames_at` and `frames.iter_window` differ by about one frame. The slack covers this, but it should be fixed in `frames.py`.
+  - The whole-frame threshold values were tuned on one scene.
+
 ## Agreed order of remaining work
 1. Bridge cards for skipped scenes (done, see step 4).
 2. Clean subtitles and the crude-sentence filter (done, see step 3; the crude filter stays off by default, and auto-analysis does not run it yet).

@@ -835,6 +835,26 @@ def _letterbox(video: Path, dur: float, n: int = 12, tonemap: bool = True) -> tu
     return picture_rows([f for f in fr.frames_at(video, times, 320, tonemap) if f is not None])
 
 
+def _shot_coverage(video: Path, segments: list[dict], classes, cth, dur, width, hw, run, tonemap, log):
+    from . import coverage, cutplan
+    from . import frames as fr
+    p = coverage.CoverageParams()
+    th = cutplan.scene_threshold(fr.probe(video).transfer) * p.cut_scale
+    t0 = time.time()
+
+    def bounds(lo: float, hi: float) -> list[float]:
+        return cutplan.probe_shot_bounds(str(video), (lo + hi) / 2, window=(hi - lo) / 2, threshold=th,
+                                         timeout=600)
+
+    dense = dense_provider(video, p.fps, width, hw, run, tonemap)
+    out, stats = coverage.plan(segments, bounds, dense, classes, cth, dur, p, log)
+    stats["elapsed_s"] = round(time.time() - t0, 2)
+    print(f"[nudity-cover] {stats['segments_in']} accepted segments -> {stats['segments_out']} "
+          f"covering {stats['shots']} shots ({stats['whole_frame_shots']} whole frame, {stats['bridged']} bridged) "
+          f"in {stats['elapsed_s']:.0f}s", file=log, flush=True)
+    return out, stats
+
+
 def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
            classes: list[str] | None = None, include_suggestive: bool = False,
            pad: float = 0.5, merge_gap: float = 1.5, min_hits: int = 1,
@@ -847,7 +867,8 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
            confirm_fps: float = 12.0, confirm_min_frames: int = 5, confirm_max_gap: int = 2,
            confirm_extend: float = 10.0, confirm_max_window: float = 20.0,
            box_margin: float = 0.25, tonemap: bool = True, verify=True,
-           verify_accept: float = VERIFY_ACCEPT, verify_borderline: float = VERIFY_BORDERLINE) -> dict:
+           verify_accept: float = VERIFY_ACCEPT, verify_borderline: float = VERIFY_BORDERLINE,
+           shot_coverage: bool = True, span: tuple[float, float] | None = None) -> dict:
     """Sample frames at `fps`, run NudeNet, then confirm each hit with a dense local re-sample.
 
     model: "320n" (bundled), "640m" (separate download), "auto" (640m if present and on CUDA)
@@ -867,6 +888,9 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
     verify: second opinion on every explicit box (True: SigLIP Verifier, False: off, or an object
            with .score(img, boxes)); segments it rejects are left out of `segments` and listed
            under `rejected`; borderline ones become review-only (see apply_verdict).
+    shot_coverage: blur every accepted segment's whole shot(s), tracked densely, bridged across
+           short cutaways (see coverage.py), so the blur does not flicker inside a shot.
+    span: (start, end) seconds to scan instead of the whole film (development and tests).
     """
     from .whispercpp import fmt_clock
     from .devices import pick
@@ -950,12 +974,13 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
 
     t1 = time.time()
     dec: dict = {}
-    expected = int(dur * fps) if dur else 0
+    scan = {} if span is None else {"start": span[0], "duration": span[1] - span[0]}
+    expected = int(((span[1] - span[0]) if span else dur) * fps) if dur else 0
     print(f"[nudity-start] scanning {video.name} at {fps} fps"
           + (f" (~{expected} frames, {fmt_clock(dur)})" if expected else ""), file=log, flush=True)
     last_report = time.time()
     k = 0
-    for t, img in sample_frames(video, fps, width, hwdecode=hwdecode, stats=dec, tonemap=tonemap):
+    for t, img in sample_frames(video, fps, width, hwdecode=hwdecode, stats=dec, tonemap=tonemap, **scan):
         if k == 0:
             print(f"[nudity-decoder] decoder={dec.get('decoder', '?')} ({dec.get('reason', '')})", file=log, flush=True)
         k += 1
@@ -1054,6 +1079,11 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
     for s in confirmed:
         s["samples"] = [{"t": round(x["t"], 3), "boxes": x["boxes"]} for x in s.get("samples", [])]
     confirmed = clamp(confirmed, dur)
+    cover_stats = None
+    if shot_coverage and confirm_fps and confirmed:
+        confirmed, cover_stats = _shot_coverage(video, confirmed, classes, cth, dur, width, dense_hw, run,
+                                                tonemap, log)
+        confirmed = clamp(confirmed, dur)
     apply_policy(confirmed, policy, cut_longer_than, cut_classes)
     unconfirmed = clamp(unconfirmed, dur)
     for s in unconfirmed:
@@ -1088,7 +1118,9 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
             "context": list(getattr(verifier, "context", VERIFY_CONTEXT)), **verdicts,
             "boxes": getattr(verifier, "boxes", None), "elapsed_s": round(getattr(verifier, "elapsed", 0.0), 2)},
         "rejected": rejected,
+        "coverage": cover_stats,
         "tonemap": bool(tonemap),
+        **({"span": [span[0], span[1]]} if span else {}),
         "frames_sampled": n_frames,
         "model_load_s": round(t_load, 2),
         "elapsed_s": round(elapsed, 2),

@@ -128,6 +128,7 @@ class DetectWithVerifierTests(unittest.TestCase):
                 mock.patch.object(nudity.media, "duration", return_value=100.0), \
                 mock.patch.object(nudity.subprocess, "run", return_value=probe), \
                 mock.patch("cleanfilter.devices.pick", return_value="cpu"):
+            kw.setdefault("shot_coverage", False)
             res = nudity.detect("movie.mkv", fps=2.0, letterbox_crop=False, log=io.StringIO(), verify=v, **kw)
         return res, v
 

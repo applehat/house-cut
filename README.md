@@ -352,7 +352,7 @@ $CF serve                           # web UI on port 8787
 $CF detect-profanity "$V" [--source whisper|subs|auto|both] [--backend auto|whispercpp|faster-whisper] [--model large-v3-turbo|small|...] [--tiers strong,blasphemy|all]
 $CF compare-reviews A.cleanfilter.json B.cleanfilter.json   # diff two analyses of the same title
 $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
-                         [--no-verify] [--verify-accept 0.2] [--no-tonemap]
+                         [--no-verify] [--verify-accept 0.2] [--no-tonemap] [--no-shot-coverage]
 $CF detect-crude "$V" | movie.srt [--subs movie.srt] [--mute-threshold 0.5]   # crude-sentence scores
 $CF detect-scenes "$V" [--nudity review.json] [--prompts FILE]   # sex-scene blocks (experimental)
 $CF analyze "$V" --scenes                                        # include scene detection in a full analysis
@@ -634,6 +634,20 @@ you to check; the rest are left out of the review (and listed under `rejected` i
 JSON). `--no-verify` turns the second opinion off. It costs a few minutes per film on a GPU.
 How well this works is measured, with numbers, in [ROADMAP](ROADMAP.md); NudeNet and the second
 opinion can both still be wrong, which is one reason for review-first.
+
+**The blur covers whole shots.** NudeNet misses frames (motion, a turned body, a partial view),
+so a blur built from its hits alone switches off and on inside a shot, and the nudity flashes
+between two blurs. Once a shot has accepted nudity, the blur now covers that shot from its first
+frame to its last. The shot is re-detected at 6 fps. At each moment the blur covers every box seen
+within half a second; across a longer miss the boxes on both sides are joined, and before the
+first or after the last hit the nearest boxes are held to the shot's edges. Inside such a shot,
+weaker boxes (down to 0.6 times the threshold) are covered too, so a second person is not left
+out. When tracking is uncertain the whole frame is blurred for that shot: hits in under 30 % of
+its frames, a very large region, or fast motion. Cutaways of up to 3 s between two covered shots
+are covered as well. So are longer ones, up to 12 s, while covered shots make up most of the
+scene so far. The covered shots become one segment, so a long stretch is suggested as a cut
+(`--cut-longer-than`), with a bridge card. Shot cuts come from ffmpeg's scene score.
+`--no-shot-coverage` goes back to blurring only around the hits.
 
 **Sex scenes (optional, off by default).** Scattered nudity frames do not tell you where a
 scene starts and ends, so an optional second detector looks for whole scenes. Turn it on

@@ -114,7 +114,8 @@ def _nudity_confirm_kwargs(a) -> dict:
                 confirm_min_frames=a.confirm_min_frames, confirm_max_gap=a.confirm_max_gap,
                 box_margin=a.box_margin, tonemap=not getattr(a, "no_tonemap", False),
                 verify=not getattr(a, "no_verify", False),
-                verify_accept=getattr(a, "verify_accept", 0.2))
+                verify_accept=getattr(a, "verify_accept", 0.2),
+                shot_coverage=not getattr(a, "no_shot_coverage", False))
 
 
 def cmd_detect_nudity(a) -> int:
@@ -608,6 +609,9 @@ def build_parser() -> argparse.ArgumentParser:
                             "costumes, faces, hands, objects); rejected detections are otherwise left out of the review")
         q.add_argument("--verify-accept", type=float, default=0.2,
                        help="second-opinion score a segment needs to stand (median over its frames, 0-1)")
+        q.add_argument("--no-shot-coverage", action="store_true",
+                       help="blur only around the detections instead of each accepted shot from its first frame "
+                            "to its last (the blur then flickers when the detector misses frames)")
         q.add_argument("--no-tonemap", action="store_true",
                        help="feed HDR frames to NudeNet without tone-mapping them to SDR (old behaviour)")
         if not prefix:

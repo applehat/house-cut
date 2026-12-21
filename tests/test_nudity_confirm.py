@@ -261,6 +261,7 @@ class DetectPipelineTests(unittest.TestCase):
                 mock.patch.object(nudity.subprocess, "run", return_value=probe), \
                 mock.patch("cleanfilter.devices.pick", return_value="cpu"):
             kw.setdefault("verify", False)
+            kw.setdefault("shot_coverage", False)
             return nudity.detect("movie.mkv", fps=2.0, letterbox_crop=False, log=__import__("io").StringIO(), **kw)
 
     def test_blip_kept_unconfirmed_and_real_hit_confirmed(self):
@@ -284,6 +285,23 @@ class DetectPipelineTests(unittest.TestCase):
         self.assertEqual(acts, [("keep", False), ("blur", True)])
         self.assertIn("unconfirmed", doc["segments"][0]["reason"])
         self.assertEqual(review.validate(doc), [])
+
+    def test_shot_coverage_blurs_the_whole_shot(self):
+        # shots 40-49.5, 49.5-52 (holds the hit at 50-51), 52-70: the blur covers 49.5-52 exactly
+        from cleanfilter import cutplan, frames
+        info = mock.Mock(transfer=None)
+        with mock.patch.object(cutplan, "probe_shot_bounds", return_value=[40.0, 49.5, 52.0, 70.0]) as pb, \
+                mock.patch.object(frames, "probe", return_value=info):
+            res = self.run_detect(shot_coverage=True)
+        real = [s for s in res["segments"] if s.get("confirmed")]
+        self.assertEqual(len(real), 1)
+        self.assertEqual((round(real[0]["start"], 3), round(real[0]["end"], 3)), (49.4, 52.1))
+        self.assertEqual(real[0]["action"], "blur")
+        self.assertEqual(real[0]["coverage"]["shots"], [[49.5, 52.0, "tracked"]])
+        self.assertEqual(real[0]["samples"][0]["t"], 49.501)
+        self.assertTrue(real[0]["samples"][0]["boxes"])  # held back to the shot's first frame
+        self.assertEqual(res["coverage"]["shots"], 1)
+        pb.assert_called_once()
 
     def test_confirmation_off_keeps_old_behaviour(self):
         res = self.run_detect(confirm_fps=0)
