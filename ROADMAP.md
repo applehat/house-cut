@@ -173,7 +173,7 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - **Still wrong / not done.**
   - All true examples come from one scene (purple-lit strip club). Thresholds need films with other kinds of real nudity (daylight, bedroom, male nudity) before they can be trusted; there is no male-nudity positive at all.
   - NudeNet's recall is unchanged: the 23:21-24:40 sex montage is still found only by scene detection, and frames NudeNet misses are not looked at.
-  - The full re-run of both films with the new code (tone-mapped scan, verifier inline) is still owed: the GPU was busy with transcription, and the results above re-check the existing detections instead. Expected time with a free GPU, not yet measured end to end: about 15-25 min per 2-hour 4K film (decode ~15x real time, 640m ~20 ms per frame at 2 fps, dense windows and verifier a few minutes).
+  - Full re-run of both films with the merged code (Dec 21, GPU, tone-mapped, verifier and coverage on; nudity about 10.5 min per film, scenes 3.4 min; results in `cleanfilter-devlib/backup/*-full.json`, not yet installed into the review sidecars). Deadpool & Wolverine: 0 suggested, 1 review-only (2:00:52, false: a scarred bare chest in the credits), 43 rejected. Deadpool (2016): cut 71:06.1-71:15.8 and blur 71:30.6-71:35.4 (both real), review-only 26:33 (real), everything else rejected. Scenes: Deadpool (2016) cuts 23:22-24:40 and 71:09.9-71:33.7 (both real) plus 4 review-only (22:06 real lead-in, 35:25 mild, 72:27 and 72:57 false); D&W 2 review-only (51:22 borderline, 1:51:23 false). Every suggested item was checked by eye.
   - Nudity tiers (covered vs exposed) are still deferred; the verifier only judges exposed classes.
 
 ## Blur must not flicker: whole-shot coverage (built Dec 21, `coverage.py`)
@@ -186,6 +186,15 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - **Open:**
   - Frame timestamps from `frames.frames_at` and `frames.iter_window` differ by about one frame. The slack covers this, but it should be fixed in `frames.py`.
   - The whole-frame threshold values were tuned on one scene.
+
+## Nudity: parked on Dec 21 (owner decision), pick up here
+The owner stopped nudity work here to finish the language pass first; the film being cleaned (Deadpool & Wolverine) has no real nudity as far as known. State: detection, second opinion, whole-shot coverage and correct frames are merged and on main. To do when this is picked up again, most valuable first:
+1. Test on more films with real nudity of other kinds (daylight, bedroom, male nudity). Every true example so far is one purple-lit scene, and there is no male-nudity positive, so the verifier threshold (0.2) and the coverage thresholds are not proven. Build the labelled set outside the repo and re-measure with `scripts/eval_nudity_verifier.py`.
+2. Recall: NudeNet misses are never looked at. Known misses: the Deadpool (2016) shot 71:17.7-71:23.0 (bare hip and buttock at the frame edge) and the whole 23:21-24:40 montage (found only by scene detection). Ideas: run the SigLIP nude/clothed prompts on person crops in shots next to accepted ones; lower the in-shot threshold further; treat an accepted shot's whole scene as suspect.
+3. Fix the one-frame timestamp difference between `frames.frames_at` and `frames.iter_window` (hidden today by the 0.1 s slack).
+4. Install the full re-run results into the Deadpool (2016) review sidecar (D&W gets them with the language pass).
+5. Scene detection stays off by default until 3-5 more films are tested; its review-only items are often false (clothed kissing).
+6. Nudity tiers (revealing / partial / full) are still deferred; ideas from Cleanplex worth trying: per-label thresholds and a verifier trained on the reviewer's own keep/blur decisions.
 
 ## Agreed order of remaining work
 1. Bridge cards for skipped scenes (done, see step 4).
