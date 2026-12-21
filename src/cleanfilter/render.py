@@ -224,9 +224,18 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         for it in items:
             if it.kind == "piece":
                 src = f"[vs{pi}]" if n > 1 else f"[{vin}]"
-                a = max(0.0, it.start - half) if it.start > 0 else 0.0
-                b = it.end - half if it.end < dur - 1e-3 else dur + 1.0
-                chain = f"{src}trim=start={a:.6f}:end={b:.6f},setpts=PTS-STARTPTS"
+                # trim (generous, for an early end of stream) + select (exact, pts-based): some
+                # ffmpeg builds drop a frame in trim when pts + duration passes the end, and only
+                # some inputs (the blur pipe) carry frame durations
+                first, last = it.start <= 0, it.end >= dur - 1e-3
+                a = it.start - half
+                b = it.end - half
+                chain = f"{src}trim=start={0.0 if first else max(0.0, a - 2 * half):.6f}"
+                chain += f":end={dur + 1.0 if last else b + 4 * half:.6f}"
+                conds = ([] if first else [f"gte(t,{a:.6f})"]) + ([] if last else [f"lt(t,{b:.6f})"])
+                if conds:
+                    chain += ",select='" + "*".join(conds) + "'"
+                chain += ",setpts=PTS-STARTPTS"
                 if it.fade_in:
                     chain += f",fade=t=in:st=0:d={it.fade_in:.3f}"
                 if it.fade_out:
