@@ -18,7 +18,7 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
 
 ## Environment
 - **Server "tower":** Unraid 7.3.4, ~240 GB RAM, Xeon E5-2620 v4 (no Quick Sync).
-  - GPU: NVIDIA Quadro M4000 (Maxwell, sm_52, 8 GB). NVENC h264/hevc works. NVDEC can't decode HEVC, so CPU fallback is automatic.
+  - GPU: NVIDIA Quadro M4000 (Maxwell, sm_52, 8 GB). NVENC h264/hevc works. NVDEC can't decode HEVC, so CPU fallback is automatic (on Turing and newer, auto mode uses NVDEC for HEVC/VP9, Ampere+ for AV1).
   - Reachable on the tailnet at `tower.tail704c9d.ts.net` (LAN 192.168.1.30).
 - **Container `plex-clean-filter`:**
   - UI: `http://tower.tail704c9d.ts.net:8787`
@@ -35,7 +35,7 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
   1. faster-whisper/CTranslate2 on GPU (sm_53+ only)
   2. whisper.cpp on CUDA (what the M4000 uses; default model large-v3-turbo)
   3. faster-whisper on CPU
-- NudeNet runs through onnxruntime-gpu pinned to 1.20.0, the last release with sm_52 kernels.
+- NudeNet runs through onnxruntime-gpu pinned to 1.20.0 in the Docker image, the last release with sm_52 kernels (the code calls `onnxruntime.preload_dlls()` only if the installed version has it). The native Windows setup uses a current onnxruntime-gpu.
 - Hardware decode: `CLEANFILTER_HWDECODE=auto|cuda|cpu`.
 - **API:** `/api/info`, `/api/library`, `/api/jobs`, `/api/jobs/{id}`, `/api/review/{video_id}`, `POST /api/jobs/analyze`, `POST /api/jobs/render`, `GET /api/reviews/pending`, `GET /api/media/{id}/info|stream|clip|frame`, `GET /static/{name}`.
 - A `compare-reviews` CLI command diffs two review JSONs.
@@ -140,7 +140,7 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
 1. Bridge cards for skipped scenes (done, see step 4).
 2. Clean subtitles and the crude-sentence filter (done, see step 3; the crude filter stays off by default, and auto-analysis does not run it yet).
 3. Auto-analysis by age rating (built, see below).
-4. Running natively on a Windows GPU.
+4. Running natively on a Windows GPU (done, see "Native Windows GPU analysis" under Environment).
 5. Nudity tiers (deferred).
 6. README screenshots.
 

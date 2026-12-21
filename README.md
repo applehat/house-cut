@@ -191,8 +191,9 @@ so paths line up if you use the optional Plex scan.
 ### GPU notes (older NVIDIA cards)
 
 * **Encoding** uses NVENC when available (`h264_nvenc` first), otherwise the CPU.
-* **NudeNet** uses CUDA through onnxruntime-gpu 1.20, which still includes Maxwell
-  (sm_52) kernels. Newer onnxruntime-gpu releases dropped them.
+* **NudeNet** uses CUDA through onnxruntime-gpu 1.20 in the Docker image, which still includes
+  Maxwell (sm_52) kernels. Newer onnxruntime-gpu releases dropped them. (The native Windows setup
+  below uses a current onnxruntime-gpu, which needs a newer GPU.)
 * **Whisper** has two engines. CTranslate2 (faster-whisper) wheels only include kernels
   for sm_53 and newer. whisper.cpp is built with CUDA for sm_52, sm_61, sm_75 and sm_86,
   so it runs Whisper on the GPU on Maxwell cards such as the Quadro M4000 too.
@@ -320,8 +321,9 @@ docker push ghcr.io/applehat/whispercpp-cuda:v1.9.6
 
 **NudeNet frame decoding.** Frame sampling uses NVIDIA NVDEC (`ffmpeg -hwaccel cuda`) when an
 NVIDIA GPU is present and the codec is one every NVDEC generation decodes (H.264, MPEG-2,
-VC-1, MPEG-1). HEVC and other codecs stay on the CPU in auto mode, because Maxwell GPUs
-(Quadro M4000) cannot decode HEVC. If CUDA decoding fails before any frame is produced, the
+VC-1, MPEG-1), or HEVC/VP9 on Turing and newer (compute capability 7.5+) and AV1 on Ampere and
+newer. Other combinations stay on the CPU in auto mode, because Maxwell GPUs (Quadro M4000)
+cannot decode HEVC. If CUDA decoding fails before any frame is produced, the
 scan falls back to CPU decoding. `CLEANFILTER_HWDECODE=auto|cuda|cpu` overrides this. The
 nudity JSON records `decoder` and `decoder_reason`.
 * `docker-compose.yml`: example for non-Unraid hosts.
