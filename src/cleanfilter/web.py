@@ -751,21 +751,25 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             except Exception:
                 clip_audio[akey] = 0
         aidx = clip_audio[akey]
-        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}.mp4"
+        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}_v2.mp4"  # v2: pre-roll, tone-mapped
         out = cfg.preview_dir / key
         if not out.exists():
             with clip_lock:
                 if not out.exists():
                     tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{key}"
+                    # seek before the start on .m2ts (else the clip opens on grey garbage), tone-map HDR
+                    from . import frames as frames_mod
+                    ss_in, ss_out, clip_vf = frames_mod.clip_args(p, clip_start, 960)
                     cmd = [
                         "ffmpeg", "-hide_banner", "-v", "error", "-y",
-                        "-ss", f"{clip_start:.3f}",
+                        *ss_in,
                         "-i", str(p),
+                        *ss_out,
                         "-t", f"{clip_dur:.3f}",
                         "-map", "0:v:0",
                         "-map", f"0:a:{aidx}?",
                         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
-                        "-vf", "scale='min(960,iw)':-2",
+                        "-vf", clip_vf,
                         "-pix_fmt", "yuv420p",
                         "-c:a", "aac", "-b:a", "128k", "-ac", "2",
                         "-movflags", "+faststart",
