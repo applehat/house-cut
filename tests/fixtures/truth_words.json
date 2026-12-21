@@ -382,8 +382,8 @@
    "entry": "asshole*",
    "cue": "so we can spare a cleanup on aisle asshole.",
    "start": 1068.98,
-   "end": 1069.66,
-   "how": "hand: aligner spans + centre envelope",
+   "end": 1069.56,
+   "how": "hand: aligner spans + centre envelope; ends with the last burst of sound (muting to 1069.50 already silences it)",
    "mute_test": true
   },
   {
