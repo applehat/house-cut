@@ -86,6 +86,13 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 ### 5. README screenshots
 - Capture real screenshots from tower (library, jobs with progress, review screen) and add a short usage walkthrough to the README.
 
+## Automatic analysis by age rating (built)
+- `ratings.py`: US film and TV scales, parsing (other countries -> unknown), Plex lookup (`/library/sections/{key}/all?type=1|2|4`, matched to files by path suffix, cached in `ratings-cache.json`), `.nfo` fallback.
+- `autoanalyze.py`: settings (`auto-analyze.json`, off by default), watcher thread (scan, stable-file check, skip rules, one auto job at a time, not during user jobs, quiet hours), confirmed "queue existing" action. Endpoints `GET/PUT /api/auto`, `POST /api/auto/queue-existing`, `POST /api/ratings/refresh`. Jobs carry `origin` and `reason`.
+- UI: **Auto** tab, rating pill and filter in the library, "auto" badge and reason in the jobs list.
+- Not yet verified against a real Plex server (all Plex responses are mocked in tests): the exact `contentRating` fields for episodes, and whether path matching holds for the owner's mounts.
+- Ideas: optional free metadata source (for example OMDb or TMDb with the owner's own key) as a third rating source; per-title rating override in the UI.
+
 ## Later ideas
 - NudeNet threshold tuning (320n gives false positives); CLIP as a second opinion.
 - Plex auto-scan after render via `PLEX_URL` / `PLEX_TOKEN`.
