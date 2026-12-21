@@ -26,7 +26,8 @@ Released under the MIT license.
 1. **Analyze** runs the detectors and writes `<video>.cleanfilter.json` with
    `"status": "pending_review"`.
 2. **Review**: change a segment's `action` to `mute`, `cut`, `blur` or `keep`,
-   adjust `start`/`end`, add or delete segments.
+   adjust `start`/`end`, add or delete segments. For a cut, choose what viewers see
+   instead (a short **bridge card** or a gentle cut, see [Cuts and bridge cards](#cuts-and-bridge-cards)).
 3. **Approve** marks the review approved.
 4. **Render** writes the cleaned edition. It refuses to run unless the review is approved.
 
@@ -43,6 +44,9 @@ The Docker image starts the web UI by default.
   Play a short preview around each segment (a small transcoded clip, or the original
   streamed with HTTP Range/seek). Change the action, adjust start and end, add or
   delete segments, and save back to the JSON.
+- For a **cut**, the panel also shows *In the clean edition*: **Fade to a card** (a bridge
+  card) or **Gentle cut, no card**, an editable card text, and a **Write summary** button that
+  asks a local language model to describe what the story loses in that cut.
 - **Approve**, then **Render** with progress. If `PLEX_URL` and `PLEX_TOKEN` are set,
   a Plex library scan can be triggered after the render.
 - Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original) or
@@ -132,6 +136,9 @@ $CF render "$V"                     # finds the review file next to the video
 $CF render "$V" --bleep             # 1 kHz bleep instead of silence
 $CF render "$V" --force             # skip the approval check
 $CF render "$V" --dry-run           # print the ffmpeg command
+$CF render "$V" --no-snap           # keep cut edges exactly as reviewed
+$CF render "$V" --hard-cuts         # old-style hard splices: no snapping, fades or cards
+$CF summarize "Movie (2010).cleanfilter.json"   # write bridge-card text for long cuts (local model)
 $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)
@@ -153,7 +160,10 @@ Environment variables: `CLEANFILTER_CONFIG` (folder holding `profanity.txt`, def
 `CLEANFILTER_REVIEW_DIR`, `CLEANFILTER_WORK_DIR`, `CLEANFILTER_OUTPUT_DIR`,
 `CLEANFILTER_WHISPER_MODEL`, `CLEANFILTER_WHISPER_BACKEND`, `CLEANFILTER_MODELS_DIR`,
 `CLEANFILTER_WHISPERCPP_BIN`, `CLEANFILTER_THREADS`, `CLEANFILTER_DEVICE`,
-`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `PLEX_URL`, `PLEX_TOKEN`.
+`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `PLEX_URL`, `PLEX_TOKEN`,
+`CLEANFILTER_SUMMARY_MODEL` (`qwen3-4b` default, `phi4-mini`, `qwen2.5-1.5b`),
+`CLEANFILTER_SUMMARY_DOWNLOAD` (`0` = never download the summary model),
+`CLEANFILTER_CARD_FONT` (TrueType font for bridge cards).
 
 In Docker, CLI commands work too, e.g.
 `docker exec plex-clean-filter python3 -m cleanfilter info`.
@@ -259,8 +269,11 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
      "label": "dick.", "tier": "moderate"},
     {"id": "s0002", "start": 391.25, "end": 392.75, "action": "blur", "suggested_action": "blur",
      "category": "nudity", "confidence": 0.453, "reason": "nudity: FEMALE_BREAST_EXPOSED ...",
-     "samples": [{"t": 392.0, "boxes": [[0.04, 0.12, 0.20, 0.45, "FEMALE_BREAST_EXPOSED", 0.453]]}]}
-  ]
+     "samples": [{"t": 392.0, "boxes": [[0.04, 0.12, 0.20, 0.45, "FEMALE_BREAST_EXPOSED", 0.453]]}]},
+    {"id": "s0003", "start": 1401.98, "end": 1480.19, "action": "cut", "category": "sex scene",
+     "treatment": "bridge", "card_text": "Wade and Vanessa spend a year together.", "card_source": "model:qwen3-4b"}
+  ],
+  "transcript": [{"start": 1.2, "end": 3.4, "text": "..."}]
 }
 ```
 
@@ -270,6 +283,11 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 * `confidence` 0..1: Whisper word probability for speech; NudeNet score for visuals;
   0.4 for "subtitles only" suggestions; max 0.6 for subtitle-timed hits.
 * Times are seconds on the original timeline. `samples[].boxes` are normalised 0..1.
+* `treatment` (cuts only): `bridge`, `plain` or `obscure` (reserved; renders as `bridge` for
+  now). Missing = the default: `bridge` for "sex scene" segments and cuts of 5 s or more,
+  otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".
+* `transcript` (optional): Whisper segments, kept for card summaries and to keep cut edges out
+  of the middle of a line.
 
 ## What each step does
 
@@ -291,7 +309,8 @@ NudeNet can produce false positives, which is one reason for review-first.
 **Render.**
 * mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
   (or a bleep mixed in).
-* cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded.
+* cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded, with
+  gentle joins or bridge cards (see [Cuts and bridge cards](#cuts-and-bridge-cards)).
 * blur: frames go through OpenCV; only the NudeNet boxes are blurred (Gaussian by
   default, soft edges), interpolated between samples.
 * Encoder auto-detect order: NVENC, then QSV, then VAAPI, then libx264/libx265.
@@ -303,9 +322,46 @@ NudeNet can produce false positives, which is one reason for review-first.
 **Subtitles.** All embedded text subtitle tracks and sidecar `.srt`/`.vtt` files are
 collected (sidecars duplicating an embedded track are skipped). Cues inside cuts are
 dropped, cues partly overlapping a cut are clipped, the rest are shifted earlier by
-the cut time before them. Listed words/phrases are masked with `*`. Results are
+the cut time before them (minus the time of any bridge cards before them). Listed words/phrases are masked with `*`. Results are
 embedded in the MKV and written as `<name> {edition-Clean}.srt` (or `.{lang}.srt`
 when there are several tracks). Image-based subtitles (PGS/VobSub) are skipped.
+
+## Cuts and bridge cards
+
+A cut never jumps abruptly in the clean edition:
+
+* **Snapping.** Each cut edge moves outward (a cut only ever grows) to a shot change or a gap in
+  the dialogue if one is within about a second, so a cut does not chop a shot or a sentence.
+  Shot changes are found with ffmpeg's scene score on a couple of seconds around each edge;
+  dialogue comes from the saved transcript or the subtitles. Two cuts less than 1.5 s apart
+  become one. `--no-snap` turns this off.
+* **Gentle cut** (`plain`): a quick dip to black (0.25 s out, 0.25 s in) and a 0.12 s audio
+  crossfade across the join. The crossfade takes 0.06 s of sound from each side of the join, so
+  up to 0.06 s of audio from just inside the cut is mixed in at falling volume.
+* **Bridge card** (`bridge`): the picture and sound fade out (0.75 s), a card is shown on
+  black, then the picture fades back in. The card says *Skipped 1:19* and one or two sentences,
+  e.g. "Wade and Vanessa spend a year together." It stays up 3.5 to 9 s depending on the
+  amount of text, in a TV-readable size, with the sound silent. On HDR sources the text is drawn
+  at about SDR white (not full PQ brightness).
+* The output keeps the source's resolution, pixel format, colour signalling (HDR10 tags) and
+  audio layout. Cut edges are put on the frame grid so picture and sound stay in sync however
+  many cuts there are; subtitles shift by the cut time minus the card time.
+
+**Card text.** Type it in the review panel, or press **Write summary** (or run
+`cleanfilter summarize <review.json>`). The summary is written by a small language model that
+runs locally on the CPU (or an NVIDIA GPU in the CUDA image) from the dialogue inside the cut:
+the fullest English text subtitle track, or the Whisper transcript. Sound tags such as
+"(Moaning)" and listed swear words are removed before the model sees the dialogue, and an answer
+that mentions anything sexual, nudity or a listed word is thrown away. With no dialogue, no model
+or a rejected answer the card just says "Scene removed.". The text is a draft: read it before you
+approve, because small models get names and details wrong.
+
+The default model is [Qwen3-4B-Instruct-2507](https://huggingface.co/onnx-community/Qwen3-4B-Instruct-2507-ONNX)
+(Apache-2.0, 4-bit ONNX, about 4 GB). It is downloaded into the models folder (`/config/models/summary`
+in Docker) the first time you ask for a summary, checked against pinned sha256 sums, and runs
+with onnxruntime, so there is nothing else to install. A card takes about 10 to 15 s on a laptop
+CPU and 5 to 7 s on a GPU, after a one-time 20 to 40 s load. Set `CLEANFILTER_SUMMARY_DOWNLOAD=0`
+to never download it.
 
 ## Tests
 

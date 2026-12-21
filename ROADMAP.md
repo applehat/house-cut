@@ -76,9 +76,22 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 
 ### 4. Sex-scene detection with bridge cards
 - **Detection:** CLIP zero-shot on sampled frames, combined with NudeNet hits and audio/subtitle cues over a sliding window, to flag scene blocks rather than scattered frames.
-- **Default treatment is a bridge card:**
-  - Fade to black, show a short card like "Skipped 0:48: they spend the night together", then fade back.
-  - The summary is written by a local LLM from the dialogue and is editable in review.
+- **Bridge cards and gentle cuts: done** (`cutplan.py`, `render.py`, `summary.py`, review panel).
+  - Every cut: edges snapped outward to a shot change or dialogue gap within 1 s, cuts under 1.5 s apart merged, dip to black (0.25 s each side) and 0.12 s audio crossfade. Edges on the frame grid so A/V cannot drift.
+  - Per-segment `treatment` in the review JSON: `bridge` (default for "sex scene" and cuts of 5 s or more), `plain`, `obscure` (reserved, renders as `bridge`). `card_text` editable in the review panel; "Write summary" calls `POST /api/review/{id}/summary`.
+  - Bridge: 0.75 s fade out, card ("Skipped 1:19" + text, 3.5 to 9 s by text length, HDR-safe grey), 0.75 s fade in, silence under the card. Subtitles shift by cut time minus card time.
+  - Checked on two Deadpool (2016) excerpts (HDR10 4K, 10 audio tracks, NVENC): output keeps 3840x2160 yuv420p10le, BT.2020/PQ tags and mastering-display metadata, all audio layouts; frame count exact (6741 - 2027 cut + 216 card = 4930); after the card the picture matches the expected source frame exactly and audio cross-correlation shows the same constant offset (-21 ms, the AAC priming that matches the video start) before and after every join; subtitles retimed by the same amount as A/V.
+  - Summary model benchmark (ONNX q4 via onnxruntime, greedy, CPU = laptop i7 shared with another job, 8-thread default; GPU = RTX 3070 Ti Laptop with onnxruntime-gpu 1.22):
+
+    | Model (licence, download) | Deadpool 23:21 "year of holidays" card | Deadpool 71:09 "strip club" card | s/card CPU (GPU) |
+    |---|---|---|---|
+    | Qwen3-4B-Instruct-2507 (Apache-2.0, 4.0 GB) **default** | "Vanessa and Wade celebrate many holidays together, from Halloween to Thanksgiving, with fun messages and jokes." (good) | "Wade and Francis are looking for Vanessa in the crowd..." (place right, wrong friend: it is Weasel) | 10-15 (5-7) |
+    | Phi-4-mini-instruct (MIT, 2.8 GB) | "Five mini-lion-bots cuddle on Valentine's Day..." (wrong) | "Wade arrives on stage to greet Vanessa, calling her irony..." (wrong) | 9-10 |
+    | Qwen2.5-1.5B-Instruct (Apache-2.0, 1.8 GB) | "Vanessa and Halloween are engaged in a playful argument..." (wrong) | "Wade is stalking a fox, and Francis is on stage." (wrong) | 3-4 |
+    | Qwen3-1.7B, SmolLM2-1.7B (Apache-2.0), Gemma-3-1B (Gemma terms) | generic or invented plots ("escape the prison") | | 3-5 |
+
+    1-2B models are not good enough; Qwen3-4B is the smallest that names the right people. In a short excerpt (little dialogue before the cut) even Qwen3-4B guessed names wrongly ("Vanessa and the Defender"), so the card stays a draft the reviewer checks. The prompt gets the film title, character names heard nearby (SDH speaker labels and repeated capitalised words), 4 lines before, the lines inside and 3 after; sound tags and listed words are stripped first; answers with sexual/nudity words or listed words are rejected (plain card instead).
+  - Left: `obscure` treatment; a smarter name source (Plex cast metadata) for better cards; chapters are still dropped on cut renders (could be remapped with `cutplan.map_time`); cards are not added as subtitle cues; the blur path (OpenCV pipe) is 8-bit as before.
 - **Alternatives:**
   - Trim: cut only the explicit seconds and blur the lead-in and lead-out.
   - Obscure: full-frame heavy blur or dim, keeping the dialogue audio.
