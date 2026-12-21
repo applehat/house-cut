@@ -46,8 +46,21 @@ The Docker image starts the web UI by default.
 - **Review** each title on the Review tab (see [Reviewing a title](#reviewing-a-title)).
 - **Approve**, then **Render** with progress. If `PLEX_URL` and `PLEX_TOKEN` are set,
   a Plex library scan can be triggered after the render.
-- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original) or
-  `separate-dir` (into `CLEANFILTER_OUTPUT_DIR`).
+- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original),
+  `separate-dir` (into `CLEANFILTER_OUTPUT_DIR`) or `clean-library` (see below).
+
+**A separate clean library.** Set `CLEANFILTER_CLEAN_LIBRARY` (or `serve --clean-library`) to a folder and
+the Render dialog offers *Clean library*; set `CLEANFILTER_OUTPUT_MODE=clean-library` to make it the
+default (the dialog can still override it per render). The clean edition is written there with the title
+folders of your original library and Plex naming, with no edition tag and no release tags in the name:
+`Deadpool & Wolverine (2024)/Deadpool & Wolverine (2024).mkv` for a movie and
+`Show (2019)/Season 01/Show (2019) - S01E02 - Title.mkv` for an episode. A Plex library that points at that
+folder then needs nothing else. Mount the folder in Plex at the same path the app sees (the Plex scan
+trigger matches the section by path and then scans the clean library's section). The file is self-contained: the
+video, the main soundtrack first and flagged default (plus aligned same-language tracks), and the cleaned
+subtitles. Originals are never touched, moved or deleted by this or any other option, and the app does
+not offer to delete them; two versions of one title (a 2160p and a 1080p file) map to the same clean file name, so the second render
+asks before overwriting. Files in the clean library are not listed as source films.
 
 **Security note:** the web UI has no login. It is meant for your LAN or tailnet only;
 do not expose port 8787 to the internet.
@@ -230,7 +243,9 @@ The image is published at `ghcr.io/applehat/plex-clean-filter:latest` (NVIDIA/CU
 | Media (Path) | `/data` → `/mnt/user/Media`, read/write (same mount Plex uses) |
 | Appdata (Path) | `/config` → `/mnt/user/appdata/cleanfilter` |
 | Libraries | `CLEANFILTER_LIBRARIES=/data/Movies,/data/TV Series` |
-| Output Mode | `CLEANFILTER_OUTPUT_MODE=same-folder` |
+| Output Mode | `CLEANFILTER_OUTPUT_MODE=same-folder` (or `clean-library`) |
+| Clean Library (Path, optional) | `/clean` → e.g. `/mnt/user/Media/Cleaned Movies`, read/write; mount it in Plex at the same path |
+| Clean Library Path | `CLEANFILTER_CLEAN_LIBRARY=/clean` |
 | NVIDIA_VISIBLE_DEVICES | `all` |
 | NVIDIA_DRIVER_CAPABILITIES | `all` |
 | Plex URL / Plex Token (optional) | `PLEX_URL`, `PLEX_TOKEN` |
@@ -514,7 +529,9 @@ Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`, `mild` (op
 is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.40 s after
 (`--pad-before`, `--pad-after`). The long end padding is deliberate: whisper.cpp word ends come early,
 and with 0.12 s about 40% of mutes left a listed word that Whisper could still recognise; 0.4 s
-brings that to about 15 to 20% (`docs/multipass-report.md`).
+brings that to 7 to 19 of 104 mutes in repeated measurements on one film (`docs/multipass-report.md`).
+These numbers were measured against Whisper's own word times, which are only good to a few tenths of
+a second; the mute check below is the safety net.
 
 **Thorough analysis (second pass on the dialogue channel).** On a surround soundtrack the speech is in
 the front-centre channel and most of the music and effects are not, so a second transcription of the
@@ -539,7 +556,9 @@ and **Add mute** creates a segment for a miss (marked `source: check`). With `--
 itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are marked `source: verify`. After a
 render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
 pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
-*Repair mutes first* (`--verify-fix`) fixes the review before encoding. The check hears what Whisper hears: a word it cannot recognise may still be
+*Repair mutes first* (`--verify-fix`) fixes the review before encoding.
+The check re-creates the clean audio with the render's filters rather than decoding the finished file, and with several
+kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
 understood by a person, and it is only as good as the wordlist.
 
 **Muting on surround tracks.** Today's default silences every channel of every audio track. For surround
@@ -550,6 +569,19 @@ over a mute when their level relative to the centre is above -12 dB (`--centre-t
 just those channels hears a listed word there, or when the segment is marked *mute everything* (the mute check
 does that when a word stays audible). Stereo and mono tracks, and surround layouts without a centre channel, are
 always muted fully, and so are the stereo downmix tracks in the same file.
+
+**Audio tracks.** A film can carry several soundtracks: a dub listed first, commentary, a stereo
+downmix. The analysis and the previews use the film's *main* track: commentary and audio-description tracks
+are skipped, then the track in the analysed language with the most channels, a lossless codec and the
+higher bit rate wins. A track's language is its tag; when the tag is missing and the file has several tracks,
+Whisper's language detection listens to up to seven 30-second samples of that track (it stops after two
+agree) and the result is cached in `audio-languages.json` in the config folder, so it happens once per
+file. A Deadpool & Wolverine remux lists an untagged Russian dub first (heard as Russian in 5 of 7 samples),
+an English TrueHD 7.1 second and an English AC3 5.1 third; the TrueHD track is the main one. The render keeps the main
+track first and flagged default, and the other tracks only when they are in the same language *and* line up
+with the main track within 0.05 s (cross-correlation), so a differently-cut version of the dialogue is not kept
+by mistake. Other-language tracks are dropped (the log says which and why); `--keep-other-audio` (the Render
+dialog's option) keeps them. Every kept track is muted, gets its language tag, and the mute check listens to each of them.
 
 **Nudity.** Frames sampled at 2 fps through NudeNet. Default classes:
 exposed genitalia, female breast, buttocks, anus. Hits are merged across gaps up to
