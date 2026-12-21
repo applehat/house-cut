@@ -98,13 +98,16 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   occurrences of a word together, with one-click mute or keep for the whole group). Chips filter
   by category and tier, and *Unreviewed only* hides what you have already decided.
 - **Detection thumbnails and viewer.** Nudity and sex-scene segments show thumbnails (with the
-  detected boxes drawn on nudity detections). Tap a thumbnail to open the full-screen viewer: zoom, toggle
+  detected boxes drawn on nudity detections). Thumbnails and preview clips are decoded from before
+  the requested time, so Blu-ray `.m2ts` files no longer show grey, blocky pictures, and HDR films
+  are tone-mapped so they do not look washed out. Tap a thumbnail to open the full-screen viewer: zoom, toggle
   the boxes, step through detections (**Left**/**Right**, **Up**/**Down** to change segment)
   and decide with **B**, **C** or **K**; deciding moves on to the next detection.
 - **Unconfirmed detections.** Nudity hits seen in too few neighbouring frames (see
   [Nudity](#what-each-step-does)), weaker sex-scene blocks and low-scoring crude sentences
   arrive as *unconfirmed* with the action *keep*. They are hidden by default; *Show unconfirmed detections (n)* reveals them so
-  you can promote any that are real.
+  you can promote any that are real. Nudity hits that the second opinion rejects (costumes, faces,
+  hands, objects) are not in the list at all; the nudity JSON keeps them under `rejected`.
 - **Check mutes.** Listens to the clean audio of the saved review and lists listed words that can still be
   recognised (see [What each step does](#what-each-step-does)). Each row jumps to that time; **Widen** and
   **Add mute** fix it in one click. *Muting on surround tracks* (under the title) chooses, per film, between
@@ -282,6 +285,7 @@ $CF serve                           # web UI on port 8787
 $CF detect-profanity "$V" [--source whisper|subs|auto|both] [--backend auto|whispercpp|faster-whisper] [--model large-v3-turbo|small|...] [--tiers strong,blasphemy|all]
 $CF compare-reviews A.cleanfilter.json B.cleanfilter.json   # diff two analyses of the same title
 $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
+                         [--no-verify] [--verify-accept 0.2] [--no-tonemap]
 $CF detect-crude "$V" | movie.srt [--subs movie.srt] [--mute-threshold 0.5]   # crude-sentence scores
 $CF detect-scenes "$V" [--nudity review.json] [--prompts FILE]   # sex-scene blocks (experimental)
 $CF analyze "$V" --scenes                                        # include scene detection in a full analysis
@@ -336,7 +340,13 @@ VC-1, MPEG-1), or HEVC/VP9 on Turing and newer (compute capability 7.5+) and AV1
 newer. Other combinations stay on the CPU in auto mode, because Maxwell GPUs (Quadro M4000)
 cannot decode HEVC. If CUDA decoding fails before any frame is produced, the
 scan falls back to CPU decoding. `CLEANFILTER_HWDECODE=auto|cuda|cpu` overrides this. The
-nudity JSON records `decoder` and `decoder_reason`.
+nudity JSON records `decoder` and `decoder_reason`. When ffmpeg has the `scale_cuda` filter, frames
+are also scaled on the GPU and only the small picture is copied back, and the 2 fps scan skips
+non-reference frames: on a 4K HEVC film that is about 15x real time instead of 1.4x. All frames
+taken at a given time (thumbnails, the dense confirmation windows, letterbox samples, shot
+boundaries near cut edges) are decoded from a point before that time on files without a seek index
+(`.m2ts`, `.ts`), because a plain seek there lands on frames whose reference pictures are missing
+and decodes as grey blocks; a frame that still looks like that is fetched again from further back.
 * `docker-compose.yml`: example for non-Unraid hosts.
 
 **Bridge cards in Docker.** The images include the DejaVu font (`fonts-dejavu-core`, about
@@ -523,7 +533,23 @@ log shows the download progress; if the download fails the scan falls back to `3
 warning. Set `CLEANFILTER_NUDENET_DOWNLOAD=0` to never download (offline setups): `640m` is
 then used only if the file is already in the models folder or `CLEANFILTER_NUDENET_640M`
 points to it.
-NudeNet can still produce false positives, which is one reason for review-first.
+HDR films are tone-mapped to SDR before detection (NudeNet was trained on SDR pictures; on raw
+PQ frames skin-tight costumes score higher). `--no-tonemap` turns that off.
+
+**Second opinion on every nudity box.** NudeNet alone confuses skin-tight superhero suits,
+faces, hands, bare male chests and round objects with exposed skin, and a costume looks the same in
+every frame, so the dense confirmation cannot catch it. Every box NudeNet reports is therefore also
+shown to SigLIP (the same local zero-shot image model the sex-scene detector uses) with plenty of
+context around it (four and six times the box size, so it sees the whole person, not a patch of
+fabric). SigLIP compares "a topless woman", "bare breasts", "naked buttocks", "a naked person"
+against "a clothed person", "a person in a costume", "a man's bare chest", "a face", "a hand" and
+"an object". A segment keeps its suggested blur or cut when, in at least half its frames, the
+nude prompts win at least 20 % of the probability (`--verify-accept`, default 0.2). Segments
+between 0.05 and 0.2, or with one frame at 0.5 or more, become *unconfirmed* **keep** items for
+you to check; the rest are left out of the review (and listed under `rejected` in the nudity
+JSON). `--no-verify` turns the second opinion off. It costs a few minutes per film on a GPU.
+How well this works is measured, with numbers, in [ROADMAP](ROADMAP.md); NudeNet and the second
+opinion can both still be wrong, which is one reason for review-first.
 
 **Sex scenes (optional, off by default).** Scattered nudity frames do not tell you where a
 scene starts and ends, so an optional second detector looks for whole scenes. Turn it on
