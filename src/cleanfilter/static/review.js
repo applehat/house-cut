@@ -571,7 +571,7 @@ function rvThumbSrc(s) {
   }
   const t = Number(best.t);
   if (!isFinite(t)) return "";
-  return "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + t.toFixed(2) + "&w=160&segment=" + encodeURIComponent(s.id) + "&boxes=true";
+  return "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + t.toFixed(2) + "&w=480&segment=" + encodeURIComponent(s.id) + "&boxes=true";
 }
 
 function rvRowHtml(s) {
@@ -583,7 +583,7 @@ function rvRowHtml(s) {
     return '<button data-a="' + x + '"' + (a === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
   }).join("");
   return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
-    (thumb ? '<div class="rv-thumb"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
+    (thumb ? '<div class="rv-thumb" data-act="zoom" title="Tap to enlarge"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
     '<div class="rv-info"><div class="rv-l1"><span class="rv-t">' + fmtTime(s.start) + '</span><span class="rv-lbl" title="' + esc(s.reason || "") + '">' + esc(label) + "</span></div>" +
       '<div class="rv-l2"><span>' + conf + "%</span>" +
       (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
@@ -1261,6 +1261,7 @@ function rvKey(ev) {
   if (rvEl("reviewContent").style.display === "none") return;
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
   if (document.querySelector(".modal-backdrop.open")) return;
+  if (rvLb.el && rvLb.el.classList.contains("open")) { rvLbKey(ev); return; }
   const tg = ev.target;
   const tag = tg && tg.tagName ? tg.tagName.toLowerCase() : "";
   if (tag === "input" || tag === "select" || tag === "textarea" || (tg && tg.isContentEditable)) return;
@@ -1347,6 +1348,7 @@ function rvKey(ev) {
     const ab = ev.target.closest("button[data-a]");
     if (ab) { rvSetAction(id, ab.dataset.a); return; }
     if (ev.target.closest("button[data-act='rev']")) { rvToggleReviewed(id); return; }
+    if (ev.target.closest("[data-act='zoom']")) { rvLbOpen(id); return; }
     rvSelect(id, { play: true, reveal: false });
   });
   list.addEventListener("error", function(ev) {
@@ -1391,3 +1393,130 @@ function rvKey(ev) {
   rvEl("rvChipsCat").addEventListener("click", chipHandler);
   rvEl("rvChipsTier").addEventListener("click", chipHandler);
 })();
+
+/* ================= detection lightbox =================
+   Full-screen look at what the detector flagged: large frame, boxes on/off, step through the
+   segment's sampled frames, tap to zoom, and decide (blur / cut / keep) without leaving it. */
+
+const rvLb = { el: null, id: null, i: 0, boxes: true, zoom: false };
+
+function rvLbSegs() { return rvSegs().filter(function(s) { return s.samples && s.samples.length && s.id; }); }
+
+function rvLbEnsure() {
+  if (rvLb.el) return rvLb.el;
+  const el = document.createElement("div");
+  el.className = "rv-lb";
+  el.innerHTML =
+    '<div class="rv-lb-top"><div class="rv-lb-title" id="rvLbTitle"></div><button class="rv-lb-x" data-lb="close" aria-label="Close">&times;</button></div>' +
+    '<div class="rv-lb-stage" id="rvLbStage"><img id="rvLbImg" alt="Detected frame"><div class="rv-lb-load" id="rvLbLoad">Loading frame...</div></div>' +
+    '<div class="rv-lb-bar"><button data-lb="sprev" title="Previous sampled frame">&lsaquo; frame</button><span class="rv-lb-pos" id="rvLbPos"></span>' +
+      '<button data-lb="snext" title="Next sampled frame">frame &rsaquo;</button><button data-lb="boxes" id="rvLbBoxes">Hide boxes</button><button data-lb="zoom" id="rvLbZoom">Zoom</button></div>' +
+    '<div class="rv-lb-acts" id="rvLbActs"></div>' +
+    '<div class="rv-lb-nav"><button data-lb="prev">&larr; Previous detection</button><button data-lb="play">Play clip</button><button class="primary" data-lb="next">Next detection &rarr;</button></div>';
+  document.body.appendChild(el);
+  el.addEventListener("click", function(ev) {
+    const b = ev.target.closest("[data-lb]");
+    if (b) { rvLbDo(b.dataset.lb); return; }
+    const a = ev.target.closest("button[data-a]");
+    if (a && rvLb.id) { rvSetAction(rvLb.id, a.dataset.a); rvToggleReviewed(rvLb.id, true); rvLbRender(false); return; }
+    if (ev.target.id === "rvLbImg") rvLbDo("zoom");
+  });
+  const img = el.querySelector("#rvLbImg");
+  img.addEventListener("load", function() { rvEl("rvLbLoad").style.display = "none"; img.style.opacity = "1"; });
+  img.addEventListener("error", function() { rvEl("rvLbLoad").textContent = "Could not load this frame."; });
+  rvLb.el = el;
+  return el;
+}
+
+function rvLbOpen(id) {
+  const s = rv.byId.get(id);
+  if (!s || !s.samples || !s.samples.length) return;
+  rvLbEnsure();
+  RvPlayer.pause();
+  rvLb.id = id;
+  // start on the most confident sample
+  let bi = 0, bs = -1;
+  s.samples.forEach(function(sm, i) { for (const b of (sm.boxes || [])) { const sc = Number(b[5]) || 0; if (sc > bs) { bs = sc; bi = i; } } });
+  rvLb.i = bi; rvLb.zoom = false;
+  rvLb.el.classList.add("open");
+  document.body.style.overflow = "hidden";
+  rvLbRender(true);
+}
+
+function rvLbClose() {
+  if (!rvLb.el) return;
+  rvLb.el.classList.remove("open");
+  document.body.style.overflow = "";
+}
+
+function rvLbRender(loadImg) {
+  const s = rv.byId.get(rvLb.id);
+  if (!s) { rvLbClose(); return; }
+  const n = s.samples.length;
+  rvLb.i = Math.max(0, Math.min(n - 1, rvLb.i));
+  const sm = s.samples[rvLb.i];
+  const all = rvLbSegs();
+  const pos = all.indexOf(s);
+  const top = (sm.boxes || []).reduce(function(m, b) { return Math.max(m, Number(b[5]) || 0); }, 0);
+  rvEl("rvLbTitle").innerHTML = "<b>" + esc(rvPretty(s.label || s.category || "")) + "</b> &middot; " + fmtTime(s.start) + " &middot; " + Math.round(top * 100) + "%" +
+    '<span class="subtext" style="margin:0 0 0 8px;">detection ' + (pos + 1) + " of " + all.length + (s.reviewed ? " &middot; reviewed" : "") + "</span>";
+  rvEl("rvLbPos").textContent = "frame " + (rvLb.i + 1) + " / " + n;
+  rvEl("rvLbBoxes").textContent = rvLb.boxes ? "Hide boxes" : "Show boxes";
+  rvEl("rvLbZoom").textContent = rvLb.zoom ? "Fit" : "Zoom";
+  rvEl("rvLbStage").classList.toggle("zoomed", rvLb.zoom);
+  rvEl("rvLbActs").innerHTML = rvActionsFor(s).map(function(a) {
+    return '<button data-a="' + a + '" class="rv-qa' + (s.action === a ? " sel-" + a : "") + '">' + rvCap(a) + (a === "keep" ? " (not an issue)" : "") + "</button>";
+  }).join("");
+  if (loadImg) {
+    const img = rvEl("rvLbImg");
+    img.style.opacity = "0.25";
+    rvEl("rvLbLoad").textContent = "Loading frame...";
+    rvEl("rvLbLoad").style.display = "block";
+    img.src = "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + Number(sm.t).toFixed(2) + "&w=1280&segment=" + encodeURIComponent(s.id) + "&boxes=" + (rvLb.boxes ? "true" : "false");
+  }
+}
+
+function rvPretty(label) { return String(label).replace(/_/g, " ").toLowerCase().replace(/^./, function(c) { return c.toUpperCase(); }); }
+
+function rvLbDo(what) {
+  const s = rv.byId.get(rvLb.id);
+  if (what === "close") { rvLbClose(); return; }
+  if (!s) return;
+  if (what === "sprev") { rvLb.i--; rvLbRender(true); }
+  else if (what === "snext") { rvLb.i++; rvLbRender(true); }
+  else if (what === "boxes") { rvLb.boxes = !rvLb.boxes; rvLbRender(true); }
+  else if (what === "zoom") {
+    rvLb.zoom = !rvLb.zoom; rvLbRender(false);
+    if (rvLb.zoom) {
+      // centre the zoomed view on the strongest box of this frame
+      const st = rvEl("rvLbStage"), sm = s.samples[rvLb.i];
+      let bb = null;
+      for (const b of (sm.boxes || [])) if (!bb || (Number(b[5]) || 0) > (Number(bb[5]) || 0)) bb = b;
+      requestAnimationFrame(function() {
+        const cx = bb ? (Number(bb[0]) + Number(bb[2])) / 2 : 0.5, cy = bb ? (Number(bb[1]) + Number(bb[3])) / 2 : 0.5;
+        st.scrollLeft = cx * st.scrollWidth - st.clientWidth / 2;
+        st.scrollTop = cy * st.scrollHeight - st.clientHeight / 2;
+      });
+    }
+  }
+  else if (what === "play") { rvLbClose(); rvSelect(s.id, { play: true }); }
+  else if (what === "prev" || what === "next") {
+    const all = rvLbSegs();
+    const j = all.indexOf(s) + (what === "next" ? 1 : -1);
+    if (j < 0 || j >= all.length) { toast(what === "next" ? "That was the last detection" : "This is the first detection"); return; }
+    rvLbClose();
+    rvLbOpen(all[j].id);
+  }
+}
+
+function rvLbKey(ev) {
+  const k = ev.key;
+  if (k === "Escape") rvLbDo("close");
+  else if (k === "ArrowRight" || k === "Enter") rvLbDo("next");
+  else if (k === "ArrowLeft" || k === "Backspace") rvLbDo("prev");
+  else if (k === "ArrowUp") rvLbDo("sprev");
+  else if (k === "ArrowDown") rvLbDo("snext");
+  else if (/^[bck]$/i.test(k) && rvLb.id) { rvSetAction(rvLb.id, { b: "blur", c: "cut", k: "keep" }[k.toLowerCase()]); rvToggleReviewed(rvLb.id, true); rvLbRender(false); }
+  else return;
+  ev.preventDefault();
+}
