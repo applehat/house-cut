@@ -648,6 +648,29 @@ def _decide(t: Target, als: list[Alignment], wins: list[tuple[float, float]], au
         t.reason = "heard once by the long Whisper pass, not again in the close pass; muting around it"
 
 
+DUP_REACH = 3.0  # a word only Whisper heard, this close to the same word in the subtitles, is that word
+
+
+def drop_duplicates(targets: list[Target]) -> tuple[list[Target], list[Target]]:
+    """A word heard only by the long Whisper pass that the close pass could not confirm, near the same
+    word in the subtitles that the close pass did locate, is that subtitle word mistimed by the long
+    pass (D&W: "Motherfucker!" 2.5 s early) and not a second utterance: drop it, or its wide
+    approximate mute joins the line around it. Confirmed ones (pinned/bracketed) are always kept."""
+    located = [t for t in targets if t.cue is not None and t.word is not None]
+    keep, drop = [], []
+    for t in targets:
+        if t.cue is None and t.timing in ("approximate", "unconfirmed"):
+            ref = t.heard or t.expect
+            twin = [u for u in located if related(u.label, t.label)
+                    and u.word[0] - DUP_REACH <= ref[1] and ref[0] <= u.word[1] + DUP_REACH]
+            if twin:
+                t.reason = f"same word as the subtitle word at {twin[0].word[0]:.2f} s (mistimed by the long pass)"
+                drop.append(t)
+                continue
+        keep.append(t)
+    return keep, drop
+
+
 # ------------------------------------------------------------------ output
 def segments(targets: list[Target], dur: float | None = None) -> list[dict]:
     """Profanity segments (one per target, not merged) in the detector's format."""

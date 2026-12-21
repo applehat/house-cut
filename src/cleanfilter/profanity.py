@@ -735,6 +735,7 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
     for t in targets:
         if t.origin == "subtitles" and t.heard is not None:
             t.origin = "whisper"  # heard by the long pass and in the subtitles: the usual case
+    targets, dups = closepass.drop_duplicates(targets)
     segs = closepass.segments(targets, dur)
     runs_info = None
     if cues is not None:
@@ -756,6 +757,8 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
                        "timing_counts": dict(Counter(t.timing for t in targets)),
                        "clock_offsets_s": {str(k): v for k, v in sorted((getattr(offsets, "estimates", None) or {}).items())},
                        "runs": runs_info, "reconcile": rec,
+                       "dropped_duplicates": [{"id": t.id, "label": t.label, "heard": t.heard, "note": t.reason}
+                                              for t in dups],
                        "targets": [{"id": t.id, "label": t.label, "matched": t.entry, "origin": t.origin,
                                     "expect": [round(t.expect[0], 3), round(t.expect[1], 3)],
                                     "timing": t.timing, "word": list(t.word) if t.word else None,

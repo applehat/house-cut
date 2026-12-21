@@ -160,6 +160,30 @@ class SteadyTests(unittest.TestCase):
         self.assertIsNone(self.run_steady([(11.0, 11.3, 0.01)] * 6))
 
 
+class DuplicateTests(unittest.TestCase):
+    def test_mistimed_long_pass_word_next_to_its_subtitle_word_is_dropped(self):
+        sub = T(expect=(127.0, 130.0), label="Motherfucker!")
+        sub.timing, sub.word = "pinned", (127.86, 129.66)
+        dup = T(cue=False, heard=(125.5, 127.1), label="Motherfucker!")
+        dup.id, dup.expect, dup.timing = 1, (125.5, 127.1), "approximate"
+        sure = T(cue=False, heard=(125.0, 125.4), label="fuck")
+        sure.id, sure.expect, sure.timing = 2, (125.0, 125.4), "pinned"
+        far = T(cue=False, heard=(140.0, 140.5), label="Motherfucker")
+        far.id, far.expect, far.timing = 3, (140.0, 140.5), "unconfirmed"
+        keep, drop = C.drop_duplicates([sub, dup, sure, far])
+        self.assertEqual([t.id for t in drop], [1])
+        self.assertIn("mistimed", drop[0].reason)
+        self.assertEqual({t.id for t in keep}, {0, 2, 3})
+
+    def test_subtitle_word_only_at_line_level_keeps_the_whisper_word(self):
+        sub = T(expect=(110.0, 118.0), label="Damn")
+        sub.timing, sub.word = "line", None
+        w = T(cue=False, heard=(112.8, 117.8), label="Damn")
+        w.id, w.expect, w.timing = 1, (112.8, 117.8), "approximate"
+        keep, drop = C.drop_duplicates([sub, w])
+        self.assertEqual(drop, [])
+
+
 class AlignmentTests(unittest.TestCase):
     def test_anchors_are_nearest_confident_neighbours_within_reach(self):
         res = [align.AlignedWord(0, "far", 1.0, 1.2, 0.99), align.AlignedWord(1, "near", 3.0, 3.2, 0.95),
