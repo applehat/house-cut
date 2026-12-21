@@ -171,6 +171,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     t0 = time.time()
     rounds_out, changes_all, first, memo = [], [], None, {}
     items: list[dict] = []
+    unverified = 0
     for rn in range(1, (rounds if fix else 1) + 1):
         t1 = time.time()
         with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
@@ -188,21 +189,26 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
             first = items
         print(f"[verify] round {rn}: {len(items)} listed words still recognisable "
               f"({leaks} in a mute, {len(items) - leaks} with no segment)", file=log, flush=True)
-        if not fix or not items or rn == rounds:
+        if not fix or not items:
             break
         ch = apply_fix(doc, items, mute_mode == "centre", rn)
         changes_all += ch
         review_mod.save(review_path, doc)
         print(f"[verify] round {rn}: widened/added {len(ch)} segments", file=log, flush=True)
+        if rn == rounds:
+            unverified = len(ch)  # the last round's fixes are saved but not listened to again
+            break
     result = {"schema": SCHEMA, "version": 1, "video": str(video), "review": str(review_path),
               "created_at": review_mod.now(), "audio_stream": stream, "mute_mode": mute_mode, "fix": fix,
               "initial_count": len(first or []), "remaining": len(items), "items": items, "initial_items": first or [],
-              "changes": changes_all, "rounds": rounds_out, "elapsed_s": round(time.time() - t0, 1)}
+              "changes": changes_all, "unverified_changes": unverified, "rounds": rounds_out, "elapsed_s": round(time.time() - t0, 1)}
     write_json(verify_path_for(review_path), result)
     return result
 
 
 def summary_line(res: dict) -> str:
     return (f"{res['initial_count']} listed words recognisable"
-            + (f" before the fix, {res['remaining']} after {len(res['rounds'])} round(s)" if res["fix"] else "")
+            + (f" before the fix, {res['remaining']} in the last of {len(res['rounds'])} check(s)"
+               + (f"; {res['unverified_changes']} more fixes were saved after it, not re-checked"
+                  if res.get("unverified_changes") else "") if res["fix"] else "")
             + f" ({res['elapsed_s']}s)")

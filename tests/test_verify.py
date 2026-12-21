@@ -115,6 +115,7 @@ class RunTests(unittest.TestCase):
         with mock.patch.object(verify, "_transcribe", self.fake):
             r = verify.run(self.video, self.review, fix=True, log=io.StringIO())
         self.assertEqual((r["initial_count"], r["remaining"], len(r["rounds"])), (2, 0, 2))
+        self.assertEqual(r["unverified_changes"], 0)
         saved = json.loads(self.review.read_text())["segments"]
         self.assertEqual(len(saved), 2)
         self.assertEqual([s.get("source") for s in saved], [None, "verify"])
