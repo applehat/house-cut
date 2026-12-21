@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, devices, encoders, media, plex, review
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
@@ -360,6 +360,9 @@ class RenderRequest(BaseModel):
 
 
 class SegmentModel(BaseModel):
+    # detector-specific fields (confirmed, confirm, ...) must survive a save from the UI
+    model_config = ConfigDict(extra="allow")
+
     id: str | None = None
     start: float = Field(ge=0.0)
     end: float = Field(gt=0.0)
@@ -506,6 +509,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 seg_dict["tier"] = s.tier
             if s.samples is not None:
                 seg_dict["samples"] = s.samples
+            for k, v in (s.model_extra or {}).items():
+                seg_dict.setdefault(k, v)
             new_segs.append(seg_dict)
 
         changed = doc.get("segments") != new_segs

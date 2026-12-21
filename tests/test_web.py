@@ -230,6 +230,8 @@ class TestReviewUiBackend(unittest.TestCase):
             "id": "x1", "start": 1.0, "end": 3.0, "action": "blur", "suggested_action": "cut",
             "category": "nudity", "confidence": 0.77, "reason": "r", "label": "L", "tier": "high",
             "samples": samples, "reviewed": True,
+            # fields the UI does not know about must round-trip untouched
+            "confirmed": False, "confirm": {"frames": 18, "hit_frames": 1},
         }
         r = self._put(self.alpha, [seg, {"start": 4.0, "end": 5.0, "action": "mute"}])
         self.assertEqual(r.status_code, 200, r.text)

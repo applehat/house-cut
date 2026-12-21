@@ -98,8 +98,13 @@ function rvPass(s) {
   if (rv.fCat && (s.category || "manual") !== rv.fCat) return false;
   if (rv.fTier && (s.tier || "") !== rv.fTier) return false;
   if (rv.unrev && s.reviewed) return false;
+  if (!rv.unconf && rvIsUnconfirmed(s)) return false;
   return true;
 }
+// A detection the analyzer could not confirm across neighbouring frames. It stays in the review as
+// "keep" so nothing is lost, but is hidden unless asked for; promoting it to an action shows it again.
+function rvIsUnconfirmed(s) { return s.confirmed === false && s.action === "keep" && !s.reviewed; }
+function rvToggleUnconfirmed() { rv.unconf = !rv.unconf; rvRenderFilters(); rvRenderList(); rvRenderOverview(); }
 function rvSnapshotNow() { return JSON.stringify(rvSegs()); }
 
 /* ================= player abstraction ================= */
@@ -369,7 +374,7 @@ function rvTeardown() {
   RvPlayer.reset();
   rv.q = { active: false, order: [], pos: 0, stopAt: null, done: false };
   rv.sel = null; rv.drag = null; rv.scrub = null; rv.undoSnap = null; rv.saveErr = "";
-  rv.fCat = ""; rv.fTier = ""; rv.unrev = false; rv.expanded = new Set();
+  rv.fCat = ""; rv.fTier = ""; rv.unrev = false; rv.unconf = false; rv.expanded = new Set();
   rv.byId = new Map(); rv.sorted = []; rv.fxKey = "";
   rvEl("rvFx").innerHTML = "";
   rvEl("rvMuted").style.display = "none";
@@ -599,6 +604,11 @@ function rvRenderFilters() {
     ? chip("tier", "", "Any tier", null, !rv.fTier) + tk.map(function(k) { return chip("tier", k, rvCap(k), tiers[k], rv.fTier === k); }).join("")
     : "";
   rvEl("rvUnrevChip").classList.toggle("active", rv.unrev);
+  const nUnc = rvSegs().filter(rvIsUnconfirmed).length;
+  const uc = rvEl("rvUnconfChip");
+  uc.style.display = nUnc || rv.unconf ? "" : "none";
+  uc.textContent = (rv.unconf ? "Hide" : "Show") + " unconfirmed detections (" + nUnc + ")";
+  uc.classList.toggle("active", rv.unconf);
   rvRenderSummary();
 }
 
@@ -630,6 +640,7 @@ function rvRowHtml(s) {
       '<div class="rv-l2"><span>' + conf + "%</span>" +
       (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
       (s.category && s.category !== "profanity" ? '<span class="pill ' + rvCatCls(s.category) + '">' + esc(s.category) + "</span>" : "") +
+      (s.confirmed === false ? '<span class="pill" title="Seen in too few neighbouring frames to be sure">unconfirmed</span>' : "") +
       "<span>" + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div></div>" +
     '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="Mark reviewed">' + RV_ICON_CHECK + "</button>" +
     '<div class="rv-acts">' + btns + "</div></div>";
@@ -745,7 +756,7 @@ function rvAfterBulk(msg) {
 function rvRenderOverview() {
   const dur = rvDur() || 1;
   rv.ovEls = new Map();
-  const html = rv.sorted.map(function(s) {
+  const html = rv.sorted.filter(function(s) { return rv.unconf || !rvIsUnconfirmed(s); }).map(function(s) {
     return '<div class="rv-m a-' + esc(s.action) + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '" style="left:' +
       (s.start / dur * 100).toFixed(3) + "%;width:" + (Math.max(0, s.end - s.start) / dur * 100).toFixed(3) + '%"></div>';
   }).join("");
@@ -1230,7 +1241,7 @@ function rvEndDrag(ev) {
 
 function startQueue() {
   if (!currentReview) return;
-  const order = rv.sorted.filter(function(s) { return !s.reviewed; }).map(function(s) { return s.id; });
+  const order = rv.sorted.filter(function(s) { return !s.reviewed && (rv.unconf || !rvIsUnconfirmed(s)); }).map(function(s) { return s.id; });
   rv.q = { active: true, order: order, pos: 0, stopAt: null, done: false };
   if (!order.length) { rv.q.done = true; rvRenderQueue(); return; }
   rvQGo(0);
@@ -1443,7 +1454,7 @@ function rvKey(ev) {
 
 const rvLb = { el: null, id: null, i: 0, boxes: true, zoom: false };
 
-function rvLbSegs() { return rvSegs().filter(function(s) { return s.samples && s.samples.length && s.id; }); }
+function rvLbSegs() { return rvSegs().filter(function(s) { return s.samples && s.samples.length && s.id && (rv.unconf || !rvIsUnconfirmed(s) || s.id === rvLb.id); }); }
 
 function rvLbEnsure() {
   if (rvLb.el) return rvLb.el;
