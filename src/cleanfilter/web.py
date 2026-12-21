@@ -984,6 +984,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             media_info_cache[key] = _probe_streams(p)
         probe = media_info_cache[key]
         ok, why = _browser_playable(p, probe)
+        if ok:   # streaming plays the first audio track: only valid when that is the film's main soundtrack
+            akey = (video_id, item["mtime"])
+            if akey not in clip_audio:
+                try:
+                    clip_audio[akey] = media.pick_audio_stream(p)
+                except Exception:
+                    clip_audio[akey] = 0
+            if clip_audio[akey] != 0:
+                ok, why = False, "the main soundtrack is not the first audio track (previews are made from the right one)"
         mime, _ = mimetypes.guess_type(str(p))
         return {
             "filename": p.name,

@@ -102,11 +102,11 @@ def main():
     for step in steps:
         if step == "prep":
             if not full.exists():
-                sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", "0:a:0", "-vn", "-ac", "1",
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{media.pick_audio_stream(video)}", "-vn", "-ac", "1",
                     "-ar", "16000", "-c:a", "pcm_s16le", str(full)])
             if not centre.exists():
                 # 7.1 layout: FC is the dialogue channel
-                sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", "0:a:0", "-vn",
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{media.pick_audio_stream(video)}", "-vn",
                     "-af", "pan=mono|c0=FC", "-ar", "16000", "-c:a", "pcm_s16le", str(centre)])
             if not srt.exists():
                 sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:{sub_index}",

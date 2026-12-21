@@ -28,7 +28,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from cleanfilter import whispercpp  # noqa: E402
+from cleanfilter import media, whispercpp  # noqa: E402
 from cleanfilter.profanity import match_words  # noqa: E402
 from cleanfilter.segments import merge  # noqa: E402
 from cleanfilter.wordlist import WordList  # noqa: E402
@@ -125,7 +125,7 @@ def main():
     for step in steps:
         if step == "extract":
             if not multi.exists():
-                sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", "0:a:0", "-vn",
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{media.pick_audio_stream(video)}", "-vn",
                     "-ar", str(RATE), "-c:a", "pcm_s16le", str(multi)])
             for g, expr in GROUPS.items():
                 out = work / f"grp-{g}.wav"
