@@ -96,6 +96,10 @@ def dtw_preset(model: str) -> str | None:
     return _DTW_PRESETS.get(k)
 
 
+# stderr lines worth echoing into the job log (backend / device initialisation)
+_INIT_KEYS = ("cuda", "gpu", "backend", "ggml_", "system_info", "devices")
+
+
 @functools.lru_cache(maxsize=None)
 def binary_info(path: str) -> dict:
     """Inspect whisper-cli: supported flags and whether it was linked with CUDA."""
@@ -349,11 +353,16 @@ def transcribe(video: Path, model: str = DEFAULT_MODEL, language: str | None = "
                                 errors="replace", bufsize=1)
         err_lines: list[str] = []
         gpu_seen = {"cuda": False, "none": False}
+        init_logged = [0]
 
         def read_err():
             for line in proc.stderr:
                 err_lines.append(line.rstrip())
                 low = line.lower()
+                # surface how whisper.cpp initialised its backend, so a silent CPU fallback is visible
+                if init_logged[0] < 25 and any(k in low for k in _INIT_KEYS):
+                    init_logged[0] += 1
+                    print(f"[whisper.cpp] {line.rstrip()[:300]}", file=log, flush=True)
                 if "no gpu found" in low or "found 0 cuda devices" in low:
                     gpu_seen["none"] = True
                 elif "ggml_cuda_init: found" in low or "cuda0" in low:
@@ -383,6 +392,8 @@ def transcribe(video: Path, model: str = DEFAULT_MODEL, language: str | None = "
     tuples, transcript, method = words_from_json(doc, vad=use_vad)
     words = [Word(a, b, n, raw, p) for a, b, n, raw, p in tuples]
     dev = "cuda" if (want_gpu and not gpu_seen["none"]) else "cpu"
+    if want_gpu and dev == "cpu":
+        print("warning: whisper.cpp was asked to use the GPU but reported none; it ran on the CPU", file=log, flush=True)
     ftype = (doc.get("model") or {}).get("ftype")
     meta = {"backend": "whisper.cpp", "model": key, "device": dev,
             "compute_type": f"ggml ftype {ftype}" if ftype is not None else "ggml",
