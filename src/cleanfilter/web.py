@@ -23,6 +23,7 @@ from . import __version__, autoanalyze, devices, encoders, media, plex, ratings 
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from . import render as render_mod
+from . import subtitles as subs_mod
 from .render import edition_output_path
 from .segments import read_json
 
@@ -413,6 +414,11 @@ class ReviewUpdateRequest(BaseModel):
     audio: AudioOptions | None = None  # omitted = leave the film's setting unchanged
 
 
+class SubtitlePreviewRequest(BaseModel):
+    segments: list[SegmentModel] | None = None  # the review as it stands in the editor; omitted = the saved review
+    style: str | None = None
+
+
 class VerifyRequest(BaseModel):
     video_id: str
     fix: bool = False  # widen / add mutes in the review file (the review screen leaves this to the user)
@@ -695,6 +701,60 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if res.get("stats"):
             out["seconds"] = res["stats"].get("total_s")
         return out
+
+    subtitle_cache: dict[tuple[str, int], tuple[list[dict], list[dict]]] = {}
+
+    @app.post("/api/media/{video_id}/subtitles/clean")
+    def api_media_clean_subtitles(video_id: str, body: SubtitlePreviewRequest | None = None) -> dict[str, Any]:
+        """The subtitle cues that will be written for the clean edition, on the original film timeline.
+
+        Same code path as the render: the film's text subtitle track in the analysed language is cleaned by
+        subclean with the film's subtitle style and the keep / mute choices (`segments` when the editor sends
+        its current, maybe unsaved, state), before any cut retiming. Each cue has `text` (clean) and `orig`."""
+        from .wordlist import WordList, DEFAULT_TIERS
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        rp = review.review_path_for(p, cfg.review_dir)
+        doc = read_json(rp) if rp.exists() else None
+        key = (video_id, int(item["mtime"]))
+        if key not in subtitle_cache:
+            try:
+                subtitle_cache[key] = subs_mod.collect_sources(p)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Could not read the subtitles: {exc}")
+        sources, skipped = subtitle_cache[key]
+        if not sources:
+            return {"available": False, "reason": "no text subtitle track in the file or next to it",
+                    "skipped": skipped, "cues": []}
+        want = subclean.style_for(doc, body.style if body else None)
+        if body and body.style and body.style.strip().lower() not in subclean.STYLES:
+            raise HTTPException(status_code=400, detail=f"Invalid subtitle style: {body.style!r}")
+        lang = media.lang_code(((doc or {}).get("analysis") or {}).get("language")) or "en"
+
+        def rank(src: dict) -> tuple:
+            return (not src.get("forced"), media.lang_code(src.get("language")) == lang,
+                    media.lang_code(src.get("language")) in (None, lang), len(src["cues"]))
+        best = max(sources, key=rank)
+        segs = [s.model_dump() for s in body.segments] if body and body.segments is not None \
+            else ((doc or {}).get("segments") or [])
+        tiers = (((doc or {}).get("analysis") or {}).get("tiers") or DEFAULT_TIERS)
+        try:
+            wl = WordList.load(wordlist_path(None), tiers)
+        except (OSError, SystemExit):
+            wl = None
+        smap = subclean.SubstitutionMap.load(None) if want in ("clean", "playful") else None
+        cleaner = subclean.Cleaner(segs, wl, want, smap)
+        stats = {"masked_words": 0, "kept_words": 0, "unmatched_masked": 0, "sentences_replaced": 0,
+                 "cues_removed": 0, "style": want}
+        out = []
+        for c in best["cues"]:       # cue by cue (what Cleaner.clean does), so each keeps its source text
+            d = cleaner.clean_cue(dict(c), stats)
+            out.append({"start": round(float(c["start"]), 3), "end": round(float(c["end"]), 3),
+                        "text": d["text"] if d is not None else "", "orig": c["text"]})
+        return {"available": True, "style": want, "origin": best["origin"], "language": best.get("language"),
+                "title": best.get("title"), "cues": out, "stats": stats,
+                "tracks": [{"origin": x["origin"], "language": x.get("language"), "cues": len(x["cues"]),
+                            "forced": bool(x.get("forced"))} for x in sources]}
 
     @app.get("/api/subtitles/preview")
     def api_subtitle_preview(text: str = Query(..., max_length=200), style: str | None = None) -> dict[str, Any]:

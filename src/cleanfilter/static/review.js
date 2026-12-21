@@ -445,6 +445,7 @@ async function reviewBack() {
 }
 
 function rvTeardown() {
+  rvSubsReset();
   clearTimeout(rv.saveTimer);
   clearTimeout(rv.undoTimer);
   rvEl("rvUndo").classList.remove("show");
@@ -493,6 +494,7 @@ function rvInitScreen() {
   rvEl("revPath").textContent = currentVideo.rel_path || "";
   rvEl("tpLead").value = String(rv.lead);
   rvSyncPreviewSwitch();
+  rvSubsInit();
   rvEl("noReviewBanner").style.display = currentReview ? "none" : "block";
   rvEl("reviewGrid").style.display = currentReview ? "" : "none";
   rvEl("rvBulk").open = window.innerWidth > 980;
@@ -536,6 +538,7 @@ function rvUpdateHeader() {
 }
 
 function rvMarkDirty() {
+  rvSubsSchedule();
   dirty = true;
   rv.rev++;
   rv.saveErr = "";
@@ -1363,6 +1366,7 @@ function rvFlashCut(len) {
 
 function rvTick(t) {
   if (!currentReview) return;
+  rvSubsDraw(t);
   const dur = rvDur();
   const txt = fmtTime(t) + " / " + fmtTime(dur);
   if (txt !== rv.lastTimeText) { rv.lastTimeText = txt; rvEl("tpTime").textContent = txt; }
@@ -1963,3 +1967,72 @@ document.addEventListener("click", function(ev) {
   const p = b.getAttribute("data-ck").split(":");
   rvCheckAct(p[0], parseInt(p[1], 10));
 });
+
+
+/* ================= subtitles over the player ================= */
+// The clean edition's subtitles (cleaned by the server with the film's subtitle style and the current keep /
+// mute choices, on original film time) drawn over the video, driven by the player's film-time clock. The player
+// plays short clips, so a native text track would not line up. "Original" shows the untouched text.
+const rvSubs = { mode: rvLoad("rv_subs", "clean"), cues: [], ok: false, info: "", timer: null, token: 0, lastText: null, lastIdx: 0 };
+
+function rvSubsReset() {
+  clearTimeout(rvSubs.timer); rvSubs.token++;
+  rvSubs.cues = []; rvSubs.ok = false; rvSubs.info = ""; rvSubs.lastText = null; rvSubs.lastIdx = 0;
+  const el = rvEl("rvSubs"); if (el) { el.textContent = ""; el.style.display = "none"; }
+}
+function rvSubsInit() {
+  const sel = rvEl("tpSubs");
+  if (sel) sel.value = rvSubs.mode;
+  rvSubsLoad();
+}
+function rvSubsMode(v) {
+  rvSubs.mode = v === "orig" || v === "off" ? v : "clean";
+  rvStore("rv_subs", rvSubs.mode);
+  rvSubs.lastText = null;
+  rvSubsDraw(RvPlayer.currentMovieTime);
+}
+// segments changed in the editor: rebuild the cleaned text (debounced; the server does the cleaning)
+function rvSubsSchedule() {
+  if (!rvSubs.ok || rvSubs.mode === "off") return;
+  clearTimeout(rvSubs.timer);
+  rvSubs.timer = setTimeout(rvSubsLoad, 700);
+}
+async function rvSubsLoad() {
+  if (!currentVideoId || !currentReview) return;
+  const tok = ++rvSubs.token, vid = currentVideoId;
+  try {
+    const d = await api("/api/media/" + encodeURIComponent(vid) + "/subtitles/clean", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ segments: rvSegs() }),
+    });
+    if (tok !== rvSubs.token || vid !== currentVideoId) return;
+    rvSubs.ok = !!d.available;
+    rvSubs.cues = (d.cues || []).slice().sort(function(a, b) { return a.start - b.start; });
+    rvSubs.info = d.available ? "" : (d.reason || "no subtitles");
+  } catch (e) {
+    if (tok !== rvSubs.token) return;
+    rvSubs.ok = false; rvSubs.cues = []; rvSubs.info = e.message || "could not load subtitles";
+  }
+  rvSubs.lastText = null;
+  rvSubsDraw(RvPlayer.currentMovieTime);
+}
+function rvSubsDraw(t) {
+  const el = rvEl("rvSubs");
+  if (!el) return;
+  let text = "";
+  if (rvSubs.ok && rvSubs.mode !== "off") {
+    const cs = rvSubs.cues, orig = rvSubs.mode === "orig";
+    // cues are sorted by start; look back a little for long ones that began earlier
+    let lo = 0, hi = cs.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (cs[m].start <= t) lo = m + 1; else hi = m; }
+    const parts = [];
+    for (let i = lo - 1; i >= 0 && i > lo - 6; i--) {
+      if (cs[i].end > t) parts.unshift(orig ? cs[i].orig : cs[i].text);
+    }
+    text = parts.filter(Boolean).join("\n");
+  }
+  if (text === rvSubs.lastText) return;
+  rvSubs.lastText = text;
+  el.textContent = text;
+  el.style.display = text ? "" : "none";
+}

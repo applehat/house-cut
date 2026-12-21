@@ -312,6 +312,7 @@
               <video id="previewPlayer" playsinline preload="metadata"></video>
               <div class="rv-fx" id="rvFx"></div>
               <div class="rv-badges"><span class="rv-badge mute" id="rvMuted" style="display:none;">MUTED</span><span class="rv-badge cut" id="rvCut" style="display:none;"></span></div>
+              <div class="rv-subs" id="rvSubs" style="display:none;" aria-live="off"></div>
               <span class="rv-time" id="tpTime">00:00.0 / 00:00.0</span>
               <div class="rv-stage-msg" id="rvStageMsg">Select a segment or press play</div>
             </div>
@@ -321,6 +322,9 @@
               <button class="rv-icon" onclick="rvStepSegment(1)" aria-label="Next segment" title="Next segment">&#8250;&#8250;</button>
               <label class="rv-lead" title="Seconds of lead-in before a segment"><span>Lead</span>
                 <select id="tpLead" onchange="rvSetLead(this.value)"><option value="2">2 s</option><option value="3" selected>3 s</option><option value="5">5 s</option></select>
+              </label>
+              <label class="rv-lead" title="Subtitles over the player: the ones written to the clean edition, or the original text"><span>Subtitles</span>
+                <select id="tpSubs" onchange="rvSubsMode(this.value)"><option value="clean">Clean</option><option value="orig">Original</option><option value="off">Off</option></select>
               </label>
               <span class="rv-seg-switch rv-ocswitch" role="group" aria-label="Audio and picture"><button type="button" id="tpOrig" onclick="rvSetPreview(false)" title="The film as it is: nothing muted, blurred or cut">Original</button><button type="button" id="tpClean" class="active" onclick="rvSetPreview(true)" title="What the clean edition will sound like: the same mute graph as the render, with your current keep / mute choices">Clean</button></span>
             </div>
