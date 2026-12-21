@@ -76,11 +76,15 @@ def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | Non
                 conf = 0.4
                 reason = (f"{s.get('tier', '?')} language: \"{s.get('label', '')}\" (subtitles only; "
                           "Whisper did not hear it here - check)")
+            if s.get("source") == "centre":
+                reason = (f"{s.get('tier', '?')} language: \"{s.get('label', '')}\" (heard in the "
+                          "centre-channel pass only)")
             segs.append({
                 "start": s["start"], "end": s["end"], "action": "mute", "category": "profanity",
                 "confidence": round(float(conf), 3),
                 "reason": reason,
                 "label": s.get("label"), "tier": s.get("tier"),
+                "source": s.get("source") or ("subtitles" if src == "subtitles" else "whisper"),
             })
     if nud:
         duration = max(duration, float(nud.get("duration") or 0))
@@ -119,7 +123,7 @@ def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | Non
         s["start"], s["end"] = round(float(s["start"]), 3), round(float(s["end"]), 3)
     # stable key order
     order = ["id", "start", "end", "action", "suggested_action", "category", "confidence", "reason",
-             "label", "tier", "confirmed", "confirm", "samples"]
+             "label", "tier", "source", "confirmed", "confirm", "samples"]
     segs = [{k: s[k] for k in order if k in s} for s in segs]
     t = now()
     return {

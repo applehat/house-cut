@@ -397,6 +397,8 @@
       <label class="check-row"><input type="checkbox" id="asProfanity"> Profanity</label>
       <label class="check-row"><input type="checkbox" id="asNudity"> Nudity</label>
       <label class="check-row"><input type="checkbox" id="asScenes"> Sex scenes (experimental, adds about 10 to 30 minutes)</label>
+      <div class="field"><label for="asThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
+        <select id="asThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="subtext" style="margin:10px 0 6px;">Timing</div>
       <label class="check-row"><input type="checkbox" id="asQuiet"> Only start jobs outside quiet hours</label>
       <div class="modal-grid">
@@ -476,6 +478,8 @@
     <label class="check-row"><input type="checkbox" id="anProfanity" checked> Detect profanity</label>
     <label class="check-row"><input type="checkbox" id="anNudity" checked> Detect nudity</label>
     <label class="check-row"><input type="checkbox" id="anScenes"> Detect sex scenes (experimental, adds about 10 to 30 minutes)</label>
+    <div class="field"><label for="anThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
+      <select id="anThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
     <label class="check-row"><input type="checkbox" id="anCrude"> Detect crude sentences (experimental, seconds; downloads a 125 MB model on first use)</label>
     <div class="modal-footer">
       <button onclick="closeModals()">Cancel</button>
@@ -757,6 +761,7 @@ async function submitAnalyze() {
     no_nudity: !document.getElementById("anNudity").checked,
     scenes: document.getElementById("anScenes").checked,
     crude: document.getElementById("anCrude").checked,
+    thorough: triState(document.getElementById("anThorough").value),
     overwrite: true,
   };
   try {
@@ -882,6 +887,8 @@ async function pollJobs() {
 // ---- automatic analysis settings ----
 let autoState = null;
 
+function triState(v) { return v === "on" ? true : v === "off" ? false : null; }
+
 function fillScale(id, list, cur) {
   document.getElementById(id).innerHTML = list.map(function(l) {
     return '<option value="' + esc(l) + '"' + (l === cur ? " selected" : "") + ">" + esc(l) + " and above</option>";
@@ -900,6 +907,7 @@ async function loadAuto() {
   document.getElementById("asProfanity").checked = !o.no_profanity;
   document.getElementById("asNudity").checked = !o.no_nudity;
   document.getElementById("asScenes").checked = !!o.scenes;
+  document.getElementById("asThorough").value = o.thorough === true ? "on" : o.thorough === false ? "off" : "auto";
   document.getElementById("asQuiet").checked = s.quiet_enabled;
   document.getElementById("asQuietStart").value = s.quiet_start;
   document.getElementById("asQuietEnd").value = s.quiet_end;
@@ -935,6 +943,7 @@ async function saveAutoSettings() {
       no_profanity: !document.getElementById("asProfanity").checked,
       no_nudity: !document.getElementById("asNudity").checked,
       scenes: document.getElementById("asScenes").checked,
+      thorough: triState(document.getElementById("asThorough").value),
     },
     quiet_enabled: document.getElementById("asQuiet").checked,
     quiet_start: document.getElementById("asQuietStart").value || "23:00",

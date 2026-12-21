@@ -322,7 +322,8 @@ class ProgressReporter:
 def transcribe(video: Path, model: str = DEFAULT_MODEL, language: str | None = "en",
                threads: int = 0, audio_stream: int | None = None, vad: bool | None = None,
                device: str = "auto", dtw: bool = False, beam_size: int = 5,
-               duration: float | None = None, log=sys.stderr) -> tuple[list, dict]:
+               duration: float | None = None, log=sys.stderr,
+               channel: int | None = None) -> tuple[list, dict]:
     from . import devices, media
     from .profanity import Word, extract_audio
 
@@ -351,7 +352,7 @@ def transcribe(video: Path, model: str = DEFAULT_MODEL, language: str | None = "
 
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "a.wav"
-        extract_audio(video, wav, audio_stream, log)
+        extract_audio(video, wav, audio_stream, log, channel)
         out = Path(td) / "wcpp"
         cmd = [exe, "-m", str(model_path), "-f", str(wav), "-ojf", "-of", str(out), "-pp",
                "-l", language or "auto", "-bs", str(beam_size)]

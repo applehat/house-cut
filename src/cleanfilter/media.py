@@ -72,3 +72,28 @@ def pick_audio_stream(path: str | Path, log=None) -> int:
         print(f"[audio] using audio stream {best} ({s.get('codec_name')} {s.get('channels')} ch) "
               f"instead of stream 0", file=log, flush=True)
     return best
+
+
+_CENTRE_LAYOUTS = {"3.0", "5.0", "5.1", "6.0", "6.1", "7.0", "7.1"}
+
+
+def audio_layout(path: str | Path, stream: int = 0) -> dict:
+    """Channel facts about the stream-th audio stream: {"channels": n, "layout": name, "centre": index or None}.
+
+    `centre` is the index of the front-centre channel in ffmpeg's channel order (always 2 when the
+    layout has one: FL FR FC ...), or None for mono, stereo and layouts without a centre (2.1, 4.0,
+    quad, 3.0(back), 6.0(front)). A surround stream whose layout is unnamed is assumed to be 5.1/7.1."""
+    auds = streams(path, "audio")
+    if not auds:
+        return {"channels": 0, "layout": "", "centre": None}
+    s = auds[min(max(stream, 0), len(auds) - 1)]
+    n = int(s.get("channels") or 0)
+    layout = str(s.get("channel_layout") or "")
+    base = layout.split("(")[0]
+    centre = None
+    if layout and layout != "unknown":
+        if base in _CENTRE_LAYOUTS and not (layout.startswith("3.0(back)") or layout.startswith("6.0(front)")):
+            centre = 2
+    elif n in (6, 8):
+        centre = 2
+    return {"channels": n, "layout": layout, "centre": centre}

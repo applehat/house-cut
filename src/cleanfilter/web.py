@@ -354,6 +354,7 @@ class AnalyzeRequest(BaseModel):
     no_nudity: bool = False
     scenes: bool = False  # scene-level sex-scene detection (experimental)
     crude: bool = False  # crude-sentence filter on transcript/subtitle lines (experimental)
+    thorough: bool | None = None  # also transcribe the centre channel (None = automatic: on with a GPU)
     fps: float = 2.0
     threshold: float = 0.45
     policy: str = "auto"
@@ -928,6 +929,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--scenes")
         if body.crude:
             cmd.append("--crude")
+        if body.thorough is not None:
+            cmd.append("--thorough" if body.thorough else "--no-thorough")
         if body.overwrite:
             cmd.append("--overwrite")
         if cfg.review_dir:

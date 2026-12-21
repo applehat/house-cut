@@ -83,7 +83,7 @@ def cmd_detect_profanity(a) -> int:
                  threads=a.threads, language=None if a.language == "auto" else a.language,
                  wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                  pad_before=a.pad_before, pad_after=a.pad_after, audio_stream=a.audio_stream,
-                 device=a.device, backend=a.backend, vad=a.vad)
+                 device=a.device, backend=a.backend, vad=a.vad, thorough=a.thorough)
     out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.profanity.json"
     write_json(out, res)
     dur = res["duration"] or 1
@@ -192,7 +192,7 @@ def analyze_one(video: Path, a) -> Path:
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
-                                backend=a.backend, vad=a.vad)
+                                backend=a.backend, vad=a.vad, thorough=a.thorough)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
@@ -231,6 +231,11 @@ def analyze_one(video: Path, a) -> Path:
             "transcribe_s_per_min": round(float(w.get("transcribe_s") or 0) / d * 60, 2),
             "profanity_s_per_min": round(float(prof.get("elapsed_s") or 0) / d * 60, 2),
         }
+        if prof.get("thorough"):
+            th = prof["thorough"]
+            analysis["transcription"]["thorough"] = {k: th[k] for k in
+                                                     ("layout", "channels", "skipped", "centre_hits", "added",
+                                                      "elapsed_s") if k in th}
     sc = None
     if getattr(a, "scenes", False):
         from . import scenes
@@ -502,6 +507,10 @@ def build_parser() -> argparse.ArgumentParser:
                             "whisper.cpp also accepts e.g. large-v3-turbo-q5_0 / -q8_0 or a ggml .bin path")
         q.add_argument("--vad", action=argparse.BooleanOptionalAction, default=True,
                        help="voice activity detection during transcription (default: on)")
+        q.add_argument("--thorough", action=argparse.BooleanOptionalAction, default=None,
+                       help="also transcribe the centre channel alone (surround tracks only) and add the "
+                            "words the main pass missed. Default: on when transcription runs on a GPU "
+                            "(about 2 minutes extra per film), off on CPU. --no-thorough turns it off")
         q.add_argument("--compute-type", default="int8")
         q.add_argument("--threads", type=int, default=int(os.environ.get("CLEANFILTER_THREADS", "0")))
         q.add_argument("--language", default="en")

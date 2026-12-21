@@ -206,18 +206,22 @@ def _read_wav_mono16k(wav: Path):
     return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def extract_audio(video: Path, wav: Path, stream: int | None = None, log=sys.stderr) -> None:
+def extract_audio(video: Path, wav: Path, stream: int | None = None, log=sys.stderr,
+                  channel: int | None = None) -> None:
+    """16 kHz mono WAV of an audio stream. channel=N: that single channel only (e.g. 2 = front centre)."""
     if stream is None:
         stream = media.pick_audio_stream(video, log)
+    mix = ["-af", f"pan=mono|c0=c{int(channel)}"] if channel is not None else ["-ac", "1"]
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{stream}",
-                    "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], check=True)
+                    "-vn", *mix, "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], check=True)
 
 
 def words_from_whisper(video: Path, model_name: str = "small", compute_type: str = "int8",
                        threads: int = 0, language: str | None = "en", beam_size: int = 5,
                        audio_stream: int | None = None, vad: bool = True,
                        model_dir: str | None = None, device: str = "auto",
-                       duration: float | None = None, log=sys.stderr) -> tuple[list[Word], dict]:
+                       duration: float | None = None, log=sys.stderr,
+                       channel: int | None = None) -> tuple[list[Word], dict]:
     from faster_whisper import WhisperModel
     from .whispercpp import ProgressReporter
 
@@ -239,7 +243,7 @@ def words_from_whisper(video: Path, model_name: str = "small", compute_type: str
     t_load = time.time() - t0
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "a.wav"
-        extract_audio(video, wav, audio_stream, log)
+        extract_audio(video, wav, audio_stream, log, channel)
         t1 = time.time()
         # pass samples directly: avoids faster-whisper's PyAV decode path, which breaks
         # with PyAV >= 17 (metadata_errors argument removed)
@@ -385,12 +389,59 @@ def _heard_nearby(h: dict, whisper_hits: list[dict], tol: float = 1.5) -> bool:
     return False
 
 
+def union_centre_hits(primary: list[dict], centre: list[dict], tol: float = 1.0) -> list[dict]:
+    """Hits of the centre-channel pass that the primary pass did not find: not the same listed word
+    within `tol` seconds of a primary hit. Each is returned as a copy marked source="centre"."""
+    new = []
+    for h in centre:
+        dup = any(m.get("matched") == h.get("matched") and m["start"] - tol <= h["end"]
+                  and h["start"] <= m["end"] + tol for m in primary)
+        if not dup:
+            h = dict(h)
+            h["source"] = "centre"
+            new.append(h)
+    return new
+
+
+def thorough_pass(video: Path, stream: int, model: str, language: str | None, threads: int,
+                  vad: bool, device: str, backend: str, wl, pad_before: float, pad_after: float,
+                  dur: float, log) -> tuple[list[Word] | None, dict]:
+    """Second transcription of the front-centre channel alone (dialogue is mixed there, music and
+    effects mostly are not). Returns (words, info); words is None when the track has no centre."""
+    lay = media.audio_layout(video, stream)
+    info = {"layout": lay["layout"], "channels": lay["channels"]}
+    if lay["centre"] is None:
+        print(f"[thorough] audio stream {stream} is {lay['layout'] or lay['channels'] or '?'} "
+              f"({lay['channels']} ch) with no centre channel; skipping the second pass",
+              file=log, flush=True)
+        info["skipped"] = "no centre channel"
+        return None, info
+    print(f"[thorough] second pass on the centre channel of {lay['layout']} ({lay['channels']} ch)",
+          file=log, flush=True)
+    t0 = time.time()
+    if backend == "whispercpp":
+        from . import whispercpp
+        words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
+                                            audio_stream=stream, vad=vad, device=device,
+                                            duration=dur, log=log, channel=lay["centre"])
+    else:
+        words, meta = words_from_whisper(video, model, "int8", threads, language, audio_stream=stream,
+                                         vad=vad, device=device, duration=dur, log=log,
+                                         channel=lay["centre"])
+    info["elapsed_s"] = round(time.time() - t0, 1)
+    info["words"] = len(words)
+    return words, info
+
+
 def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
            sub_index: int | None = None, model: str = "small", compute_type: str = "int8",
            threads: int = 0, language: str | None = "en", wordlist: str | None = None,
            tiers: list[str] | None = None, pad_before: float = 0.08, pad_after: float = 0.12,
            audio_stream: int | None = None, vad: bool = True, log=sys.stderr, device: str = "auto",
-           cross_check_subs: bool = True, backend: str | None = None) -> dict:
+           cross_check_subs: bool = True, backend: str | None = None,
+           thorough: bool | None = None) -> dict:
+    """thorough: also transcribe the centre channel alone (surround tracks) and union the hits.
+    None = automatic: on when transcription runs on a GPU, off on CPU (it would double the time)."""
     video = Path(video)
     dur = media.duration(video)
     wl = WordList.load(wordlist, tiers)
@@ -423,6 +474,8 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
         if not model or model == "auto":
             model = default_model(be)
         print(f"[whisper] backend={be} model={model} ({choice['reason']})", file=log, flush=True)
+        if thorough is not False and audio_stream is None:
+            audio_stream = media.pick_audio_stream(video, log)
         if be == "whispercpp":
             from . import whispercpp
             words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
@@ -443,6 +496,30 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
     hits = match_words(words, wl, pad_before, pad_after)
     merged = merge(hits, gap=0.05)
     merged = clamp(merged, dur)
+    for h in merged:
+        h["source"] = "whisper" if used == "whisper" else "subtitles"
+    thorough_info = None
+    if thorough is None:
+        thorough = used == "whisper" and str(meta.get("device", "")).lower() in ("cuda", "gpu")
+        if not thorough and used == "whisper":
+            print("[thorough] off automatically (transcription ran on the CPU); pass --thorough to force it",
+                  file=log, flush=True)
+    if thorough:
+        if used != "whisper":
+            print("[thorough] needs a Whisper pass (not a subtitle-only analysis); skipping", file=log, flush=True)
+            thorough_info = {"skipped": "no whisper pass"}
+        else:
+            cw, thorough_info = thorough_pass(video, audio_stream, model, language, threads, vad, device,
+                                              be, wl, pad_before, pad_after, dur, log)
+            if cw is not None:
+                chits = clamp(merge(match_words(cw, wl, pad_before, pad_after), gap=0.05), dur)
+                new = union_centre_hits(merged, chits)
+                thorough_info.update({"centre_hits": len(chits), "added": len(new),
+                                      "added_segments": new,
+                                      "centre_words": [{"start": round(w.start, 3), "end": round(w.end, 3),
+                                                        "word": w.raw} for w in cw]})
+                print(f"[thorough] centre pass found {len(chits)} listed words, {len(new)} new", file=log, flush=True)
+                merged = sorted(merged + new, key=lambda x: x["start"])
     elapsed = time.time() - t0
     result = {
         "type": "profanity",
@@ -481,6 +558,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
                 h.pop("cue_span", None)
                 h["confidence"] = 0.4
                 h["subtitle_only"] = True
+                h["source"] = "subtitles"
                 extra.append(h)
         for h in sub_hits:
             h.pop("cue_span", None)
@@ -489,6 +567,8 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
         merged = sorted(merged + extra, key=lambda x: x["start"])
     else:
         result_extra = None
+    if thorough_info is not None:
+        result["thorough"] = thorough_info
     if result_extra is not None:
         result["subtitle_cross_check"] = result_extra
     for s in merged:

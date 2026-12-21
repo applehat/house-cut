@@ -34,7 +34,7 @@ HISTORY_MAX = 40
 
 ANALYZE_OPTION_DEFAULTS: dict[str, Any] = {
     "source": "whisper", "model": None, "backend": None, "tiers": "default",
-    "no_profanity": False, "no_nudity": False, "scenes": False,
+    "no_profanity": False, "no_nudity": False, "scenes": False, "thorough": None,
     "fps": 2.0, "threshold": 0.45, "policy": "auto",
 }
 
@@ -121,6 +121,8 @@ def merge_settings(cur: AutoSettings, patch: dict[str, Any]) -> AutoSettings:
         raise ValueError("options.fps must be 0.1-5 and options.threshold 0.05-0.99")
     for key in ("no_profanity", "no_nudity", "scenes"):
         o[key] = bool(o[key])
+    if o.get("thorough") not in (None, True, False):
+        raise ValueError("options.thorough must be true, false or null (automatic)")
     if o["no_profanity"] and o["no_nudity"] and not o["scenes"]:
         raise ValueError("Choose at least one thing to detect")
     return AutoSettings(**d)
