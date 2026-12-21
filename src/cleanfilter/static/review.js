@@ -127,6 +127,7 @@ const RvPlayer = {
   clipStart: 0, clipLen: 0, hasClip: false, wantPlay: false, target: 0,
   token: 0, timer: null, pendingSeek: null, raf: 0,
   onTime: null, onState: null, onMsg: null,
+  clean: false, loadedSig: null, refreshTimer: null,
 
   init(videoEl) {
     const self = this;
@@ -167,9 +168,67 @@ const RvPlayer = {
   attach(vid, info, dur) {
     this.reset();
     this.vid = vid; this.info = info || null; this.dur = Number(dur) || 0;
-    this.mode = info && info.browser_playable && info.stream_url ? "stream" : "clip";
+    this.clean = !!rv.preview;
+    this._setMode();
     this._msg("idle", "Select a segment or press play");
   },
+
+  // The clean preview is audio processed by the server with the renderer's mute graph, so it is always
+  // a clip; only the untouched original can be streamed straight from the file.
+  _setMode() {
+    const i = this.info;
+    this.mode = !this.clean && i && i.browser_playable && i.stream_url ? "stream" : "clip";
+  },
+
+  // Original / Clean switch: reload the audio for the current position in the other variant.
+  setClean(on) {
+    on = !!on;
+    if (on === this.clean) return;
+    const t = this.hasClip ? this.currentMovieTime : this.target, play = this.wantPlay;
+    this.clean = on;
+    clearTimeout(this.timer); this.timer = null;
+    this.token++; this._pfDrop(); this._pfDone.clear();
+    try { this.v.pause(); } catch (e) {}
+    if (this.v.getAttribute("src")) { this.v.removeAttribute("src"); this.v.load(); }
+    this.hasClip = false; this.pendingSeek = null; this.loadedSig = null;
+    this._setMode();
+    if (this.vid) this.seek(t, play);
+  },
+
+  // What the clean clip for window w silences: the mute segments as they stand in the review right now
+  // (unsaved keep / mute changes included), in the form the clip endpoint takes.
+  _mutesFor(w) {
+    const segs = (currentReview && currentReview.segments) || [];
+    const out = [];
+    for (const s of segs) {
+      if (s.action !== "mute" || !(s.end > w.cs && s.start < w.ce)) continue;
+      out.push([Number(s.start), Number(s.end), s.mute_all ? "a" : ""]);
+    }
+    out.sort(function(a, b) { return a[0] - b[0]; });
+    return out.map(function(m) { return m[0].toFixed(3) + "-" + m[1].toFixed(3) + (m[2] ? "-a" : ""); }).join(",");
+  },
+  _muteMode() {
+    const a = currentReview && currentReview.audio;
+    return a && a.mute_mode === "centre" ? "centre" : "all";
+  },
+
+  // A segment was switched or moved while its clip is loaded: fetch the clip again with the new mutes.
+  refreshClean() {
+    if (!this.clean || this.mode !== "clip" || !this.hasClip || this.timer || this.loadedSig == null) return;
+    const w = { cs: this.clipStart, ce: this.clipStart + this.clipLen };
+    if (this._sig(w) === this.loadedSig) { clearTimeout(this.refreshTimer); this.refreshTimer = null; return; }
+    if (this.refreshTimer) return;
+    const self = this;
+    this.refreshTimer = setTimeout(function() {
+      self.refreshTimer = null;
+      if (!self.hasClip || self._sig({ cs: self.clipStart, ce: self.clipStart + self.clipLen }) === self.loadedSig) return;
+      const t = self.currentMovieTime;
+      self._pfDone.clear();
+      self.hasClip = false;
+      self.seek(t, self.wantPlay);
+    }, 300);
+  },
+  _sig(w) { return this._muteMode() + "|" + this._mutesFor(w); },
 
   reset() {
     clearTimeout(this.timer);
@@ -239,12 +298,17 @@ const RvPlayer = {
     if (ce - cs < 1) cs = Math.max(0, ce - RV_CLIP_GRID);
     return { cs: cs, ce: isFinite(ce) ? ce : cs + RV_CLIP_LEN };
   },
-  _url(w) { return "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0"; },
+  _url(w) {
+    let u = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0";
+    if (this.clean) u += "&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
+    return u;
+  },
 
   _load(t, tok) {
     if (tok !== this.token) return;
     const w = this._window(t);
     this.clipStart = w.cs; this.clipLen = w.ce - w.cs; this.pendingSeek = t - w.cs;
+    this.loadedSig = this.clean ? this._sig(w) : null;
     this._pfDrop();
     this.v.src = this._url(w);
     this.v.load();
@@ -428,7 +492,7 @@ function rvInitScreen() {
   rvEl("revTitle").textContent = currentVideo.name;
   rvEl("revPath").textContent = currentVideo.rel_path || "";
   rvEl("tpLead").value = String(rv.lead);
-  rvEl("tpPreview").checked = rv.preview;
+  rvSyncPreviewSwitch();
   rvEl("noReviewBanner").style.display = currentReview ? "none" : "block";
   rvEl("reviewGrid").style.display = currentReview ? "" : "none";
   rvEl("rvBulk").open = window.innerWidth > 980;
@@ -1187,10 +1251,18 @@ function rvTogglePlay() {
   if (RvPlayer.wantPlay) RvPlayer.pause();
   else RvPlayer.play();
 }
+function rvSyncPreviewSwitch() {
+  rvEl("tpOrig").classList.toggle("active", !rv.preview);
+  rvEl("tpClean").classList.toggle("active", rv.preview);
+  rvEl("tpOrig").setAttribute("aria-pressed", String(!rv.preview));
+  rvEl("tpClean").setAttribute("aria-pressed", String(rv.preview));
+}
 function rvSetLead(v) { rv.lead = Number(v) || 3; rvStore("rv_lead", String(rv.lead)); }
 function rvSetPreview(on) {
   rv.preview = !!on;
   rvStore("rv_preview", on ? "1" : "0");
+  rvSyncPreviewSwitch();
+  RvPlayer.setClean(rv.preview);
   rvApplyPreview(RvPlayer.currentMovieTime, true);
 }
 function rvStepSegment(dir) {
@@ -1252,7 +1324,10 @@ function rvApplyPreview(t, force) {
     RvPlayer.seek(cut.end + 0.01, true);
     return;
   }
-  if (v.muted !== muted) v.muted = muted;
+  // the clean clip already has the mutes in its audio (made by the renderer's own mute graph);
+  // the badge only shows that this moment is a muted one
+  if (v.muted) v.muted = false;
+  if (rv.preview) RvPlayer.refreshClean();
   const mb = rvEl("rvMuted");
   const md = muted ? "" : "none";
   if (mb.style.display !== md) mb.style.display = md;

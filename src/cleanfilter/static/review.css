@@ -300,3 +300,7 @@ main:has(#view-review.active) { max-width: 1560px; }
 .rv-check-n { flex: 1 1 140px; margin: 0; }
 #rvCheckList { max-height: 260px; overflow-y: auto; }
 .rv-check .subtext { word-break: normal; overflow-wrap: anywhere; }
+
+/* Original / Clean switch above the player */
+.rv-ocswitch { align-self: center; }
+.rv-ocswitch button { padding: 6px 14px; min-height: 34px; }
