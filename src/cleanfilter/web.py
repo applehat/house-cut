@@ -386,6 +386,12 @@ class ApproveRequest(BaseModel):
     by: str = "web-ui"
 
 
+class SummaryRequest(BaseModel):
+    segment_id: str | None = None
+    start: float = Field(ge=0.0)
+    end: float = Field(gt=0.0)
+
+
 # ------------------------------------------------------------------ App factory
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     cfg = settings or WebSettings()
@@ -426,7 +432,40 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "whisper": whisper_status(),
             "whisper_backend_default": os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto",
             "plex_configured": plex.is_configured(),
+            "summary_model": _summary_status(),
         }
+
+    # ---- bridge-card summaries (local model; weights downloaded on first use in the background)
+    summary_lock = threading.Lock()
+    dialogue_cache: dict[str, tuple[float, list, str]] = {}
+    dl_state: dict[str, Any] = {"thread": None, "error": None}
+
+    def _summary_status() -> dict[str, Any]:
+        from . import summary
+        st = summary.status()
+        th = dl_state.get("thread")
+        st["downloading"] = bool(th and th.is_alive())
+        st["download_error"] = dl_state.get("error")
+        if st["downloading"]:
+            d = Path(st["path"])
+            got = sum(f.stat().st_size for f in d.glob("*") if f.is_file()) if d.is_dir() else 0
+            st["download_pct"] = min(99, int(got * 100 / max(1, st["size_mb"] * 1_000_000)))
+        return st
+
+    def _start_summary_download() -> None:
+        from . import summary
+        th = dl_state.get("thread")
+        if th and th.is_alive():
+            return
+
+        def run() -> None:
+            dl_state["error"] = None
+            try:
+                summary.ensure_model()
+            except Exception as e:  # offline, disk full, checksum
+                dl_state["error"] = str(e)
+        dl_state["thread"] = threading.Thread(target=run, name="summary-download", daemon=True)
+        dl_state["thread"].start()
 
     def _require_video(video_id: str) -> dict[str, Any]:
         item = index.get(video_id)
@@ -528,6 +567,53 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         rp.parent.mkdir(parents=True, exist_ok=True)
         review.save(rp, doc)
         return {"video": index.enrich(item, jobs), "review": doc}
+
+    @app.get("/api/summary/status")
+    def api_summary_status() -> dict[str, Any]:
+        return _summary_status()
+
+    @app.post("/api/review/{video_id}/summary")
+    def api_write_summary(video_id: str, body: SummaryRequest) -> dict[str, Any]:
+        """Card text for a cut from the dialogue inside it. Does not change the review file: the
+        UI puts the text in the segment's card_text and saves as usual."""
+        from . import summary
+        from .cutplan import FALLBACK_TEXT
+        from .wordlist import DEFAULT_TIERS, WordList
+        item = _require_video(video_id)
+        if body.end <= body.start:
+            raise HTTPException(status_code=400, detail="end must be after start")
+        st = _summary_status()
+        base = {"text": "", "source": "fallback", "fallback": FALLBACK_TEXT, "segment_id": body.segment_id}
+        if not st["installed"]:
+            if not st["download_enabled"]:
+                return base | {"reason": f"The summary model ({st['model']}) is not installed and downloads are off."}
+            if st.get("download_error") and not st["downloading"]:
+                err = st["download_error"]
+                dl_state["error"] = None  # next click retries
+                return base | {"reason": f"Could not download the summary model: {err}"}
+            _start_summary_download()
+            st = _summary_status()
+            return base | {"downloading": True, "download_pct": st.get("download_pct", 0),
+                           "reason": f"Downloading the summary model ({st['model']}, about {st['size_mb'] // 1000 + 1} GB) "
+                                     f"on first use: {st.get('download_pct', 0)}%. Try again when it is done."}
+        video: Path = item["path"]
+        rp = review.review_path_for(video, cfg.review_dir)
+        doc = read_json(rp) if rp.exists() else None
+        key = str(video)
+        mtime = video.stat().st_mtime
+        cached = dialogue_cache.get(key)
+        if not cached or cached[0] != mtime:
+            cues, src = summary.dialogue_cues(video, doc)
+            dialogue_cache[key] = cached = (mtime, cues, src)
+        _, cues, src = cached
+        wl = WordList.load(wordlist_path(None), DEFAULT_TIERS)
+        with summary_lock:
+            res = summary.summarize(cues, body.start, body.end, video.name, wl)
+        out = base | {k: res.get(k) for k in ("text", "source", "reason", "model", "dialogue_lines")}
+        out["dialogue_source"] = src
+        if res.get("stats"):
+            out["seconds"] = res["stats"].get("total_s")
+        return out
 
     @app.post("/api/review/{video_id}/approve")
     def api_approve_review(video_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:

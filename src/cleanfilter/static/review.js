@@ -20,6 +20,12 @@ const RV_ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></sv
 const RV_ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>';
 const RV_ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
 
+/* cut treatment (see cutplan.py): bridge = fade to a short card, plain = gentle cut, obscure = reserved */
+const RV_BRIDGE_MIN_S = 5;
+function rvDefaultTreatment(s) { return s.category === "sex scene" || (s.end - s.start) >= RV_BRIDGE_MIN_S ? "bridge" : "plain"; }
+function rvTreatment(s) { return s.treatment === "bridge" || s.treatment === "plain" || s.treatment === "obscure" ? s.treatment : rvDefaultTreatment(s); }
+function rvSkipped(sec) { const t = Math.max(1, Math.round(sec)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? h + ":" + String(m).padStart(2, "0") + ":" + String(x).padStart(2, "0") : m + ":" + String(x).padStart(2, "0"); }
+
 function rvLoad(key, dflt) { try { const v = localStorage.getItem(key); return v == null ? dflt : v; } catch (e) { return dflt; } }
 function rvStore(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
 function rvEl(id) { return document.getElementById(id); }
@@ -860,8 +866,47 @@ function rvRenderPanel() {
       '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
     "</div>" +
     '<div class="rv-p-row"><div class="rv-acts" style="flex:1 1 220px;">' + btns + "</div>" +
-      '<button class="sm" data-p="replay">Replay</button><button class="sm danger" data-p="del">Delete</button></div>';
+      '<button class="sm" data-p="replay">Replay</button><button class="sm danger" data-p="del">Delete</button></div>' +
+    (s.action === "cut" ? rvCardHtml(s) : "");
   rvPanelTimes(s);
+}
+
+function rvCardHtml(s) {
+  const t = rvTreatment(s), dflt = rvDefaultTreatment(s);
+  const opt = function(v, label) { return '<option value="' + v + '"' + (t === v ? " selected" : "") + ">" + label + (v === dflt ? " (default)" : "") + "</option>"; };
+  let h = '<div class="rv-card"><div class="rv-p-row"><label class="rv-cl" for="pTreat">In the clean edition</label>' +
+    '<select id="pTreat">' + opt("bridge", "Fade to a card") + opt("plain", "Gentle cut, no card") + "</select></div>";
+  if (t !== "plain") {
+    h += '<div class="rv-card-prev"><b>Skipped ' + rvSkipped(s.end - s.start) + "</b></div>" +
+      '<textarea id="pCard" rows="2" maxlength="220" placeholder="Scene removed.">' + esc(s.card_text || "") + "</textarea>" +
+      '<div class="rv-p-row"><span class="subtext" style="margin:0;flex:1 1 180px;" id="pCardNote">' +
+      (s.card_source ? "Written by " + esc(String(s.card_source).replace(/^model:/, "")) + ". Check it before approving." : "What the story loses here, in a sentence or two. Empty = \u201cScene removed.\u201d") +
+      '</span><button class="sm" data-p="summary" id="pSumBtn">Write summary</button></div>';
+  }
+  return h + "</div>";
+}
+
+async function rvWriteSummary(s) {
+  const btn = rvEl("pSumBtn"), note = rvEl("pCardNote");
+  if (btn) { btn.disabled = true; btn.textContent = "Writing\u2026"; }
+  if (note) note.textContent = "Reading the dialogue and asking the local model (10\u201330 s on a CPU)\u2026";
+  try {
+    const r = await api("/api/review/" + encodeURIComponent(currentVideoId) + "/summary",
+      { method: "POST", body: JSON.stringify({ segment_id: s.id, start: s.start, end: s.end }) });
+    if (r.text) {
+      s.card_text = r.text;
+      s.card_source = "model:" + (r.model || "local");
+      rvMarkDirty();
+      if (s.id === rv.sel) rvRenderPanel();
+    } else {
+      if (note) note.textContent = (r.reason || "No summary") + (r.downloading ? "" : " \u2014 the card will say \u201c" + (r.fallback || "Scene removed.") + "\u201d");
+    }
+  } catch (e) {
+    if (note) note.textContent = "Summary failed: " + e.message;
+  } finally {
+    const b2 = rvEl("pSumBtn");
+    if (b2) { b2.disabled = false; b2.textContent = "Write summary"; }
+  }
 }
 
 function rvPanelTimes(s) {
@@ -1423,6 +1468,22 @@ function rvKey(ev) {
     else if (b.dataset.n) { const p = b.dataset.n.split(":"); rvNudge(p[0], Number(p[1])); }
     else if (b.dataset.p === "replay") rvPlaySeg(s.id);
     else if (b.dataset.p === "del") rvDeleteSelected();
+    else if (b.dataset.p === "summary") rvWriteSummary(s);
+  });
+  rvEl("rvPanel").addEventListener("change", function(ev) {
+    const s = rvSelSeg();
+    if (!s || ev.target.id !== "pTreat") return;
+    const v = ev.target.value;
+    if (v === rvDefaultTreatment(s)) delete s.treatment; else s.treatment = v;
+    rvMarkDirty();
+    rvRenderPanel();
+  });
+  rvEl("rvPanel").addEventListener("input", function(ev) {
+    const s = rvSelSeg();
+    if (!s || ev.target.id !== "pCard") return;
+    s.card_text = ev.target.value;
+    delete s.card_source;  // edited by a person
+    rvMarkDirty();
   });
 
   rvEl("rvQueue").addEventListener("click", function(ev) {
