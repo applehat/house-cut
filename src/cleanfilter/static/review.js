@@ -613,17 +613,22 @@ function rvRenderFilters() {
 }
 
 function rvThumbSrc(s) {
-  if (s.category !== "nudity" || !s.samples || !s.samples.length || !s.id || !currentVideoId) return "";
+  if (!RV_VISUAL_CATS[s.category] || !s.samples || !s.samples.length || !s.id || !currentVideoId) return "";
   let best = s.samples[0], bs = -1;
   for (const sm of s.samples) {
-    for (const b of (sm.boxes || [])) {
-      const sc = Number(b[5]) || 0;
-      if (sc > bs) { bs = sc; best = sm; }
-    }
+    const sc = rvSampleScore(sm);
+    if (sc > bs) { bs = sc; best = sm; }
   }
   const t = Number(best.t);
   if (!isFinite(t)) return "";
   return "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + t.toFixed(2) + "&w=480&segment=" + encodeURIComponent(s.id) + "&boxes=true";
+}
+
+// strongest evidence in one sampled frame: a detected box's score, or the frame's own scene score
+function rvSampleScore(sm) {
+  let m = Number(sm.score) || 0;
+  for (const b of (sm.boxes || [])) m = Math.max(m, Number(b[5]) || 0);
+  return m;
 }
 
 function rvRowHtml(s) {
@@ -1490,7 +1495,7 @@ function rvLbOpen(id) {
   rvLb.id = id;
   // start on the most confident sample
   let bi = 0, bs = -1;
-  s.samples.forEach(function(sm, i) { for (const b of (sm.boxes || [])) { const sc = Number(b[5]) || 0; if (sc > bs) { bs = sc; bi = i; } } });
+  s.samples.forEach(function(sm, i) { const sc = rvSampleScore(sm); if (sc > bs) { bs = sc; bi = i; } });
   rvLb.i = bi; rvLb.zoom = false;
   rvLb.el.classList.add("open");
   document.body.style.overflow = "hidden";
@@ -1511,7 +1516,7 @@ function rvLbRender(loadImg) {
   const sm = s.samples[rvLb.i];
   const all = rvLbSegs();
   const pos = all.indexOf(s);
-  const top = (sm.boxes || []).reduce(function(m, b) { return Math.max(m, Number(b[5]) || 0); }, 0);
+  const top = rvSampleScore(sm);
   rvEl("rvLbTitle").innerHTML = "<b>" + esc(rvPretty(s.label || s.category || "")) + "</b> &middot; " + fmtTime(s.start) + " &middot; " + Math.round(top * 100) + "%" +
     '<span class="subtext" style="margin:0 0 0 8px;">detection ' + (pos + 1) + " of " + all.length + (s.reviewed ? " &middot; reviewed" : "") + "</span>";
   rvEl("rvLbPos").textContent = "frame " + (rvLb.i + 1) + " / " + n;

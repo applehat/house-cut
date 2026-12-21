@@ -411,6 +411,7 @@
     </div>
     <label class="check-row"><input type="checkbox" id="anProfanity" checked> Detect profanity</label>
     <label class="check-row"><input type="checkbox" id="anNudity" checked> Detect nudity</label>
+    <label class="check-row"><input type="checkbox" id="anScenes"> Detect sex scenes (experimental, adds about 10 to 30 minutes)</label>
     <div class="modal-footer">
       <button onclick="closeModals()">Cancel</button>
       <button class="primary" onclick="submitAnalyze()">Start Analyze Job</button>
@@ -688,6 +689,7 @@ async function submitAnalyze() {
     threshold: parseFloat(document.getElementById("anThreshold").value) || 0.45,
     no_profanity: !document.getElementById("anProfanity").checked,
     no_nudity: !document.getElementById("anNudity").checked,
+    scenes: document.getElementById("anScenes").checked,
     overwrite: true,
   };
   try {

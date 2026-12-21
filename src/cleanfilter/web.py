@@ -342,6 +342,7 @@ class AnalyzeRequest(BaseModel):
     tiers: str = "default"
     no_profanity: bool = False
     no_nudity: bool = False
+    scenes: bool = False  # scene-level sex-scene detection (experimental)
     fps: float = 2.0
     threshold: float = 0.45
     policy: str = "auto"
@@ -773,6 +774,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--no-profanity")
         if body.no_nudity:
             cmd.append("--no-nudity")
+        if body.scenes:
+            cmd.append("--scenes")
         if body.overwrite:
             cmd.append("--overwrite")
         if cfg.review_dir:
