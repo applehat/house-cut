@@ -1,11 +1,13 @@
 /* Review screen. Loaded after the inline styles in index.html; uses the same CSS variables. */
 
 main:has(#view-review.active) { max-width: 1560px; }
+body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520px) / 2)); padding-right: max(20px, calc((100% - 1520px) / 2)); }
+@media (max-width: 760px) { body:has(#view-review.active) header { padding: 10px 12px; } }
 
 /* ---- pending list ---- */
 .rv-pending-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .rv-pending-head h2 { margin: 0; font-size: 20px; }
-.rv-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; }
+.rv-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
 .rv-card { padding: 14px; cursor: pointer; display: flex; flex-direction: column; gap: 8px; min-width: 0; transition: border-color 0.12s, background 0.12s; }
 .rv-card:hover, .rv-card:focus-visible { border-color: var(--accent); background: var(--surface-2); outline: none; }
 .rv-card-title { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
