@@ -1952,13 +1952,13 @@ function rvRenderCheck() {
   const r = rv.check.res, list = rvEl("rvCheckList");
   if (!r) { rvEl("rvCheckState").textContent = "Not run yet"; list.innerHTML = ""; return; }
   const items = r.items || [];
-  rvEl("rvCheckState").textContent = (items.length ? items.length + " listed word" + (items.length === 1 ? "" : "s") + " still recognisable" : "No listed word is recognisable") +
+  rvEl("rvCheckState").textContent = (items.length ? items.length + (items.length === 1 ? " word from the word list can" : " words from the word list can") + " still be understood" : "No word from the word list can be understood") +
     " (" + (r.mute_mode === "centre" ? "dialogue-channel muting" : "all channels muted") + ", " + Math.round(r.elapsed_s || 0) + " s)" +
-    (rv.check.stale ? " - an earlier result; run the check again after changes" : "");
+    (rv.check.stale ? " \u00b7 from an earlier check; run it again after changes" : "");
   list.innerHTML = items.map(function(it, i) {
     const seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
     const done = rv.check.done[i];
-    const where = it.kind === "leak" ? (seg ? "in the mute at " + fmtTime(seg.start) : "in a mute") + (it.side && it.side !== "inside" ? " (the word " + (it.side === "start" ? "starts before" : "runs past") + " it)" : "") : "no segment";
+    const where = it.kind === "leak" ? (seg ? "in the mute at " + fmtTime(seg.start) : "in a mute") + (it.side && it.side !== "inside" ? " (the word " + (it.side === "start" ? "starts before" : "runs past") + " it)" : "") : "not muted anywhere";
     const acts = done ? '<span class="pill ok">' + esc(done) + "</span>" :
       (it.kind === "leak" && seg ? '<button class="sm" data-ck="widen:' + i + '">Widen</button>' : '<button class="sm" data-ck="add:' + i + '">Add mute</button>');
     return '<div class="rv-check-row"><button class="sm rv-check-t" data-ck="go:' + i + '">' + fmtTime(it.start) + "</button>" +
