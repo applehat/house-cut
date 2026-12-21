@@ -604,7 +604,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         cached = dialogue_cache.get(key)
         if not cached or cached[0] != mtime:
             cues, src = summary.dialogue_cues(video, doc)
-            dialogue_cache[key] = cached = (mtime, cues, src)
+            cached = (mtime, cues, src)
+            if cues:  # do not cache "no dialogue": subtitles may be added later
+                dialogue_cache[key] = cached
         _, cues, src = cached
         wl = WordList.load(wordlist_path(None), DEFAULT_TIERS)
         with summary_lock:

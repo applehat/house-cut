@@ -285,6 +285,13 @@ _ROLES = {"man", "woman", "men", "women", "boy", "girl", "all", "both", "crowd",
           "reporter", "voice", "driver", "guard", "dj", "waitress", "waiter", "bartender", "doctor", "nurse"}
 
 
+def _uncontract(t: str) -> str:
+    """Curly apostrophes -> straight, and "he'll" -> "he will": the word list normalises "he'll" to
+    "hell" (a known false positive), which would drop good dialogue and reject good cards."""
+    t = t.replace("\u2019", "'").replace("\u2018", "'")
+    return re.sub(r"\b(\w+)'ll\b", r"\1 will", t)
+
+
 def clean_line(text: str, wl=None) -> str:
     """Subtitle/transcript text -> plain dialogue: no tags, no sound cues, no listed words."""
     t = _TAGS.sub("", text)
@@ -293,7 +300,7 @@ def clean_line(text: str, wl=None) -> str:
     t = re.sub(r"\s+", " ", t).strip(" -")
     if wl is not None and t:
         from .subtitles import mask_text
-        t, _ = mask_text(t, wl, "\x00")
+        t, _ = mask_text(_uncontract(t), wl, "\x00")
         t = re.sub(r"\S*\x00+\S*", "", t)
         t = re.sub(r"\s+([,.!?])", r"\1", re.sub(r"\s+", " ", t)).strip(" ,")
     return t if re.search(r"[A-Za-z]", t) else ""
@@ -368,7 +375,7 @@ def tidy(text: str, max_sentences: int = 2, max_chars: int = 170) -> str:
     t = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     t = t.strip().split("\n\n")[0]
     t = re.sub(r"^\s*(card( text)?|summary|answer)\s*:\s*", "", t, flags=re.I)
-    t = re.sub(r"\s+", " ", t).strip()
+    t = re.sub(r"\s+", " ", t).strip().replace("\u2019", "'").replace("\u2018", "'")
     t = re.sub(r"[\"\u201c\u201d]", "", t).strip("' ")
     sents = re.findall(r"[^.!?]+[.!?]+", t) or ([t] if t else [])
     out = ""
@@ -388,7 +395,7 @@ def is_safe(text: str, wl=None) -> tuple[bool, str]:
         return False, f"unsafe word {m.group(0)!r}"
     if wl is not None:
         from .subtitles import mask_text
-        _, n = mask_text(text, wl)
+        _, n = mask_text(_uncontract(text), wl)
         if n:
             return False, "listed word"
     return True, ""

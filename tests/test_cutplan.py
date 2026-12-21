@@ -235,6 +235,10 @@ class TestSummary(unittest.TestCase):
         self.assertFalse(summary.is_safe("Wade visits a strip club.")[0])
         self.assertFalse(summary.is_safe("This shit is great.", self.wl)[0])
         self.assertTrue(summary.is_safe("Wade and Vanessa spend a year together.", self.wl)[0])
+        # "he'll" normalises to "hell" in the word list; it must not reject a card
+        self.assertTrue(summary.is_safe("Wade says he\u2019ll keep the fun going.", self.wl)[0])
+        self.assertTrue(summary.is_safe("Wade says he'll keep the fun going.", self.wl)[0])
+        self.assertFalse(summary.is_safe("Wade says go to hell.", self.wl)[0])
         t = summary.tidy('Card: "Wade and Vanessa spend a year together." They celebrate holidays. They laugh.')
         self.assertEqual(t, "Wade and Vanessa spend a year together. They celebrate holidays.")
 
