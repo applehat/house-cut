@@ -85,3 +85,21 @@ class HeardNearbyTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PaddingTests(unittest.TestCase):
+    def test_end_padding_stops_where_the_next_word_starts(self):
+        self.assertAlmostEqual(P.pad_end(10.0, 0.4, None), 10.4)           # end of transcript: full padding
+        self.assertAlmostEqual(P.pad_end(10.0, 0.4, 12.0), 10.4)           # next word far away
+        self.assertAlmostEqual(P.pad_end(10.0, 0.4, 10.2), 10.25)          # cut off just inside the next word
+        self.assertAlmostEqual(P.pad_end(10.0, 0.4, 10.0), 10.12)          # adjacent: keep the old minimum
+
+    def test_overlapping_next_word_does_not_shrink_the_padding(self):
+        self.assertAlmostEqual(P.pad_end(10.0, 0.4, 9.9), 10.4)            # timing overlap: no information
+
+    def test_match_words_uses_it(self):
+        wl = WordList.load(tiers=["all"])
+        ws = [W(9.0, 9.4, "what"), W(10.0, 10.4, "shit"), W(10.6, 11.0, "happened")]
+        h = P.match_words(ws, wl, 0.08, 0.4)[0]
+        self.assertAlmostEqual(h["end"], 10.65)
+        self.assertAlmostEqual(h["start"], 9.92)

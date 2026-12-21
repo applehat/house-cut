@@ -343,6 +343,22 @@ def default_model(backend: str) -> str:
 MAX_PHRASE_GAP = 1.2  # seconds of silence allowed between the words of a listed phrase
 
 
+GAP_SLACK = 0.05     # a mute may run this far into the next word's start (timing error)
+MIN_PAD_AFTER = 0.12  # but always keeps at least this much after the word
+
+
+def pad_end(word_end: float, pad_after: float, next_start: float | None) -> float:
+    """End of a mute: the word's end plus `pad_after`, but not past the start of the next word.
+
+    Whisper.cpp word ends are the unreliable side (the next word starts where the heard word really
+    stopped), so the long padding that covers a truncated word is cut off where the next word begins;
+    that keeps neighbouring words audible. `next_start` is None at the end of the transcript."""
+    end = word_end + pad_after
+    if next_start is not None and next_start >= word_end - 1e-6:
+        end = min(end, max(word_end + min(pad_after, MIN_PAD_AFTER), next_start + GAP_SLACK))
+    return end
+
+
 def match_words(words: list[Word], wl: WordList, pad_before: float, pad_after: float) -> list[dict]:
     norm = [w.text for w in words]
     hits = []
@@ -356,7 +372,7 @@ def match_words(words: list[Word], wl: WordList, pad_before: float, pad_after: f
             first, last = words[i], words[i + n - 1]
             hits.append({
                 "start": first.start - pad_before,
-                "end": last.end + pad_after,
+                "end": pad_end(last.end, pad_after, words[i + n].start if i + n < len(words) else None),
                 "word_start": round(first.start, 3),
                 "word_end": round(last.end, 3),
                 "action": "mute",

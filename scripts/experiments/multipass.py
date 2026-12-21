@@ -124,6 +124,30 @@ def main():
             jsave(work / "mutes.json", mutes)
             r = run_pass(work, "muted", muted, "large-v3-turbo", wl, dur)
             print("muted-pass hits", len(r["hits"]), r["info"])
+        elif step.startswith("padg:"):
+            # padg:0.08:0.4 -- as pad:, but the end padding stops where the next word starts (pad_end)
+            from cleanfilter.profanity import pad_end
+            pb, pa = (float(x) for x in step.split(":")[1:3])
+            base = jload(work / "pass-baseline.json")
+            starts = sorted(w[0] for w in base["words"])
+            import bisect
+            mutes = []
+            for h in base["hits"]:
+                k = bisect.bisect_left(starts, h["word_end"] - 1e-6)
+                nxt = starts[k] if k < len(starts) else None
+                mutes.append({"start": max(0.0, h["word_start"] - pb), "end": pad_end(h["word_end"], pa, nxt)})
+            name = f"padg-{pb}-{pa}"
+            flt = work / f"{name}.filter"
+            mute_filter(mutes, flt)
+            wav = work / f"{name}.wav"
+            if not wav.exists():
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(full), "-filter_script:a", str(flt),
+                    "-c:a", "pcm_s16le", str(wav)])
+            r = run_pass(work, name, wav, "large-v3-turbo", wl, dur)
+            leaks = [h for h in r["hits"] if any(h["start"] - 1.5 <= m["end"] and m["start"] <= h["end"] + 1.5
+                                                 for m in mutes)]
+            print(f"{name}: {len(r['hits'])} hits after muting {len(mutes)} baseline hits; "
+                  f"{len(leaks)} within 1.5 s of a mute")
         elif step.startswith("pad:"):
             # pad:0.25:0.3 -- mute only the baseline's own hits with different padding and count what
             # whisper still hears within 1.5 s of those mutes (the leakage rate for that padding)

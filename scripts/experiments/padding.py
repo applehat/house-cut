@@ -24,7 +24,11 @@ def main():
     words = base.get("words") or []
     print(f"{'padding':>12} {'leaks':>6} {'start':>6} {'end':>5} {'inside':>7} {'muted s':>8} {'neighbour words':>16}")
     rows = []
-    for p in sorted(work.glob("pass-pad-*.json")) + [work / "pass-muted.json"]:
+    starts = sorted(w[0] for w in words)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
+    from bisect import bisect_left
+    from cleanfilter.profanity import pad_end
+    for p in sorted(work.glob("pass-pad-*.json")) + sorted(work.glob("pass-padg-*.json")) + [work / "pass-muted.json"]:
         if not p.exists():
             continue
         name = p.stem[5:]
@@ -32,10 +36,16 @@ def main():
             pb, pa = 0.08, 0.12
             label = "0.08/0.12*"
         else:
-            _, a, b = name.split("-")
+            kind, a, b = name.split("-")
             pb, pa = float(a), float(b)
-            label = f"{pb}/{pa}"
-        mutes = [(max(0.0, h["word_start"] - pb), h["word_end"] + pa, h) for h in hits]
+            label = f"{pb}/{pa}" + ("g" if kind == "padg" else "")
+        if name.startswith("padg"):
+            def nxt(h):
+                k = bisect_left(starts, h["word_end"] - 1e-6)
+                return starts[k] if k < len(starts) else None
+            mutes = [(max(0.0, h["word_start"] - pb), pad_end(h["word_end"], pa, nxt(h)), h) for h in hits]
+        else:
+            mutes = [(max(0.0, h["word_start"] - pb), h["word_end"] + pa, h) for h in hits]
         r = json.loads(p.read_text(encoding="utf-8"))
         leaks = []
         for h in r["hits"]:
