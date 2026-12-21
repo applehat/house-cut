@@ -334,23 +334,26 @@
         <div class="rv-right">
           <div class="card rv-listcard">
             <details class="rv-bulk" id="rvBulk">
-              <summary>Bulk actions</summary>
+              <summary id="rvBulkTitle">Bulk actions</summary>
               <div id="rvBulkBody" class="rv-bulk-body"></div>
             </details>
             <div class="rv-filters">
-              <div class="rv-seg-switch" role="group" aria-label="List view">
-                <button id="vwTime" class="active" onclick="rvSetView('time')">By time</button>
-                <button id="vwWord" onclick="rvSetView('word')">By word</button>
+              <div class="chip-group" id="rvChipsCat" aria-label="Kind of content"></div>
+              <div class="rv-sub" id="rvChipsSub">
+                <div class="rv-seg-switch" id="rvViewSwitch" role="group" aria-label="List view">
+                  <button id="vwTime" class="active" onclick="rvSetView('time')">By time</button>
+                  <button id="vwWord" onclick="rvSetView('word')">By word</button>
+                </div>
+                <div class="chip-group" id="rvChipsTier" aria-label="Word strength"></div>
+                <div class="chip-group" id="rvChipsStr" aria-label="How sure the detector is"></div>
               </div>
-              <div class="chip-group" id="rvChipsCat"></div>
-              <div class="chip-group" id="rvChipsTier"></div>
               <div class="rv-filter-row">
-                <span class="chip" id="rvUnrevChip" onclick="rvToggleUnreviewed()">Unreviewed only</span>
-                <span class="chip" id="rvUnconfChip" style="display:none;" onclick="rvToggleUnconfirmed()"></span>
+                <span class="chip" id="rvUnrevChip" role="button" tabindex="0" aria-pressed="false" onclick="rvToggleUnreviewed()">Unreviewed only</span>
                 <span class="subtext" id="segSummary"></span>
                 <button class="sm" style="margin-left:auto;" onclick="toggleAddSegForm()">+ Add segment</button>
               </div>
             </div>
+            <div class="rv-note" id="rvListNote" style="display:none;"></div>
             <div class="add-seg-form" id="addSegForm">
               <div class="field"><label>Start (s)</label><input type="number" id="newStart" step="0.1" min="0" value="0"></div>
               <div class="field"><label>End (s)</label><input type="number" id="newEnd" step="0.1" min="0.1" value="2"></div>
