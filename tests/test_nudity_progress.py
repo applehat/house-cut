@@ -48,9 +48,14 @@ class HwDecodeTests(unittest.TestCase):
             self.assertTrue(nudity.choose_hwdecode(SYNTH, "auto")[0])
             self.assertFalse(nudity.choose_hwdecode(SYNTH, "cpu")[0])
         with mock.patch.object(nudity, "_video_codec", return_value="hevc"), \
-                mock.patch("cleanfilter.devices.cuda_available", return_value=True):
-            self.assertFalse(nudity.choose_hwdecode(SYNTH, "auto")[0])
+                mock.patch("cleanfilter.devices.cuda_available", return_value=True), \
+                mock.patch("cleanfilter.devices.compute_capability", return_value=(5, 2)):
+            self.assertFalse(nudity.choose_hwdecode(SYNTH, "auto")[0])  # Maxwell: no HEVC decode
             self.assertTrue(nudity.choose_hwdecode(SYNTH, "cuda")[0])
+        with mock.patch.object(nudity, "_video_codec", return_value="hevc"), \
+                mock.patch("cleanfilter.devices.cuda_available", return_value=True), \
+                mock.patch("cleanfilter.devices.compute_capability", return_value=(8, 6)):
+            self.assertTrue(nudity.choose_hwdecode(SYNTH, "auto")[0])  # Ampere decodes HEVC 10-bit
         with mock.patch.object(nudity, "_video_codec", return_value="h264"), \
                 mock.patch("cleanfilter.devices.cuda_available", return_value=False):
             self.assertFalse(nudity.choose_hwdecode(SYNTH, "auto")[0])

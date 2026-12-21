@@ -471,7 +471,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("video")
     q.add_argument("-o", "--output")
     q.add_argument("--subs", help="subtitle file to use instead of auto-discovery")
-    q.add_argument("--audio-stream", type=int, default=0)
+    q.add_argument("--audio-stream", type=int, default=None,
+                       help="audio stream index to transcribe (default: pick the main English track)")
     prof_opts(q)
     common_paths(q)
     q.set_defaults(func=cmd_detect_profanity)

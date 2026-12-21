@@ -128,14 +128,16 @@ def _read_wav_mono16k(wav: Path):
     return np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
 
 
-def extract_audio(video: Path, wav: Path, stream: int = 0) -> None:
+def extract_audio(video: Path, wav: Path, stream: int | None = None, log=sys.stderr) -> None:
+    if stream is None:
+        stream = media.pick_audio_stream(video, log)
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{stream}",
                     "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(wav)], check=True)
 
 
 def words_from_whisper(video: Path, model_name: str = "small", compute_type: str = "int8",
                        threads: int = 0, language: str | None = "en", beam_size: int = 5,
-                       audio_stream: int = 0, vad: bool = True,
+                       audio_stream: int | None = None, vad: bool = True,
                        model_dir: str | None = None, device: str = "auto",
                        duration: float | None = None, log=sys.stderr) -> tuple[list[Word], dict]:
     from faster_whisper import WhisperModel
@@ -159,7 +161,7 @@ def words_from_whisper(video: Path, model_name: str = "small", compute_type: str
     t_load = time.time() - t0
     with tempfile.TemporaryDirectory() as td:
         wav = Path(td) / "a.wav"
-        extract_audio(video, wav, audio_stream)
+        extract_audio(video, wav, audio_stream, log)
         t1 = time.time()
         # pass samples directly: avoids faster-whisper's PyAV decode path, which breaks
         # with PyAV >= 17 (metadata_errors argument removed)
@@ -287,7 +289,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
            sub_index: int | None = None, model: str = "small", compute_type: str = "int8",
            threads: int = 0, language: str | None = "en", wordlist: str | None = None,
            tiers: list[str] | None = None, pad_before: float = 0.08, pad_after: float = 0.12,
-           audio_stream: int = 0, vad: bool = True, log=sys.stderr, device: str = "auto",
+           audio_stream: int | None = None, vad: bool = True, log=sys.stderr, device: str = "auto",
            cross_check_subs: bool = True, backend: str | None = None) -> dict:
     video = Path(video)
     dur = media.duration(video)
