@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
@@ -182,6 +183,168 @@ class TestWebUI(unittest.TestCase):
 
         # 11. Original file untouched
         self.assertEqual(_sha256(self.video), self.orig_hash)
+
+
+def _make_clip(path: Path, vcodec: str = "libx264") -> None:
+    """Tiny self-contained synthetic video (no speech/espeak needed)."""
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-v", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc=size=320x180:rate=10:duration=6",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+         "-c:v", vcodec, "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)],
+        check=True, capture_output=True,
+    )
+
+
+class TestReviewUiBackend(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="cleanfilter_reviewui_test_"))
+        lib = self.tmp / "Movies"
+        lib.mkdir()
+        self.mp4 = lib / "Alpha (2026).mp4"
+        self.mkv = lib / "Beta (2026).mkv"
+        _make_clip(self.mp4)
+        _make_clip(self.mkv)
+        self.hashes = {p: _sha256(p) for p in (self.mp4, self.mkv)}
+        self.review_dir = self.tmp / "_reviews"
+        self.preview_dir = self.tmp / "_previews"
+        self.app = create_app(WebSettings(
+            libraries=[lib], review_dir=self.review_dir, preview_dir=self.preview_dir,
+            output_mode="same-folder",
+        ))
+        self.client = TestClient(self.app)
+        items = self.client.get("/api/library").json()["items"]
+        self.ids = {i["filename"]: i["id"] for i in items}
+        self.alpha = self.ids[self.mp4.name]
+        self.beta = self.ids[self.mkv.name]
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _put(self, vid: str, segs: list[dict]):
+        return self.client.put(f"/api/review/{vid}", json={"segments": segs})
+
+    def test_review_roundtrip_fields(self) -> None:
+        samples = [{"t": 2.0, "boxes": [[0.1, 0.1, 0.5, 0.6, "EXPOSED_BREAST_F", 0.9]]}]
+        seg = {
+            "id": "x1", "start": 1.0, "end": 3.0, "action": "blur", "suggested_action": "cut",
+            "category": "nudity", "confidence": 0.77, "reason": "r", "label": "L", "tier": "high",
+            "samples": samples, "reviewed": True,
+        }
+        r = self._put(self.alpha, [seg, {"start": 4.0, "end": 5.0, "action": "mute"}])
+        self.assertEqual(r.status_code, 200, r.text)
+        got = self.client.get(f"/api/review/{self.alpha}").json()["review"]["segments"]
+        self.assertEqual(len(got), 2)
+        for k, v in seg.items():
+            self.assertEqual(got[0][k], v, k)
+        self.assertIs(got[1]["reviewed"], False)
+
+    def test_pending_list(self) -> None:
+        self.assertEqual(self.client.get("/api/reviews/pending").json(), {"total": 0, "items": []})
+        self._put(self.alpha, [{"start": 1.0, "end": 2.0, "action": "mute", "category": "profanity", "tier": "high"}])
+        time.sleep(1.1)
+        self._put(self.beta, [{"start": 1.0, "end": 2.0, "action": "cut", "category": "nudity"},
+                              {"start": 3.0, "end": 4.0, "action": "keep", "category": "nudity"}])
+        data = self.client.get("/api/reviews/pending").json()
+        self.assertEqual(data["total"], 2)
+        self.assertEqual([i["id"] for i in data["items"]], [self.beta, self.alpha])  # newest first
+        b = data["items"][0]
+        self.assertEqual(set(b), {"id", "name", "filename", "rel_path", "library", "duration", "updated_at",
+                                  "created_at", "segment_counts", "category_counts", "tier_counts",
+                                  "has_clean_edition"})
+        self.assertEqual(b["segment_counts"]["total"], 2)
+        self.assertEqual(b["category_counts"], {"nudity": 2})
+        a = data["items"][1]
+        self.assertEqual(a["tier_counts"], {"high": 1})
+        self.assertFalse(a["has_clean_edition"])
+        # approved titles drop out
+        self.assertEqual(self.client.post(f"/api/review/{self.beta}/approve", json={}).status_code, 200)
+        data = self.client.get("/api/reviews/pending").json()
+        self.assertEqual([i["id"] for i in data["items"]], [self.alpha])
+
+    def test_media_info(self) -> None:
+        a = self.client.get(f"/api/media/{self.alpha}/info").json()
+        self.assertEqual(set(a), {"filename", "container", "mime", "video_codec", "audio_codec", "duration",
+                                  "browser_playable", "reason", "stream_url"})
+        self.assertEqual(a["video_codec"], "h264")
+        self.assertEqual(a["audio_codec"], "aac")
+        self.assertTrue(a["browser_playable"])
+        self.assertAlmostEqual(a["duration"], 6.0, delta=0.5)
+        self.assertEqual(a["stream_url"], f"/api/media/{self.alpha}/stream")
+        b = self.client.get(f"/api/media/{self.beta}/info").json()
+        self.assertFalse(b["browser_playable"])
+        self.assertTrue(b["reason"])
+        self.assertEqual(self.client.get(f"/api/media/{self.alpha}/proxy").status_code, 404)
+        self.assertEqual(self.client.get("/api/media/nope/info").status_code, 404)
+
+    def test_frame(self) -> None:
+        r = self.client.get(f"/api/media/{self.alpha}/frame?t=2.0&w=200")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.headers["content-type"], "image/jpeg")
+        self.assertTrue(r.content.startswith(b"\xff\xd8"))
+        self.assertEqual(self.client.get(f"/api/media/{self.alpha}/frame?t=2.0&w=10").status_code, 422)
+        self.assertEqual(self.client.get(f"/api/media/{self.alpha}/frame?t=2.0&w=5000").status_code, 422)
+        # past the end falls back to the last frame
+        self.assertEqual(self.client.get(f"/api/media/{self.alpha}/frame?t=500").status_code, 200)
+        # boxes: nearest sample is drawn; result is a separate cache entry from the plain frame
+        self._put(self.alpha, [{
+            "id": "s1", "start": 1.0, "end": 3.0, "action": "blur",
+            "samples": [{"t": 1.0, "boxes": []},
+                        {"t": 2.0, "boxes": [[0.1, 0.1, 0.9, 0.9, "EXPOSED_BREAST_F", 0.9]]}],
+        }])
+        plain = self.client.get(f"/api/media/{self.alpha}/frame?t=2.0&w=320").content
+        boxed = self.client.get(f"/api/media/{self.alpha}/frame?t=2.1&w=320&segment=s1")
+        self.assertEqual(boxed.status_code, 200)
+        self.assertTrue(boxed.content.startswith(b"\xff\xd8"))
+        try:
+            import cv2  # noqa: F401
+            self.assertNotEqual(boxed.content, plain)
+        except ImportError:
+            pass
+        nobox = self.client.get(f"/api/media/{self.alpha}/frame?t=2.1&w=320&segment=s1&boxes=false")
+        self.assertEqual(nobox.status_code, 200)
+        self.assertTrue(list((self.preview_dir / "frames").glob("*.jpg")))
+        self.assertEqual(self.client.get(f"/api/media/{self.alpha}/frame?t=1&segment=missing").status_code, 200)
+
+    def test_static_assets(self) -> None:
+        from cleanfilter import web
+        sdir = self.tmp / "static"
+        sdir.mkdir()
+        (sdir / "review.js").write_text("console.log(1)", encoding="utf-8")
+        (sdir / "review.css").write_text("body{}", encoding="utf-8")
+        (sdir / "notes.txt").write_text("x", encoding="utf-8")
+        (self.tmp / "secret.js").write_text("secret", encoding="utf-8")
+        orig = web.STATIC_DIR
+        web.STATIC_DIR = sdir
+        try:
+            r = self.client.get("/static/review.js")
+            self.assertEqual(r.status_code, 200)
+            self.assertIn("javascript", r.headers["content-type"])
+            self.assertEqual(r.headers["cache-control"], "no-cache")
+            r = self.client.get("/static/review.css")
+            self.assertEqual(r.status_code, 200)
+            self.assertTrue(r.headers["content-type"].startswith("text/css"))
+            for bad in ("missing.js", "notes.txt", "..%2Fsecret.js", "%2e%2e/secret.js", "..\\secret.js"):
+                self.assertEqual(self.client.get(f"/static/{bad}").status_code, 404, bad)
+        finally:
+            web.STATIC_DIR = orig
+
+    def test_clip_headers_and_cap(self) -> None:
+        r = self.client.get(f"/api/media/{self.alpha}/clip?start=0.5&end=50&pad=1")
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertAlmostEqual(float(r.headers["x-clip-start"]), 0.0)
+        # source is only 6 s long; the requested window (51 s) is below the 60 s cap
+        self.assertAlmostEqual(float(r.headers["x-clip-duration"]), 51.0)
+        r = self.client.get(f"/api/media/{self.alpha}/clip?start=0&end=100&pad=0")
+        self.assertAlmostEqual(float(r.headers["x-clip-duration"]), 60.0)
+
+    def test_originals_untouched(self) -> None:
+        self.client.get(f"/api/media/{self.alpha}/frame?t=1")
+        self.client.get(f"/api/media/{self.beta}/clip?start=1&end=2")
+        self.client.get(f"/api/media/{self.beta}/info")
+        for p, h in self.hashes.items():
+            self.assertEqual(_sha256(p), h)
+        self.assertEqual(sorted(x.name for x in self.mp4.parent.iterdir()), sorted([self.mp4.name, self.mkv.name]))
 
 
 class TestPlexTrigger(unittest.TestCase):

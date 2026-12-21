@@ -105,29 +105,6 @@
   .subtext { font-size: 12px; color: var(--muted); margin-top: 2px; word-break: break-all; }
   .actions-cell { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
-  .review-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; margin-bottom: 16px; }
-  .review-grid { display: grid; grid-template-columns: 420px 1fr; gap: 18px; align-items: start; }
-  @media (max-width: 980px) { .review-grid { grid-template-columns: 1fr; } }
-  .player-panel { position: sticky; top: 68px; padding: 14px; }
-  video { width: 100%; background: #000; border-radius: 6px; max-height: 280px; }
-  .timeline-bar { position: relative; height: 10px; background: var(--surface-2); border-radius: 5px; margin: 10px 0 6px; overflow: hidden; }
-  .timeline-highlight { position: absolute; top: 0; bottom: 0; background: var(--accent); opacity: 0.85; border-radius: 3px; }
-  .seg-row { display: grid; grid-template-columns: auto 1fr auto; gap: 12px; padding: 12px 14px; border-bottom: 1px solid var(--border); align-items: center; }
-  .seg-row:last-child { border-bottom: none; }
-  .seg-row.active-seg { background: rgba(229,160,13,0.08); }
-  .seg-row.is-keep { opacity: 0.6; }
-  .time-inputs { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; margin-bottom: 6px; }
-  .time-inputs input[type="number"] { width: 86px; padding: 4px 7px; font-size: 13px; font-variant-numeric: tabular-nums; }
-  .action-pills { display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
-  .action-pills button { border: none; border-radius: 0; padding: 5px 10px; font-size: 12px; background: var(--surface-2); color: var(--muted); }
-  .action-pills button + button { border-left: 1px solid var(--border); }
-  .action-pills button.sel-mute { background: var(--blue-dim); color: var(--blue); font-weight: 600; }
-  .action-pills button.sel-cut { background: var(--red-dim); color: var(--red); font-weight: 600; }
-  .action-pills button.sel-blur { background: var(--purple-dim); color: var(--purple); font-weight: 600; }
-  .action-pills button.sel-keep { background: var(--green-dim); color: var(--green); font-weight: 600; }
-
-  .add-seg-form { padding: 14px; background: var(--surface-2); border-bottom: 1px solid var(--border); display: none; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
-  .add-seg-form.open { display: flex; }
   .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
 
   .progress-track { width: 100%; height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; margin-top: 6px; }
@@ -191,22 +168,6 @@
     .actions-cell { justify-content: flex-start; }
     .actions-cell button { flex: 1; }
 
-    /* review: player pinned to the top while the segment list scrolls under it */
-    .review-header { margin-bottom: 12px; }
-    .review-header > div:last-child { width: 100%; }
-    .review-header > div:last-child button { flex: 1 1 40%; }
-    .review-grid { gap: 12px; }
-    .player-panel { top: 0; z-index: 10; padding: 10px; margin: 0 -12px; border-radius: 0; border-left: none; border-right: none; }
-    video { max-height: 30vh; }
-    #clipMeta { max-height: 2.9em; overflow: hidden; }
-    .seg-row { grid-template-columns: auto 1fr; gap: 10px; padding: 12px; }
-    .seg-row > :last-child { grid-column: 1 / -1; }
-    .seg-row .action-pills { flex: 1; display: flex; }
-    .seg-row .action-pills button { flex: 1; padding: 9px 4px; font-size: 13px; }
-    .time-inputs input[type="number"] { width: 84px; font-size: 16px; }
-    .add-seg-form .field { flex: 1 1 40%; }
-    .add-seg-form .field input, .add-seg-form .field select { width: 100% !important; }
-
     .jobs-grid { grid-template-columns: 1fr; gap: 12px; }
     .log-box { max-height: 50vh; }
 
@@ -218,6 +179,7 @@
     .toast { left: 12px; right: 12px; max-width: none; bottom: calc(12px + env(safe-area-inset-bottom)); }
   }
 </style>
+<link rel="stylesheet" href="/static/review.css">
 </head>
 <body>
 
@@ -267,85 +229,104 @@
   </section>
 
   <section id="view-review" class="view">
-    <div id="reviewEmpty" class="card empty">Pick a title from the Library tab to review its segments.</div>
+    <div id="reviewPending">
+      <div class="rv-pending-head">
+        <h2>Pending reviews</h2>
+        <button class="sm" onclick="loadPending()">Refresh</button>
+      </div>
+      <div id="pendingList" class="rv-cards"><div class="card empty">Loading...</div></div>
+    </div>
+
+    <div id="reviewLoading" class="card empty" style="display:none;">Loading review...</div>
+
     <div id="reviewContent" style="display:none;">
-      <div class="review-header">
-        <div>
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <button class="sm" onclick="switchTab('library')">&larr; Library</button>
-            <h2 id="revTitle" style="margin:0;font-size:20px;"></h2>
-            <span id="revStatusBadge" class="pill"></span>
-            <span id="revCleanBadge" class="pill ok" style="display:none;">Clean edition ready</span>
-          </div>
-          <div class="subtext" id="revPath"></div>
+      <div class="rv-head">
+        <div class="rv-head-top">
+          <button class="sm" onclick="reviewBack()">&larr; Reviews</button>
+          <h2 id="revTitle"></h2>
+          <span id="revStatusBadge" class="pill"></span>
+          <span id="revCleanBadge" class="pill ok" style="display:none;">Clean ready</span>
         </div>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+        <div class="rv-head-actions">
+          <span id="saveState" class="rv-savestate"></span>
           <button onclick="openAnalyzeModal(currentVideoId)">Re-analyze</button>
-          <button id="saveBtn" onclick="saveReview()">Save Changes</button>
+          <button id="saveBtn" onclick="saveReview()">Save</button>
           <button id="approveBtn" class="primary" onclick="approveReview()">Approve</button>
-          <button id="renderBtn" class="success" onclick="openRenderModal(currentVideoId)" disabled>Render Clean Edition</button>
+          <button id="renderBtn" class="success" onclick="openRenderModal(currentVideoId)" disabled>Render</button>
         </div>
       </div>
+      <div class="subtext" id="revPath"></div>
 
-      <div id="noReviewBanner" class="card empty" style="display:none;margin-bottom:16px;">
+      <div id="noReviewBanner" class="card empty" style="display:none;margin:12px 0;">
         <p style="margin:0 0 12px;">This title hasn't been analyzed yet.</p>
         <button class="primary" onclick="openAnalyzeModal(currentVideoId)">Run Analyze</button>
       </div>
 
-      <div class="review-grid" id="reviewGrid">
-        <div class="card player-panel">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;">
-            <strong style="font-size:14px;">Clip Preview</strong>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <select id="playMode" style="padding:4px 7px;font-size:12px;">
-                <option value="clip">Transcoded clip</option>
-                <option value="stream">Direct stream</option>
-              </select>
-              <select id="padSelect" style="padding:4px 7px;font-size:12px;" title="Seconds of context before/after segment">
-                <option value="2">&plusmn;2s</option>
-                <option value="3" selected>&plusmn;3s</option>
-                <option value="5">&plusmn;5s</option>
-              </select>
+      <div class="rv-grid" id="reviewGrid">
+        <div class="rv-left">
+          <div class="rv-pin">
+            <div class="rv-stage" id="rvStage">
+              <video id="previewPlayer" playsinline preload="metadata"></video>
+              <div class="rv-fx" id="rvFx"></div>
+              <div class="rv-badges"><span class="rv-badge mute" id="rvMuted" style="display:none;">MUTED</span><span class="rv-badge cut" id="rvCut" style="display:none;"></span></div>
+              <span class="rv-time" id="tpTime">00:00.0 / 00:00.0</span>
+              <div class="rv-stage-msg" id="rvStageMsg">Select a segment or press play</div>
             </div>
+            <div class="rv-transport">
+              <button id="tpPlay" class="rv-play" onclick="rvTogglePlay()" aria-label="Play"></button>
+              <button class="rv-icon" onclick="rvStepSegment(-1)" aria-label="Previous segment" title="Previous segment">&#8249;&#8249;</button>
+              <button class="rv-icon" onclick="rvStepSegment(1)" aria-label="Next segment" title="Next segment">&#8250;&#8250;</button>
+              <label class="rv-lead" title="Seconds of lead-in before a segment"><span>Lead</span>
+                <select id="tpLead" onchange="rvSetLead(this.value)"><option value="2">2 s</option><option value="3" selected>3 s</option><option value="5">5 s</option></select>
+              </label>
+              <label class="rv-toggle" title="Apply mute / blur / cut while playing"><input type="checkbox" id="tpPreview" checked onchange="rvSetPreview(this.checked)"> <span>Preview filter</span></label>
+            </div>
+            <div class="rv-queue" id="rvQueue"></div>
+            <div class="rv-ov" id="rvOv" title="Whole movie: tap or drag to seek"><div id="rvOvTrack"></div><div class="rv-playhead" id="rvOvHead"></div></div>
+            <div class="rv-strip" id="rvStrip" title="Drag the handles to adjust start and end"></div>
           </div>
-          <video id="previewPlayer" controls playsinline preload="metadata"></video>
-          <div class="timeline-bar" id="timelineBar" style="display:none;">
-            <div class="timeline-highlight" id="timelineHighlight"></div>
-          </div>
-          <div id="clipMeta" class="subtext" style="margin-top:6px;">Click "Play" on any segment to preview it here.</div>
+          <div class="rv-panel" id="rvPanel"></div>
         </div>
 
-        <div class="card">
-          <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:var(--surface-2);border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap;">
-            <div class="chip-group" id="segFilterChips">
-              <span class="chip active" data-cat="all" onclick="setSegFilter('all')">All</span>
-              <span class="chip" data-cat="profanity" onclick="setSegFilter('profanity')">Profanity</span>
-              <span class="chip" data-cat="nudity" onclick="setSegFilter('nudity')">Nudity</span>
-              <span class="chip" data-cat="manual" onclick="setSegFilter('manual')">Manual</span>
+        <div class="rv-right">
+          <div class="card rv-listcard">
+            <details class="rv-bulk" id="rvBulk">
+              <summary>Bulk actions</summary>
+              <div id="rvBulkBody" class="rv-bulk-body"></div>
+            </details>
+            <div class="rv-filters">
+              <div class="rv-seg-switch" role="group" aria-label="List view">
+                <button id="vwTime" class="active" onclick="rvSetView('time')">By time</button>
+                <button id="vwWord" onclick="rvSetView('word')">By word</button>
+              </div>
+              <div class="chip-group" id="rvChipsCat"></div>
+              <div class="chip-group" id="rvChipsTier"></div>
+              <div class="rv-filter-row">
+                <span class="chip" id="rvUnrevChip" onclick="rvToggleUnreviewed()">Unreviewed only</span>
+                <span class="subtext" id="segSummary"></span>
+                <button class="sm" style="margin-left:auto;" onclick="toggleAddSegForm()">+ Add segment</button>
+              </div>
             </div>
-            <div style="display:flex;gap:6px;align-items:center;">
-              <span class="subtext" id="segSummary" style="margin:0;"></span>
-              <button class="sm" onclick="toggleAddSegForm()">+ Add Segment</button>
+            <div class="add-seg-form" id="addSegForm">
+              <div class="field"><label>Start (s)</label><input type="number" id="newStart" step="0.1" min="0" value="0"></div>
+              <div class="field"><label>End (s)</label><input type="number" id="newEnd" step="0.1" min="0.1" value="2"></div>
+              <div class="field"><label>Action</label>
+                <select id="newAction">
+                  <option value="mute">mute</option>
+                  <option value="cut">cut</option>
+                  <option value="blur">blur</option>
+                  <option value="keep">keep</option>
+                </select>
+              </div>
+              <div class="field" style="flex:1 1 100%;"><label>Reason</label><input type="text" id="newReason" placeholder="Optional note"></div>
+              <button class="primary sm" onclick="addSegment()">Add</button>
+              <button class="sm" onclick="toggleAddSegForm()">Cancel</button>
             </div>
+            <div id="segmentsList" class="rv-list"></div>
           </div>
-          <div class="add-seg-form" id="addSegForm">
-            <div class="field"><label>Start (s)</label><input type="number" id="newStart" step="0.1" min="0" value="0" style="width:85px;"></div>
-            <div class="field"><label>End (s)</label><input type="number" id="newEnd" step="0.1" min="0.1" value="5" style="width:85px;"></div>
-            <div class="field"><label>Action</label>
-              <select id="newAction">
-                <option value="mute">mute</option>
-                <option value="cut">cut</option>
-                <option value="blur">blur</option>
-                <option value="keep">keep</option>
-              </select>
-            </div>
-            <div class="field" style="flex:1;min-width:140px;"><label>Reason</label><input type="text" id="newReason" placeholder="Optional note"></div>
-            <button class="primary sm" onclick="addSegment()">Add</button>
-            <button class="sm" onclick="toggleAddSegForm()">Cancel</button>
-          </div>
-          <div id="segmentsList"></div>
         </div>
       </div>
+      <div class="rv-undo" id="rvUndo"><span id="rvUndoMsg"></span><button class="sm" onclick="rvUndo()">Undo</button></div>
     </div>
   </section>
 
@@ -496,8 +477,6 @@ let currentVideoId = null;
 let currentVideo = null;
 let currentReview = null;
 let dirty = false;
-let segFilter = "all";
-let playingSegId = null;
 let selectedJobId = null;
 let modalVideoId = null;
 let searchTimer = null;
@@ -551,9 +530,11 @@ function switchTab(tab) {
   document.querySelectorAll(".view").forEach(function(v) { v.classList.remove("active"); });
   document.querySelectorAll(".tab-btn").forEach(function(b) { b.classList.toggle("active", b.dataset.tab === tab); });
   document.getElementById("view-" + tab).classList.add("active");
-  setHash(tab === "review" && currentVideoId ? "review/" + currentVideoId : (tab === "library" ? "" : tab));
+  setHash(tab === "review" ? (currentVideoId ? "review/" + currentVideoId : "review") : (tab === "library" ? "" : tab));
   if (tab === "library") loadLibrary();
   if (tab === "jobs") loadJobs();
+  if (tab === "review") { if (typeof reviewTabShown === "function") reviewTabShown(); }
+  else if (typeof reviewTabHidden === "function") reviewTabHidden();
 }
 
 async function loadInfo() {
@@ -651,213 +632,6 @@ async function refreshLibrary() {
   loadLibrary();
 }
 
-async function openReview(videoId) {
-  currentVideoId = videoId;
-  dirty = false;
-  playingSegId = null;
-  switchTab("review");
-  const data = await api("/api/review/" + videoId);
-  currentVideo = data.video;
-  currentReview = data.review;
-  renderReviewScreen();
-}
-
-function renderReviewScreen() {
-  document.getElementById("reviewEmpty").style.display = "none";
-  document.getElementById("reviewContent").style.display = "block";
-  document.getElementById("revTitle").textContent = currentVideo.name;
-  document.getElementById("revPath").textContent = currentVideo.rel_path;
-
-  const st = currentReview ? currentReview.status : "none";
-  const stEl = document.getElementById("revStatusBadge");
-  stEl.className = "pill " + (st === "approved" ? "ok" : st === "pending_review" ? "warn" : "");
-  stEl.textContent = st === "approved" ? "Approved" : st === "pending_review" ? "Pending review" : "Not scanned";
-
-  document.getElementById("revCleanBadge").style.display = currentVideo.has_clean_edition ? "inline-block" : "none";
-  document.getElementById("noReviewBanner").style.display = currentReview ? "none" : "block";
-  document.getElementById("reviewGrid").style.display = currentReview ? "grid" : "none";
-  document.getElementById("approveBtn").disabled = !currentReview;
-  document.getElementById("saveBtn").disabled = !currentReview;
-  document.getElementById("renderBtn").disabled = !(currentReview && currentReview.status === "approved" && !dirty);
-  document.getElementById("saveBtn").className = dirty ? "primary" : "";
-  document.getElementById("saveBtn").textContent = dirty ? "Save Changes *" : "Save Changes";
-
-  if (currentReview) renderSegments();
-}
-
-function setSegFilter(cat) {
-  segFilter = cat;
-  document.querySelectorAll("#segFilterChips .chip").forEach(function(c) { c.classList.toggle("active", c.dataset.cat === cat); });
-  renderSegments();
-}
-
-function renderSegments() {
-  const segs = currentReview.segments || [];
-  const counts = { mute: 0, cut: 0, blur: 0, keep: 0 };
-  for (const s of segs) if (counts[s.action] !== undefined) counts[s.action]++;
-  document.getElementById("segSummary").textContent =
-    segs.length + " segments (" + counts.mute + " mute · " + counts.cut + " cut · " + counts.blur + " blur · " + counts.keep + " keep)";
-
-  const filtered = segs.map(function(s, idx) { return { s: s, idx: idx }; })
-    .filter(function(x) { return segFilter === "all" || x.s.category === segFilter; });
-  const el = document.getElementById("segmentsList");
-  if (!filtered.length) {
-    el.innerHTML = '<div class="empty">No segments in this filter.</div>';
-    return;
-  }
-  el.innerHTML = filtered.map(function(x) {
-    const s = x.s, idx = x.idx;
-    const dur = Math.max(0, s.end - s.start).toFixed(2);
-    const conf = Math.round((s.confidence == null ? 1 : s.confidence) * 100);
-    const catCls = s.category === "nudity" ? "purple" : s.category === "profanity" ? "info" : "";
-    const pills = ["mute", "cut", "blur", "keep"].map(function(a) {
-      return '<button class="' + (s.action === a ? "sel-" + a : "") + '" onclick="setAction(' + idx + ', \'' + a + '\')">' + a + "</button>";
-    }).join("");
-    return '<div class="seg-row ' + (s.action === "keep" ? "is-keep " : "") + (playingSegId === s.id ? "active-seg" : "") + '">' +
-      '<button class="sm primary" onclick="playSegment(' + idx + ')" title="Play preview clip">&#9654;</button>' +
-      '<div><div class="time-inputs">' +
-        '<button class="sm" onclick="nudge(' + idx + ', \'start\', -0.5)">-0.5</button>' +
-        '<input type="number" step="0.1" min="0" value="' + Number(s.start).toFixed(2) + '" onchange="editTime(' + idx + ', \'start\', this.value)">' +
-        '<button class="sm" onclick="nudge(' + idx + ', \'start\', 0.5)">+0.5</button>' +
-        '<span class="subtext">to</span>' +
-        '<button class="sm" onclick="nudge(' + idx + ', \'end\', -0.5)">-0.5</button>' +
-        '<input type="number" step="0.1" min="0.1" value="' + Number(s.end).toFixed(2) + '" onchange="editTime(' + idx + ', \'end\', this.value)">' +
-        '<button class="sm" onclick="nudge(' + idx + ', \'end\', 0.5)">+0.5</button>' +
-        '<span class="subtext">' + fmtTime(s.start) + " &ndash; " + fmtTime(s.end) + " (" + dur + "s)</span>" +
-      '</div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-        '<span class="pill ' + catCls + '">' + esc(s.category || "manual") + "</span>" +
-        '<span class="subtext">' + conf + "%</span>" +
-        '<span style="font-size:13px;">' + esc(s.reason || s.label || "") + "</span>" +
-      "</div></div>" +
-      '<div style="display:flex;align-items:center;gap:8px;">' +
-        '<div class="action-pills">' + pills + "</div>" +
-        '<button class="sm danger" onclick="deleteSegment(' + idx + ')" title="Delete segment">&times;</button>' +
-      "</div></div>";
-  }).join("");
-}
-
-function markDirty() { dirty = true; renderReviewScreen(); }
-function setAction(idx, action) { currentReview.segments[idx].action = action; markDirty(); }
-function editTime(idx, field, val) {
-  const num = parseFloat(val);
-  if (isNaN(num) || num < 0) return;
-  currentReview.segments[idx][field] = Math.round(num * 1000) / 1000;
-  markDirty();
-}
-function nudge(idx, field, delta) {
-  const cur = Number(currentReview.segments[idx][field]) || 0;
-  currentReview.segments[idx][field] = Math.max(0, Math.round((cur + delta) * 1000) / 1000);
-  markDirty();
-}
-function deleteSegment(idx) { currentReview.segments.splice(idx, 1); markDirty(); }
-function toggleAddSegForm() { document.getElementById("addSegForm").classList.toggle("open"); }
-
-function addSegment() {
-  const start = parseFloat(document.getElementById("newStart").value);
-  const end = parseFloat(document.getElementById("newEnd").value);
-  const action = document.getElementById("newAction").value;
-  const reason = document.getElementById("newReason").value.trim() || "manual segment";
-  if (isNaN(start) || isNaN(end) || end <= start) {
-    toast("End time must be greater than start time");
-    return;
-  }
-  currentReview.segments.push({
-    id: null, start: start, end: end, action: action, suggested_action: action,
-    category: "manual", confidence: 1.0, reason: reason,
-  });
-  currentReview.segments.sort(function(a, b) { return a.start - b.start; });
-  document.getElementById("newReason").value = "";
-  toggleAddSegForm();
-  markDirty();
-}
-
-function playSegment(idx) {
-  const s = currentReview.segments[idx];
-  playingSegId = s.id;
-  renderSegments();
-  const mode = document.getElementById("playMode").value;
-  const pad = parseFloat(document.getElementById("padSelect").value) || 3;
-  const player = document.getElementById("previewPlayer");
-  const clipStart = Math.max(0, s.start - pad);
-  const clipDur = Math.min(45, Math.max(1, (s.end + pad) - clipStart));
-
-  const bar = document.getElementById("timelineBar");
-  const hl = document.getElementById("timelineHighlight");
-
-  if (mode === "clip") {
-    player.src = "/api/media/" + currentVideoId + "/clip?start=" + s.start + "&end=" + s.end + "&pad=" + pad;
-    player.play().catch(function() {});
-    bar.style.display = "block";
-    const leftPct = Math.max(0, Math.min(100, ((s.start - clipStart) / clipDur) * 100));
-    const widthPct = Math.max(2, Math.min(100 - leftPct, ((s.end - s.start) / clipDur) * 100));
-    hl.style.left = leftPct + "%";
-    hl.style.width = widthPct + "%";
-    document.getElementById("clipMeta").textContent =
-      "Clip " + fmtTime(clipStart) + " – " + fmtTime(clipStart + clipDur) +
-      " | Segment " + fmtTime(s.start) + " – " + fmtTime(s.end) + " (" + s.action + "): " + (s.reason || "");
-  } else {
-    const streamUrl = "/api/media/" + currentVideoId + "/stream";
-    const seekTo = function() {
-      try { player.currentTime = clipStart; } catch (e) {}
-      player.play().catch(function() {});
-    };
-    if (player.getAttribute("src") === streamUrl && player.readyState >= 1) {
-      seekTo();
-    } else {
-      player.src = streamUrl;
-      player.addEventListener("loadedmetadata", seekTo, { once: true });
-      player.load();
-    }
-    bar.style.display = "none";
-    document.getElementById("clipMeta").textContent =
-      "Stream from " + fmtTime(clipStart) +
-      " | Segment " + fmtTime(s.start) + " – " + fmtTime(s.end) + " (" + s.action + "): " + (s.reason || "");
-  }
-}
-
-async function saveReview() {
-  if (!currentReview || !currentVideoId) return;
-  for (const s of currentReview.segments) {
-    if (!(Number(s.end) > Number(s.start))) {
-      toast("Segment end must be greater than start (" + fmtTime(s.start) + ")");
-      return;
-    }
-  }
-  try {
-    const data = await api("/api/review/" + currentVideoId, {
-      method: "PUT",
-      body: JSON.stringify({ segments: currentReview.segments }),
-    });
-    currentVideo = data.video;
-    currentReview = data.review;
-    dirty = false;
-    renderReviewScreen();
-    toast("Review saved");
-  } catch (e) {
-    toast("Save failed: " + e.message);
-  }
-}
-
-async function approveReview() {
-  if (!currentReview || !currentVideoId) return;
-  try {
-    if (dirty) {
-      await saveReview();
-      if (dirty) return;
-    }
-    const data = await api("/api/review/" + currentVideoId + "/approve", {
-      method: "POST",
-      body: JSON.stringify({ by: "web-ui" }),
-    });
-    currentVideo = data.video;
-    currentReview = data.review;
-    dirty = false;
-    renderReviewScreen();
-    toast("Review approved. You can render the Clean edition now.");
-  } catch (e) {
-    toast("Approve failed: " + e.message);
-  }
-}
 
 function findVideoName(videoId) {
   if (currentVideo && currentVideo.id === videoId) return currentVideo.name;
@@ -1053,7 +827,8 @@ async function init() {
   setInterval(pollJobs, 2000);
 }
 
-init();
+window.addEventListener("DOMContentLoaded", init);
 </script>
+<script src="/static/review.js"></script>
 </body>
 </html>

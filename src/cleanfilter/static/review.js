@@ -1,0 +1,1379 @@
+/* Review screen. Classic script loaded after index.html's inline script; shares its globals
+   (api, toast, fmtTime, esc, switchTab, currentVideoId, currentVideo, currentReview, dirty, ...). */
+"use strict";
+
+const RV_ACTIONS = ["mute", "blur", "cut", "keep"];
+const RV_SNAP = 0.05;
+const RV_ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
+const RV_ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>';
+const RV_ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+
+function rvLoad(key, dflt) { try { const v = localStorage.getItem(key); return v == null ? dflt : v; } catch (e) { return dflt; } }
+function rvStore(key, val) { try { localStorage.setItem(key, val); } catch (e) {} }
+function rvEl(id) { return document.getElementById(id); }
+function rvClamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
+
+const rv = {
+  sel: null,
+  fCat: "", fTier: "", unrev: false, view: "time",
+  lead: Number(rvLoad("rv_lead", "3")) || 3,
+  preview: rvLoad("rv_preview", "1") !== "0",
+  expanded: new Set(),
+  undoSnap: null, undoTimer: null,
+  q: { active: false, order: [], pos: 0, stopAt: null, done: false },
+  rev: 0, saving: null, saveTimer: null, saveErr: "",
+  drag: null, scrub: null,
+  byId: new Map(), sorted: [],
+  ovEls: new Map(),
+  win: { start: 0, span: 30 },
+  dEls: null,
+  fxKey: "", lastTimeText: "", idCounter: 0, cutFlashTimer: null,
+};
+
+/* ================= formatting helpers ================= */
+
+function rvT2(sec) {
+  const s = Math.max(0, Number(sec) || 0);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = (s % 60).toFixed(2).padStart(5, "0");
+  return h > 0 ? h + ":" + String(m).padStart(2, "0") + ":" + r : String(m).padStart(2, "0") + ":" + r;
+}
+function rvClock(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
+  return h > 0 ? h + ":" + String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0") : m + ":" + String(r).padStart(2, "0");
+}
+function rvDurText(sec) {
+  const s = Math.round(Number(sec) || 0);
+  if (!s) return "";
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h > 0 ? h + "h " + m + "m" : m + "m " + (s % 60) + "s";
+}
+function rvCap(s) { s = String(s || ""); return s.charAt(0).toUpperCase() + s.slice(1); }
+function rvSnapT(t) { return Math.round(t / RV_SNAP) * RV_SNAP; }
+function rvRound(t) { return Math.round(t * 1000) / 1000; }
+function rvTierCls(tier) {
+  return tier === "strong" ? "err" : tier === "moderate" ? "warn" : tier === "blasphemy" ? "purple" : tier === "mild" ? "" : "info";
+}
+function rvCatCls(cat) { return cat === "nudity" ? "purple" : cat === "profanity" ? "info" : cat === "manual" ? "" : "warn"; }
+function rvWord(s) {
+  const raw = String(s.label != null && s.label !== "" ? s.label : (s.reason || "")).toLowerCase().trim();
+  return raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "") || raw || "(unknown)";
+}
+
+/* ================= data helpers ================= */
+
+function rvSegs() { return currentReview && currentReview.segments ? currentReview.segments : []; }
+function rvSelSeg() { return rv.sel ? rv.byId.get(rv.sel) || null : null; }
+function rvDur() {
+  const d = RvPlayer.dur || (currentVideo && Number(currentVideo.duration)) || 0;
+  if (d > 0) return d;
+  let m = 0;
+  for (const s of rvSegs()) m = Math.max(m, Number(s.end) || 0);
+  return m + 10;
+}
+function rvIndex() {
+  const segs = rvSegs();
+  rv.byId = new Map();
+  for (const s of segs) {
+    if (!s.id) s.id = rvNewId();
+    rv.byId.set(s.id, s);
+  }
+  rv.sorted = segs.slice().sort(function(a, b) { return a.start - b.start || a.end - b.end; });
+}
+function rvNewId() { rv.idCounter++; return "m" + Date.now().toString(36) + rv.idCounter; }
+function rvReviewedCount() { let n = 0; for (const s of rvSegs()) if (s.reviewed) n++; return n; }
+function rvPass(s) {
+  if (rv.fCat && (s.category || "manual") !== rv.fCat) return false;
+  if (rv.fTier && (s.tier || "") !== rv.fTier) return false;
+  if (rv.unrev && s.reviewed) return false;
+  return true;
+}
+function rvSnapshotNow() { return JSON.stringify(rvSegs()); }
+
+/* ================= player abstraction ================= */
+
+const RvPlayer = {
+  v: null, vid: null, info: null, dur: 0, mode: "clip",
+  clipStart: 0, clipLen: 0, hasClip: false, wantPlay: false, target: 0,
+  token: 0, timer: null, pendingSeek: null, raf: 0,
+  onTime: null, onState: null, onMsg: null,
+
+  init(videoEl) {
+    const self = this;
+    this.v = videoEl;
+    const v = videoEl;
+    v.addEventListener("loadedmetadata", function() {
+      if (!v.getAttribute("src")) return;
+      self.hasClip = true;
+      if (self.pendingSeek != null) {
+        try { v.currentTime = self.pendingSeek; } catch (e) {}
+        self.pendingSeek = null;
+      }
+      if (self.wantPlay) v.play().catch(function() {});
+      self._emit();
+    });
+    v.addEventListener("canplay", function() { if (v.getAttribute("src")) self._msg(null); });
+    v.addEventListener("playing", function() { self._msg(null); self._startLoop(); self._state(); });
+    v.addEventListener("waiting", function() { if (self.wantPlay && v.getAttribute("src")) self._msg("loading", "Buffering..."); });
+    v.addEventListener("timeupdate", function() { self._emit(); });
+    v.addEventListener("seeked", function() { self._emit(); });
+    v.addEventListener("ended", function() {
+      if (self.mode === "clip" && self.wantPlay) {
+        const next = self.clipStart + (isFinite(v.duration) ? v.duration : self.clipLen);
+        if (next < (self.dur || Infinity) - 0.2) { self.seek(next, true); return; }
+      }
+      self.wantPlay = false;
+      self._state();
+    });
+    v.addEventListener("error", function() {
+      if (!v.getAttribute("src")) return;
+      self.wantPlay = false;
+      self._msg("err", self.mode === "clip" ? "Could not load the preview clip." : "This file cannot be played in the browser.");
+      self._state();
+    });
+  },
+
+  attach(vid, info, dur) {
+    this.reset();
+    this.vid = vid; this.info = info || null; this.dur = Number(dur) || 0;
+    this.mode = info && info.browser_playable && info.stream_url ? "stream" : "clip";
+    this._msg("idle", "Select a segment or press play");
+  },
+
+  reset() {
+    clearTimeout(this.timer);
+    this.token++;
+    this.wantPlay = false; this.hasClip = false; this.pendingSeek = null; this.target = 0;
+    if (this.v) {
+      try { this.v.pause(); } catch (e) {}
+      this.v.muted = false;
+      if (this.v.getAttribute("src")) { this.v.removeAttribute("src"); this.v.load(); }
+    }
+  },
+
+  get currentMovieTime() {
+    if (!this.hasClip) return this.target;
+    return this.mode === "stream" ? this.v.currentTime : this.clipStart + this.v.currentTime;
+  },
+  get playing() { return this.wantPlay; },
+
+  setTarget(t) { if (!this.hasClip && !this.timer) { this.target = Math.max(0, t); this._emit(); } },
+
+  _len() { return isFinite(this.v.duration) && this.v.duration > 0 ? this.v.duration : this.clipLen; },
+
+  seek(t, play) {
+    const v = this.v;
+    t = rvClamp(Number(t) || 0, 0, this.dur || Infinity);
+    if (typeof play === "boolean") this.wantPlay = play;
+    this.target = t;
+    if (this.mode === "stream") {
+      const url = this.info.stream_url;
+      if (v.getAttribute("src") !== url) {
+        this.hasClip = false; this.pendingSeek = t;
+        v.src = url; v.load();
+        this._msg("loading", "Loading video...");
+      } else if (v.readyState >= 1) {
+        v.currentTime = t;
+        if (this.wantPlay) v.play().catch(function() {});
+      } else {
+        this.pendingSeek = t;
+      }
+      this._emit(); this._state();
+      return;
+    }
+    if (this.hasClip && t >= this.clipStart && t <= this.clipStart + this._len() - 0.3) {
+      v.currentTime = t - this.clipStart;
+      if (this.wantPlay && v.paused) v.play().catch(function() {});
+      this._msg(null);
+      this._emit(); this._state();
+      return;
+    }
+    // a new clip window is needed; wait briefly so scrubbing never fires a burst of requests
+    try { v.pause(); } catch (e) {}
+    this.hasClip = false;
+    this._msg("loading", "Loading clip...");
+    clearTimeout(this.timer);
+    const tok = ++this.token, self = this;
+    this.timer = setTimeout(function() { self.timer = null; self._load(t, tok); }, 220);
+    this._emit(); this._state();
+  },
+
+  _load(t, tok) {
+    if (tok !== this.token) return;
+    const dur = this.dur || Infinity;
+    let cs = Math.max(0, Math.floor(t - 2));
+    let ce = Math.min(dur, cs + 30);
+    if (ce - cs < 1) cs = Math.max(0, ce - 5);
+    this.clipStart = cs; this.clipLen = ce - cs; this.pendingSeek = t - cs;
+    this.v.src = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + cs + "&end=" + (isFinite(ce) ? ce : cs + 30) + "&pad=0";
+    this.v.load();
+  },
+
+  play() {
+    this.wantPlay = true;
+    if (this.hasClip) {
+      if (this.mode === "clip" && this.v.ended) this.seek(this.currentMovieTime, true);
+      else this.v.play().catch(function() {});
+      this._state();
+    } else if (!this.timer) {
+      this.seek(this.target, true);
+    } else {
+      this._state();
+    }
+  },
+  pause() {
+    this.wantPlay = false;
+    try { this.v.pause(); } catch (e) {}
+    this._state();
+  },
+
+  _startLoop() {
+    if (this.raf) return;
+    const self = this;
+    const step = function() {
+      if (!self.v || self.v.paused || self.v.ended) { self.raf = 0; return; }
+      self._emit();
+      self.raf = requestAnimationFrame(step);
+    };
+    this.raf = requestAnimationFrame(step);
+  },
+  _emit() { if (this.onTime) this.onTime(this.currentMovieTime); },
+  _state() { if (this.onState) this.onState(); },
+  _msg(kind, text) { if (this.onMsg) this.onMsg(kind, text); },
+};
+
+/* ================= pending list ================= */
+
+async function loadPending() {
+  const el = rvEl("pendingList");
+  try {
+    const d = await api("/api/reviews/pending");
+    const items = d.items || [];
+    if (!items.length) {
+      el.innerHTML = '<div class="card empty" style="grid-column:1/-1;">No reviews are waiting. Analyze a title from the Library tab to create one.</div>';
+      return;
+    }
+    el.innerHTML = items.map(function(it) {
+      const c = it.segment_counts || {};
+      const counts = ["mute", "cut", "blur", "keep"].filter(function(a) { return c[a]; }).map(function(a) {
+        const cls = a === "mute" ? "info" : a === "cut" ? "err" : a === "blur" ? "purple" : "ok";
+        return '<span class="pill ' + cls + '">' + c[a] + " " + a + "</span>";
+      }).join("");
+      const tc = it.tier_counts || {}, cc = it.category_counts || {};
+      const bits = Object.keys(tc).map(function(k) { return esc(k) + " " + tc[k]; })
+        .concat(Object.keys(cc).filter(function(k) { return k !== "profanity"; }).map(function(k) { return esc(k) + " " + cc[k]; }));
+      let when = "";
+      if (it.updated_at) {
+        const dt = new Date(it.updated_at);
+        when = isNaN(dt.getTime()) ? String(it.updated_at) : dt.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+      }
+      return '<div class="card rv-card" role="button" tabindex="0" data-id="' + esc(it.id) + '">' +
+        '<div class="rv-card-title">' + esc(it.name) + "</div>" +
+        '<div class="subtext">' + esc(rvDurText(it.duration)) + (it.duration ? " &middot; " : "") + (c.total || 0) + " segments" +
+          (it.has_clean_edition ? " &middot; Clean edition exists" : "") + "</div>" +
+        '<div class="rv-card-row">' + counts + "</div>" +
+        (bits.length ? '<div class="subtext">' + bits.join(" &middot; ") + "</div>" : "") +
+        (when ? '<div class="subtext">Updated ' + esc(when) + "</div>" : "") +
+      "</div>";
+    }).join("");
+  } catch (e) {
+    el.innerHTML = '<div class="card empty" style="grid-column:1/-1;">Could not load pending reviews: ' + esc(e.message) + "</div>";
+  }
+}
+
+/* ================= tab / open / close ================= */
+
+function rvShow(which) {
+  rvEl("reviewPending").style.display = which === "pending" ? "" : "none";
+  rvEl("reviewLoading").style.display = which === "loading" ? "" : "none";
+  rvEl("reviewContent").style.display = which === "content" ? "" : "none";
+}
+
+function reviewTabShown() {
+  if (currentVideoId && currentVideo) rvShow("content");
+  else if (currentVideoId) rvShow("loading");
+  else { rvShow("pending"); loadPending(); }
+}
+
+function reviewTabHidden() { RvPlayer.pause(); }
+
+async function reviewBack() {
+  if (dirty) {
+    await saveReview({ auto: true });
+    if (dirty && !confirm("Your latest changes could not be saved. Leave anyway?")) return;
+  }
+  rvTeardown();
+  currentVideoId = null; currentVideo = null; currentReview = null; dirty = false;
+  setHash("review");
+  rvShow("pending");
+  loadPending();
+}
+
+function rvTeardown() {
+  clearTimeout(rv.saveTimer);
+  clearTimeout(rv.undoTimer);
+  rvEl("rvUndo").classList.remove("show");
+  RvPlayer.reset();
+  rv.q = { active: false, order: [], pos: 0, stopAt: null, done: false };
+  rv.sel = null; rv.drag = null; rv.scrub = null; rv.undoSnap = null; rv.saveErr = "";
+  rv.fCat = ""; rv.fTier = ""; rv.unrev = false; rv.expanded = new Set();
+  rv.byId = new Map(); rv.sorted = []; rv.fxKey = "";
+  rvEl("rvFx").innerHTML = "";
+  rvEl("rvMuted").style.display = "none";
+  rvEl("rvCut").style.display = "none";
+}
+
+async function openReview(videoId) {
+  if (currentVideoId && currentVideoId !== videoId && dirty) await saveReview({ auto: true });
+  rvTeardown();
+  currentVideoId = videoId; currentVideo = null; currentReview = null; dirty = false;
+  switchTab("review");
+  try {
+    const res = await Promise.all([
+      api("/api/review/" + encodeURIComponent(videoId)),
+      api("/api/media/" + encodeURIComponent(videoId) + "/info").catch(function() { return null; }),
+    ]);
+    if (currentVideoId !== videoId) return;
+    currentVideo = res[0].video;
+    currentReview = res[0].review;
+    const info = res[1];
+    RvPlayer.attach(videoId, info, (info && info.duration) || (currentVideo && currentVideo.duration) || (currentReview && currentReview.video && currentReview.video.duration) || 0);
+    rvInitScreen();
+    rvShow("content");
+    window.scrollTo(0, 0);
+  } catch (e) {
+    toast("Could not open review: " + e.message);
+    if (currentVideoId === videoId) { currentVideoId = null; currentVideo = null; currentReview = null; setHash("review"); rvShow("pending"); loadPending(); }
+  }
+}
+
+function rvInitScreen() {
+  rvEl("revTitle").textContent = currentVideo.name;
+  rvEl("revPath").textContent = currentVideo.rel_path || "";
+  rvEl("tpLead").value = String(rv.lead);
+  rvEl("tpPreview").checked = rv.preview;
+  rvEl("noReviewBanner").style.display = currentReview ? "none" : "block";
+  rvEl("reviewGrid").style.display = currentReview ? "" : "none";
+  rvEl("rvBulk").open = window.innerWidth > 980;
+  rvEl("vwTime").classList.toggle("active", rv.view === "time");
+  rvEl("vwWord").classList.toggle("active", rv.view === "word");
+  rvUpdateHeader();
+  if (!currentReview) return;
+  rvIndex();
+  const first = rv.sorted.find(function(s) { return !s.reviewed; }) || rv.sorted[0] || null;
+  rv.sel = first ? first.id : null;
+  if (first) { rvSetWindow(first); RvPlayer.setTarget(Math.max(0, first.start - rv.lead)); }
+  rvRenderAll();
+  rvTick(RvPlayer.currentMovieTime);
+  rvPlayState();
+}
+
+/* ================= header / save ================= */
+
+function rvUpdateHeader() {
+  if (!currentVideo) return;
+  const st = currentReview ? currentReview.status : "none";
+  const stEl = rvEl("revStatusBadge");
+  stEl.className = "pill " + (st === "approved" ? "ok" : st === "pending_review" ? "warn" : "");
+  stEl.textContent = st === "approved" ? "Approved" : st === "pending_review" ? "Pending review" : "Not scanned";
+  rvEl("revCleanBadge").style.display = currentVideo.has_clean_edition ? "inline-block" : "none";
+  rvEl("approveBtn").disabled = !currentReview;
+  const sb = rvEl("saveBtn");
+  sb.disabled = !currentReview;
+  sb.className = dirty ? "primary" : "";
+  sb.textContent = dirty ? "Save *" : "Save";
+  rvEl("renderBtn").disabled = !(currentReview && currentReview.status === "approved" && !dirty);
+  const ss = rvEl("saveState");
+  let cls = "rv-savestate", txt = "";
+  if (!currentReview) txt = "";
+  else if (rv.saving) { txt = "Saving..."; cls += " dirty"; }
+  else if (rv.saveErr) { txt = "Save failed"; cls += " err"; ss.title = rv.saveErr; }
+  else if (dirty) { txt = "Unsaved changes"; cls += " dirty"; }
+  else { txt = "All changes saved"; cls += " ok"; }
+  ss.className = cls;
+  ss.textContent = txt;
+}
+
+function rvMarkDirty() {
+  dirty = true;
+  rv.rev++;
+  rv.saveErr = "";
+  rvUpdateHeader();
+  clearTimeout(rv.saveTimer);
+  rv.saveTimer = setTimeout(rvAutosaveTick, 1500);
+}
+
+function rvAutosaveTick() {
+  if (!dirty) return;
+  if (rv.drag || rv.saving) { rv.saveTimer = setTimeout(rvAutosaveTick, 600); return; }
+  saveReview({ auto: true });
+}
+
+async function saveReview(opts) {
+  opts = opts || {};
+  if (!currentReview || !currentVideoId) return;
+  while (rv.saving) await rv.saving;
+  if (opts.auto && !dirty) return;
+  clearTimeout(rv.saveTimer);
+  for (const s of currentReview.segments) {
+    if (!(Number(s.end) > Number(s.start))) {
+      if (!opts.auto) toast("Segment end must be greater than start (" + fmtTime(s.start) + ")");
+      return;
+    }
+  }
+  const vid = currentVideoId, rev = rv.rev;
+  const body = JSON.stringify({ segments: currentReview.segments.map(function(s) {
+    const o = Object.assign({}, s); o.reviewed = !!s.reviewed; return o;
+  }) });
+  const p = (async function() {
+    try {
+      const data = await api("/api/review/" + encodeURIComponent(vid), { method: "PUT", body: body });
+      if (vid !== currentVideoId) return;
+      currentVideo = data.video;
+      for (const k of Object.keys(data.review || {})) if (k !== "segments") currentReview[k] = data.review[k];
+      rv.saveErr = "";
+      if (rv.rev === rev) dirty = false;
+      else { clearTimeout(rv.saveTimer); rv.saveTimer = setTimeout(rvAutosaveTick, 800); }
+      if (!opts.auto) toast("Review saved");
+    } catch (e) {
+      rv.saveErr = e.message || "error";
+      if (!opts.auto) toast("Save failed: " + rv.saveErr);
+    }
+  })();
+  rv.saving = p;
+  rvUpdateHeader();
+  try { await p; } finally { rv.saving = null; rvUpdateHeader(); }
+}
+
+async function approveReview() {
+  if (!currentReview || !currentVideoId) return;
+  try {
+    if (dirty) {
+      await saveReview();
+      if (dirty) return;
+    }
+    const data = await api("/api/review/" + encodeURIComponent(currentVideoId) + "/approve", {
+      method: "POST",
+      body: JSON.stringify({ by: "web-ui" }),
+    });
+    currentVideo = data.video;
+    currentReview.status = data.review.status;
+    for (const k of Object.keys(data.review || {})) if (k !== "segments") currentReview[k] = data.review[k];
+    dirty = false;
+    rvUpdateHeader();
+    toast("Review approved. You can render the Clean edition now.");
+  } catch (e) {
+    toast("Approve failed: " + e.message);
+  }
+}
+
+window.addEventListener("beforeunload", function(ev) { if (dirty) { ev.preventDefault(); ev.returnValue = ""; } });
+
+/* ================= undo ================= */
+
+function rvSnapshot() { rv.undoSnap = rvSnapshotNow(); }
+function rvOfferUndo(msg) {
+  rvEl("rvUndoMsg").textContent = msg;
+  const u = rvEl("rvUndo");
+  u.classList.add("show");
+  clearTimeout(rv.undoTimer);
+  rv.undoTimer = setTimeout(function() { u.classList.remove("show"); }, 9000);
+}
+function rvUndo() {
+  rvEl("rvUndo").classList.remove("show");
+  clearTimeout(rv.undoTimer);
+  if (!rv.undoSnap || !currentReview) return;
+  currentReview.segments = JSON.parse(rv.undoSnap);
+  rv.undoSnap = null;
+  rvIndex();
+  if (rv.sel && !rv.byId.has(rv.sel)) rv.sel = rv.sorted.length ? rv.sorted[0].id : null;
+  const s = rvSelSeg();
+  if (s) rvSetWindow(s);
+  rvMarkDirty();
+  rvRenderAll();
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+  toast("Undone");
+}
+
+/* ================= rendering ================= */
+
+function rvRenderAll() {
+  rvRenderBulk();
+  rvRenderFilters();
+  rvRenderList();
+  rvRenderOverview();
+  rvRenderDetail();
+  rvRenderPanel();
+  rvRenderQueue();
+}
+
+function rvRenderSummary() {
+  const segs = rvSegs();
+  let shown = 0;
+  for (const s of segs) if (rvPass(s)) shown++;
+  rvEl("segSummary").textContent = shown + (shown === segs.length ? "" : " of " + segs.length) + " segments, " + rvReviewedCount() + " reviewed";
+}
+
+function rvCounts(key) {
+  const m = {};
+  for (const s of rvSegs()) {
+    const k = key === "cat" ? (s.category || "manual") : (s.tier || "");
+    if (k) m[k] = (m[k] || 0) + 1;
+  }
+  return m;
+}
+const RV_TIER_ORDER = ["strong", "moderate", "blasphemy", "mild"];
+function rvTierKeys(m) {
+  return Object.keys(m).sort(function(a, b) {
+    const ia = RV_TIER_ORDER.indexOf(a), ib = RV_TIER_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || m[b] - m[a];
+  });
+}
+
+function rvRenderFilters() {
+  const cats = rvCounts("cat"), tiers = rvCounts("tier");
+  const total = rvSegs().length;
+  const chip = function(kind, val, label, n, active) {
+    return '<span class="chip' + (active ? " active" : "") + '" role="button" data-' + kind + '="' + esc(val) + '">' + esc(label) +
+      (n != null ? '<span class="n">' + n + "</span>" : "") + "</span>";
+  };
+  const catKeys = Object.keys(cats).sort(function(a, b) { return cats[b] - cats[a]; });
+  rvEl("rvChipsCat").innerHTML = catKeys.length > 1 || rv.fCat
+    ? chip("cat", "", "All", total, !rv.fCat) + catKeys.map(function(k) { return chip("cat", k, rvCap(k), cats[k], rv.fCat === k); }).join("")
+    : "";
+  const tk = rvTierKeys(tiers);
+  rvEl("rvChipsTier").innerHTML = tk.length
+    ? chip("tier", "", "Any tier", null, !rv.fTier) + tk.map(function(k) { return chip("tier", k, rvCap(k), tiers[k], rv.fTier === k); }).join("")
+    : "";
+  rvEl("rvUnrevChip").classList.toggle("active", rv.unrev);
+  rvRenderSummary();
+}
+
+function rvThumbSrc(s) {
+  if (s.category !== "nudity" || !s.samples || !s.samples.length || !s.id || !currentVideoId) return "";
+  let best = s.samples[0], bs = -1;
+  for (const sm of s.samples) {
+    for (const b of (sm.boxes || [])) {
+      const sc = Number(b[5]) || 0;
+      if (sc > bs) { bs = sc; best = sm; }
+    }
+  }
+  const t = Number(best.t);
+  if (!isFinite(t)) return "";
+  return "/api/media/" + encodeURIComponent(currentVideoId) + "/frame?t=" + t.toFixed(2) + "&w=160&segment=" + encodeURIComponent(s.id) + "&boxes=true";
+}
+
+function rvRowHtml(s) {
+  const a = s.action;
+  const thumb = rvThumbSrc(s);
+  const conf = Math.round((s.confidence == null ? 1 : Number(s.confidence)) * 100);
+  const label = s.label != null && s.label !== "" ? s.label : (s.reason || "");
+  const btns = RV_ACTIONS.map(function(x) {
+    return '<button data-a="' + x + '"' + (a === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
+  }).join("");
+  return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
+    (thumb ? '<div class="rv-thumb"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
+    '<div class="rv-info"><div class="rv-l1"><span class="rv-t">' + fmtTime(s.start) + '</span><span class="rv-lbl" title="' + esc(s.reason || "") + '">' + esc(label) + "</span></div>" +
+      '<div class="rv-l2"><span>' + conf + "%</span>" +
+      (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
+      (s.category && s.category !== "profanity" ? '<span class="pill ' + rvCatCls(s.category) + '">' + esc(s.category) + "</span>" : "") +
+      "<span>" + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div></div>" +
+    '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="Mark reviewed">' + RV_ICON_CHECK + "</button>" +
+    '<div class="rv-acts">' + btns + "</div></div>";
+}
+
+function rvRenderList() {
+  const list = rvEl("segmentsList");
+  const segs = rv.sorted.filter(rvPass);
+  rvRenderSummary();
+  if (!segs.length) {
+    list.innerHTML = '<div class="empty">' + (rvSegs().length ? "No segments match these filters." : "No segments yet.") + "</div>";
+    return;
+  }
+  if (rv.view === "word") {
+    const groups = new Map(), other = [];
+    for (const s of segs) {
+      if (s.category === "profanity" || (s.tier && s.category !== "nudity")) {
+        const w = rvWord(s);
+        if (!groups.has(w)) groups.set(w, []);
+        groups.get(w).push(s);
+      } else other.push(s);
+    }
+    const keys = Array.from(groups.keys()).sort(function(a, b) { return groups.get(b).length - groups.get(a).length || a.localeCompare(b); });
+    let html = keys.map(function(w) {
+      const items = groups.get(w);
+      const nm = items.filter(function(s) { return s.action === "mute"; }).length;
+      const open = rv.expanded.has(w);
+      return '<div class="rv-group' + (open ? " open" : "") + '" data-word="' + esc(w) + '">' +
+        '<div class="rv-g-head"><span class="rv-g-caret">&#9656;</span><span class="rv-g-word">' + esc(w) + '</span>' +
+        '<span class="rv-g-count">' + items.length + " &middot; " + nm + " muted</span>" +
+        '<span class="rv-g-btns"><button class="sm" data-ga="mute">Mute all</button><button class="sm" data-ga="keep">Keep all</button></span></div>' +
+        '<div class="rv-g-items">' + (open ? items.map(rvRowHtml).join("") : "") + "</div></div>";
+    }).join("");
+    if (other.length) html += '<div class="rv-g-other">Other segments (' + other.length + ")</div>" + other.map(rvRowHtml).join("");
+    list.innerHTML = html;
+    rv._groups = groups;
+  } else {
+    list.innerHTML = segs.map(rvRowHtml).join("");
+  }
+}
+
+function rvRefreshRow(id) {
+  const s = rv.byId.get(id);
+  if (!s) return;
+  const list = rvEl("segmentsList");
+  if (rv.view === "word") {
+    const y = window.scrollY;
+    rvRenderList();
+    window.scrollTo(0, y);
+    return;
+  }
+  const row = list.querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]');
+  if (!row) return;
+  if (!rvPass(s) && !rv.unrev) { row.remove(); return; }
+  row.outerHTML = rvRowHtml(s);
+}
+
+function rvRenderBulk() {
+  const segs = rvSegs();
+  const body = [];
+  const btn = function(label, n, attrs, cls) {
+    return '<button class="sm ' + (cls || "") + '" ' + attrs + (n === 0 ? " disabled" : "") + ">" + esc(label) + (n != null ? " (" + n + ")" : "") + "</button>";
+  };
+  const tiers = rvCounts("tier");
+  for (const t of rvTierKeys(tiers)) body.push(btn("Mute all " + rvCap(t), tiers[t], 'data-b="tier" data-v="' + esc(t) + '" data-a="mute"'));
+  const cats = rvCounts("cat");
+  for (const c of Object.keys(cats).sort()) {
+    if (c === "profanity" || c === "manual") continue;
+    const visual = segs.some(function(s) { return (s.category || "manual") === c && s.samples && s.samples.length; });
+    const first = visual ? "blur" : "mute";
+    body.push(btn(rvCap(first) + " all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="' + first + '"'));
+    body.push(btn("Cut all " + c, cats[c], 'data-b="cat" data-v="' + esc(c) + '" data-a="cut"'));
+  }
+  body.push('<span class="rv-bk-sep"></span>');
+  const hi = segs.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; }).length;
+  body.push(btn("Accept all high-confidence (\u2265 90%)", hi, 'data-b="accept"', "primary"));
+  const diff = segs.filter(function(s) { return s.suggested_action && s.suggested_action !== s.action; }).length;
+  body.push(btn("Reset to suggested", diff, 'data-b="reset"'));
+  rvEl("rvBulkBody").innerHTML = body.join("");
+}
+
+function rvBulkApply(kind, val, action) {
+  const segs = rvSegs();
+  let targets, msg;
+  if (kind === "tier") { targets = segs.filter(function(s) { return s.tier === val; }); msg = rvCap(action) + " " + targets.length + " " + val + " segments"; }
+  else if (kind === "cat") { targets = segs.filter(function(s) { return (s.category || "manual") === val; }); msg = rvCap(action) + " " + targets.length + " " + val + " segments"; }
+  else if (kind === "accept") {
+    targets = segs.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; });
+    msg = "Accepted " + targets.length + " high-confidence segments";
+  } else if (kind === "reset") {
+    targets = segs.filter(function(s) { return s.suggested_action && s.suggested_action !== s.action; });
+    msg = "Reset " + targets.length + " segments to suggested";
+  } else return;
+  if (!targets.length) return;
+  rvSnapshot();
+  for (const s of targets) {
+    if (kind === "accept") s.reviewed = true;
+    else if (kind === "reset") s.action = s.suggested_action;
+    else s.action = action;
+  }
+  rvAfterBulk(msg);
+}
+
+function rvAfterBulk(msg) {
+  rvMarkDirty();
+  rvRenderAll();
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+  rvOfferUndo(msg);
+}
+
+/* ---- overview timeline ---- */
+
+function rvRenderOverview() {
+  const dur = rvDur() || 1;
+  rv.ovEls = new Map();
+  const html = rv.sorted.map(function(s) {
+    return '<div class="rv-m a-' + esc(s.action) + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '" style="left:' +
+      (s.start / dur * 100).toFixed(3) + "%;width:" + (Math.max(0, s.end - s.start) / dur * 100).toFixed(3) + '%"></div>';
+  }).join("");
+  const track = rvEl("rvOvTrack");
+  track.innerHTML = html;
+  track.querySelectorAll(".rv-m").forEach(function(el) { rv.ovEls.set(el.dataset.id, el); });
+}
+
+function rvUpdateMarker(s) {
+  const el = rv.ovEls.get(s.id);
+  if (!el) return;
+  const dur = rvDur() || 1;
+  el.className = "rv-m a-" + s.action + (s.reviewed ? " reviewed" : "") + (s.id === rv.sel ? " sel" : "");
+  el.style.left = (s.start / dur * 100).toFixed(3) + "%";
+  el.style.width = (Math.max(0, s.end - s.start) / dur * 100).toFixed(3) + "%";
+}
+
+/* ---- detail timeline ---- */
+
+function rvSetWindow(s) {
+  const dur = rvDur();
+  const span = Math.min(Math.max(30, (s.end - s.start) + 10), Math.max(dur, 1));
+  const mid = (s.start + s.end) / 2;
+  rv.win = { start: rvClamp(mid - span / 2, 0, Math.max(0, dur - span)), span: span };
+}
+
+function rvTickStep(span) {
+  const steps = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+  for (const st of steps) if (span / st <= 8) return st;
+  return 600;
+}
+
+function rvRenderDetail() {
+  const strip = rvEl("rvStrip");
+  const s = rvSelSeg();
+  rv.dEls = null;
+  if (!s) { strip.innerHTML = '<div class="rv-strip-empty">Select a segment to adjust its start and end</div>'; return; }
+  const w = rv.win;
+  const pct = function(t) { return ((t - w.start) / w.span * 100).toFixed(3); };
+  let html = "";
+  const step = rvTickStep(w.span);
+  for (let t = Math.ceil(w.start / step) * step; t < w.start + w.span; t += step) {
+    html += '<div class="rv-tick" style="left:' + pct(t) + '%"><span>' + rvClock(t) + "</span></div>";
+  }
+  for (const o of rv.sorted) {
+    if (o.id === s.id || o.end < w.start || o.start > w.start + w.span) continue;
+    html += '<div class="rv-b a-' + esc(o.action) + '" style="left:' + pct(o.start) + "%;width:" + (Math.max(0, o.end - o.start) / w.span * 100).toFixed(3) + '%"></div>';
+  }
+  html += '<div class="rv-b sel a-' + esc(s.action) + '" id="dSel"></div>' +
+    '<div class="rv-h start" data-h="start" id="dHs"></div><div class="rv-h end" data-h="end" id="dHe"></div>' +
+    '<div class="rv-tip" id="dTip"></div><div class="rv-playhead" id="dHead" style="display:none"></div>';
+  strip.innerHTML = html;
+  rv.dEls = { sel: rvEl("dSel"), hs: rvEl("dHs"), he: rvEl("dHe"), tip: rvEl("dTip"), head: rvEl("dHead") };
+  rvPositionDetail(s);
+  rvMoveStripHead(RvPlayer.currentMovieTime);
+}
+
+function rvPositionDetail(s) {
+  const e = rv.dEls, w = rv.win;
+  if (!e) return;
+  const l = (s.start - w.start) / w.span * 100, r = (s.end - w.start) / w.span * 100;
+  e.sel.style.left = l + "%";
+  e.sel.style.width = Math.max(0, r - l) + "%";
+  e.hs.style.left = l + "%";
+  e.he.style.left = r + "%";
+}
+
+function rvMoveStripHead(t) {
+  const e = rv.dEls;
+  if (!e) return;
+  const f = (t - rv.win.start) / rv.win.span;
+  if (f < 0 || f > 1) { e.head.style.display = "none"; return; }
+  e.head.style.display = "";
+  e.head.style.left = (f * 100).toFixed(2) + "%";
+}
+
+/* ---- selected segment panel ---- */
+
+function rvRenderPanel() {
+  const el = rvEl("rvPanel");
+  const s = rvSelSeg();
+  if (!s) { el.innerHTML = '<div class="subtext">No segment selected.</div>'; return; }
+  const conf = Math.round((s.confidence == null ? 1 : Number(s.confidence)) * 100);
+  const btns = RV_ACTIONS.map(function(x) {
+    return '<button data-a="' + x + '"' + (s.action === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
+  }).join("");
+  el.innerHTML =
+    '<div class="rv-p-title"><b>' + esc(s.label != null && s.label !== "" ? s.label : (s.reason || "Segment")) + "</b>" +
+      (s.tier ? '<span class="pill ' + rvTierCls(s.tier) + '">' + esc(s.tier) + "</span>" : "") +
+      '<span class="pill ' + rvCatCls(s.category || "manual") + '">' + esc(s.category || "manual") + "</span>" +
+      '<span class="subtext" style="margin:0;">' + conf + '% &middot; <span id="pDur"></span></span></div>' +
+    (s.reason ? '<div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div>" : "") +
+    '<div class="rv-p-row">' +
+      '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
+      '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
+    "</div>" +
+    '<div class="rv-p-row"><div class="rv-acts" style="flex:1 1 220px;">' + btns + "</div>" +
+      '<button class="sm" data-p="replay">Replay</button><button class="sm danger" data-p="del">Delete</button></div>';
+  rvPanelTimes(s);
+}
+
+function rvPanelTimes(s) {
+  const a = rvEl("pStart"), b = rvEl("pEnd"), d = rvEl("pDur");
+  if (a) a.textContent = rvT2(s.start);
+  if (b) b.textContent = rvT2(s.end);
+  if (d) d.textContent = Math.max(0, s.end - s.start).toFixed(2) + " s";
+}
+
+/* ================= selection / editing ================= */
+
+function rvSelect(id, opts) {
+  opts = opts || {};
+  const s = rv.byId.get(id);
+  if (!s) return;
+  const prev = rv.sel;
+  rv.sel = id;
+  if (prev && prev !== id) {
+    const po = rv.byId.get(prev);
+    if (po) rvUpdateMarker(po);
+    const pr = rvEl("segmentsList").querySelector(".rv-row.sel");
+    if (pr) pr.classList.remove("sel");
+  }
+  rvUpdateMarker(s);
+  rvSetWindow(s);
+  rvRenderDetail();
+  rvRenderPanel();
+  if (rv.view === "word" && !rvEl("segmentsList").querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]')) {
+    rv.expanded.add(rvWord(s));
+    rvRenderList();
+  }
+  const row = rvEl("segmentsList").querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]');
+  if (row) { row.classList.add("sel"); if (opts.reveal !== false && !window.matchMedia("(max-width: 980px)").matches) rvRevealRow(row); }
+  rvRenderQueue();
+  if (opts.play) rvPlaySeg(id); else RvPlayer.setTarget(Math.max(0, s.start - rv.lead));
+}
+
+function rvRevealRow(row) {
+  const pin = document.querySelector(".rv-pin");
+  const stacked = window.matchMedia("(max-width: 980px)").matches;
+  const top = (stacked && pin ? pin.getBoundingClientRect().bottom : 68) + 6;
+  const r = row.getBoundingClientRect();
+  if (r.top < top) window.scrollBy({ top: r.top - top, behavior: "smooth" });
+  else if (r.bottom > window.innerHeight - 8) window.scrollBy({ top: r.bottom - window.innerHeight + 12, behavior: "smooth" });
+}
+
+function rvPlaySeg(id) {
+  const s = rv.byId.get(id);
+  if (!s) return;
+  rv.q.stopAt = rv.q.active ? s.end + 1 : null;
+  RvPlayer.seek(Math.max(0, s.start - rv.lead), true);
+}
+
+function rvRefreshSeg(s) {
+  rvUpdateMarker(s);
+  rvRefreshRow(s.id);
+  if (s.id === rv.sel) { rvRenderDetail(); rvRenderPanel(); }
+  rvRenderQueue();
+  rvRenderFilters();
+  rvRenderBulk();
+}
+
+function rvSetAction(id, a) {
+  const s = rv.byId.get(id);
+  if (!s || s.action === a) return;
+  s.action = a;
+  rvMarkDirty();
+  rvRefreshSeg(s);
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+}
+
+function rvToggleReviewed(id, val) {
+  const s = rv.byId.get(id);
+  if (!s) return;
+  s.reviewed = val == null ? !s.reviewed : val;
+  rvMarkDirty();
+  rvRefreshSeg(s);
+}
+
+function rvNudge(which, delta) {
+  const s = rvSelSeg();
+  if (!s) return;
+  const dur = rvDur();
+  if (which === "start") s.start = rvRound(rvClamp(s.start + delta, 0, s.end - RV_SNAP));
+  else s.end = rvRound(rvClamp(s.end + delta, s.start + RV_SNAP, dur));
+  rvAfterEdgeEdit(s, false);
+}
+
+function rvAfterEdgeEdit(s, replay) {
+  rv.sorted.sort(function(a, b) { return a.start - b.start || a.end - b.end; });
+  currentReview.segments.sort(function(a, b) { return a.start - b.start || a.end - b.end; });
+  rvMarkDirty();
+  rvUpdateMarker(s);
+  rvPositionDetail(s);
+  rvPanelTimes(s);
+  rvRefreshRow(s.id);
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+  if (replay) rvPlaySeg(s.id);
+}
+
+function rvDeleteSelected() {
+  const s = rvSelSeg();
+  if (!s) return;
+  rvSnapshot();
+  const i = rv.sorted.indexOf(s);
+  const nxt = rv.sorted[i + 1] || rv.sorted[i - 1] || null;
+  currentReview.segments = currentReview.segments.filter(function(x) { return x !== s; });
+  rvIndex();
+  rv.sel = nxt ? nxt.id : null;
+  if (nxt) rvSetWindow(nxt);
+  rvMarkDirty();
+  rvRenderAll();
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+  rvOfferUndo("Segment deleted");
+}
+
+function toggleAddSegForm() {
+  const f = rvEl("addSegForm");
+  f.classList.toggle("open");
+  if (f.classList.contains("open")) {
+    const t = rvRound(rvSnapT(RvPlayer.currentMovieTime));
+    rvEl("newStart").value = t.toFixed(2);
+    rvEl("newEnd").value = Math.min(rvDur(), t + 2).toFixed(2);
+  }
+}
+
+function addSegment() {
+  const start = parseFloat(rvEl("newStart").value);
+  const end = parseFloat(rvEl("newEnd").value);
+  const action = rvEl("newAction").value;
+  const reason = rvEl("newReason").value.trim() || "manual segment";
+  if (isNaN(start) || isNaN(end) || start < 0 || end <= start) { toast("End time must be greater than start time"); return; }
+  const seg = {
+    id: rvNewId(), start: rvRound(start), end: rvRound(end), action: action, suggested_action: action,
+    category: "manual", confidence: 1.0, reason: reason, reviewed: true,
+  };
+  currentReview.segments.push(seg);
+  currentReview.segments.sort(function(a, b) { return a.start - b.start || a.end - b.end; });
+  rvEl("newReason").value = "";
+  rvEl("addSegForm").classList.remove("open");
+  rvIndex();
+  rvMarkDirty();
+  rv.sel = seg.id;
+  rvSetWindow(seg);
+  rvRenderAll();
+  rvSelect(seg.id, { play: true });
+}
+
+/* ================= filters / view ================= */
+
+function rvSetView(v) {
+  rv.view = v;
+  rvEl("vwTime").classList.toggle("active", v === "time");
+  rvEl("vwWord").classList.toggle("active", v === "word");
+  rvRenderList();
+}
+function rvToggleUnreviewed() { rv.unrev = !rv.unrev; rvRenderFilters(); rvRenderList(); }
+
+/* ================= transport ================= */
+
+function rvPlayState() {
+  rvEl("tpPlay").innerHTML = RvPlayer.wantPlay ? RV_ICON_PAUSE : RV_ICON_PLAY;
+  rvEl("tpPlay").setAttribute("aria-label", RvPlayer.wantPlay ? "Pause" : "Play");
+}
+function rvTogglePlay() {
+  if (RvPlayer.wantPlay) RvPlayer.pause();
+  else RvPlayer.play();
+}
+function rvSetLead(v) { rv.lead = Number(v) || 3; rvStore("rv_lead", String(rv.lead)); }
+function rvSetPreview(on) {
+  rv.preview = !!on;
+  rvStore("rv_preview", on ? "1" : "0");
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+}
+function rvStepSegment(dir) {
+  const t = RvPlayer.currentMovieTime;
+  let pick = null;
+  if (dir > 0) pick = rv.sorted.find(function(s) { return s.start - rv.lead > t + 0.1; });
+  else for (const s of rv.sorted) { if (s.start - rv.lead < t - 0.5) pick = s; else break; }
+  if (pick) rvSelect(pick.id, { play: true });
+}
+
+function rvStageMsg(kind, text) {
+  const el = rvEl("rvStageMsg");
+  if (!kind) { el.style.display = "none"; return; }
+  el.style.display = "flex";
+  el.className = "rv-stage-msg " + kind;
+  el.textContent = text || "";
+}
+
+/* ================= time update + live preview ================= */
+
+function rvVideoRect() {
+  const st = rvEl("rvStage"), v = RvPlayer.v;
+  const W = st.clientWidth, H = st.clientHeight;
+  const vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return [0, 0, W, H];
+  const sc = Math.min(W / vw, H / vh);
+  const w = vw * sc, h = vh * sc;
+  return [Math.round((W - w) / 2), Math.round((H - h) / 2), Math.round(w), Math.round(h)];
+}
+
+function rvBoxesAt(s, t) {
+  const samples = (s.samples || []).filter(function(x) { return x && x.boxes && x.boxes.length; });
+  if (!samples.length) return null;
+  let best = samples[0], bd = Infinity;
+  for (const sm of samples) {
+    const d = Math.abs((Number(sm.t) || 0) - t);
+    if (d < bd) { bd = d; best = sm; }
+  }
+  return best.boxes;
+}
+
+function rvApplyPreview(t, force) {
+  if (!currentReview) return;
+  const v = RvPlayer.v;
+  let muted = false, cut = null;
+  const fxSegs = [];
+  const segs = currentReview.segments;
+  for (let i = 0; i < segs.length; i++) {
+    const s = segs[i];
+    if (!(t >= s.start && t < s.end)) continue;
+    if (rv.preview) {
+      if (s.action === "mute") muted = true;
+      else if (s.action === "cut") { if (!cut) cut = s; }
+      else if (s.action === "blur") fxSegs.push(s);
+    } else if (s.samples && s.samples.length) fxSegs.push(s);
+  }
+  if (cut && RvPlayer.wantPlay && RvPlayer.hasClip && !rv.drag && !rv.scrub) {
+    rvFlashCut(cut.end - cut.start);
+    RvPlayer.seek(cut.end + 0.01, true);
+    return;
+  }
+  if (v.muted !== muted) v.muted = muted;
+  const mb = rvEl("rvMuted");
+  const md = muted ? "" : "none";
+  if (mb.style.display !== md) mb.style.display = md;
+
+  const rect = rvVideoRect();
+  let key = (rv.preview ? "p" : "o") + rect.join(",");
+  const items = [];
+  for (const s of fxSegs) {
+    let boxes = rvBoxesAt(s, t);
+    if (!boxes) { if (!rv.preview) continue; boxes = [[0, 0, 1, 1]]; }
+    for (const b of boxes) items.push([Number(b[0]), Number(b[1]), Number(b[2]), Number(b[3])]);
+  }
+  key += "|" + items.map(function(b) { return b.join(","); }).join(";");
+  if (key === rv.fxKey && !force) return;
+  rv.fxKey = key;
+  const fx = rvEl("rvFx");
+  fx.style.left = rect[0] + "px"; fx.style.top = rect[1] + "px"; fx.style.width = rect[2] + "px"; fx.style.height = rect[3] + "px";
+  const pad = rv.preview ? 0.012 : 0;
+  fx.innerHTML = items.map(function(b) {
+    const x1 = rvClamp(b[0] - pad, 0, 1), y1 = rvClamp(b[1] - pad, 0, 1), x2 = rvClamp(b[2] + pad, 0, 1), y2 = rvClamp(b[3] + pad, 0, 1);
+    return '<div class="rv-box ' + (rv.preview ? "blur" : "outline") + '" style="left:' + (x1 * 100).toFixed(2) + "%;top:" + (y1 * 100).toFixed(2) +
+      "%;width:" + ((x2 - x1) * 100).toFixed(2) + "%;height:" + ((y2 - y1) * 100).toFixed(2) + '%"></div>';
+  }).join("");
+}
+
+function rvFlashCut(len) {
+  const el = rvEl("rvCut");
+  el.textContent = "CUT \u00b7 skipped " + (len < 10 ? len.toFixed(1) + "s" : rvClock(len));
+  el.style.display = "";
+  clearTimeout(rv.cutFlashTimer);
+  rv.cutFlashTimer = setTimeout(function() { el.style.display = "none"; }, 1400);
+}
+
+function rvTick(t) {
+  if (!currentReview) return;
+  const dur = rvDur();
+  const txt = fmtTime(t) + " / " + fmtTime(dur);
+  if (txt !== rv.lastTimeText) { rv.lastTimeText = txt; rvEl("tpTime").textContent = txt; }
+  if (!rv.scrub) rvMoveOvHead(t);
+  rvMoveStripHead(t);
+  if (rv.q.active && rv.q.stopAt != null && RvPlayer.wantPlay && RvPlayer.hasClip && t >= rv.q.stopAt) {
+    rv.q.stopAt = null;
+    RvPlayer.pause();
+  }
+  rvApplyPreview(t, false);
+}
+
+function rvMoveOvHead(t) {
+  const dur = rvDur() || 1;
+  rvEl("rvOvHead").style.left = rvClamp(t / dur * 100, 0, 100).toFixed(3) + "%";
+}
+
+/* ================= pointer interactions ================= */
+
+function rvPointerT(ev, el, toT) {
+  const r = el.getBoundingClientRect();
+  return toT(rvClamp((ev.clientX - r.left) / Math.max(1, r.width), 0, 1));
+}
+
+function rvAttachScrub(el, toT, onTap) {
+  el.addEventListener("pointerdown", function(ev) {
+    if (ev.button > 0 || (ev.target.closest && ev.target.closest(".rv-h"))) return;
+    ev.preventDefault();
+    try { el.setPointerCapture(ev.pointerId); } catch (e) {}
+    rv.scrub = { id: ev.pointerId, x0: ev.clientX, moved: false, wasPlaying: RvPlayer.wantPlay, t: rvPointerT(ev, el, toT), el: el };
+    if (el.id === "rvOv") rvMoveOvHead(rv.scrub.t);
+  });
+  el.addEventListener("pointermove", function(ev) {
+    const st = rv.scrub;
+    if (!st || st.id !== ev.pointerId || st.el !== el) return;
+    if (Math.abs(ev.clientX - st.x0) > 4) st.moved = true;
+    st.t = rvPointerT(ev, el, toT);
+    if (el.id === "rvOv") rvMoveOvHead(st.t);
+    else rvMoveStripHead(st.t);
+  });
+  const end = function(ev) {
+    const st = rv.scrub;
+    if (!st || st.id !== ev.pointerId || st.el !== el) return;
+    rv.scrub = null;
+    if (ev.type === "pointercancel") return;
+    if (!st.moved && onTap) onTap(st.t); else RvPlayer.seek(st.t);
+  };
+  el.addEventListener("pointerup", end);
+  el.addEventListener("pointercancel", end);
+}
+
+function rvOvTap(t) {
+  const dur = rvDur() || 1;
+  const tol = 9 * dur / Math.max(1, rvEl("rvOv").clientWidth);
+  let best = null, bd = Infinity;
+  for (const s of rv.sorted) {
+    if (t >= s.start - tol && t <= s.end + tol) {
+      const d = Math.abs(t - (s.start + s.end) / 2);
+      if (d < bd) { bd = d; best = s; }
+    }
+  }
+  if (best) rvSelect(best.id, { play: true });
+  else RvPlayer.seek(t);
+}
+
+function rvStartDrag(ev) {
+  const h = ev.target.closest(".rv-h");
+  const s = rvSelSeg();
+  if (!h || !s || (ev.button > 0)) return false;
+  ev.preventDefault();
+  try { h.setPointerCapture(ev.pointerId); } catch (e) {}
+  rv.drag = { id: ev.pointerId, which: h.dataset.h, el: h, moved: false, seg: s, x0: ev.clientX };
+  h.classList.add("drag");
+  return true;
+}
+
+function rvMoveDrag(ev) {
+  const d = rv.drag;
+  if (!d || d.id !== ev.pointerId) return;
+  const strip = rvEl("rvStrip");
+  const dur = rvDur();
+  if (Math.abs(ev.clientX - d.x0) > 2) d.moved = true;
+  if (!d.moved) return;
+  const r = strip.getBoundingClientRect();
+  const raw = rv.win.start + (ev.clientX - r.left) / Math.max(1, r.width) * rv.win.span;
+  const t = rvRound(rvSnapT(raw));
+  const s = d.seg;
+  if (d.which === "start") s.start = rvClamp(t, 0, s.end - RV_SNAP);
+  else s.end = rvClamp(t, s.start + RV_SNAP, dur);
+  s.start = rvRound(s.start); s.end = rvRound(s.end);
+  rvPositionDetail(s);
+  rvPanelTimes(s);
+  rvUpdateMarker(s);
+  const e = rv.dEls;
+  e.tip.style.display = "block";
+  const edge = d.which === "start" ? s.start : s.end;
+  e.tip.style.left = rvClamp((edge - rv.win.start) / rv.win.span * 100, 8, 92) + "%";
+  e.tip.textContent = (d.which === "start" ? "Start " : "End ") + rvT2(edge) + "  (" + (s.end - s.start).toFixed(2) + "s)";
+}
+
+function rvEndDrag(ev) {
+  const d = rv.drag;
+  if (!d || d.id !== ev.pointerId) return;
+  rv.drag = null;
+  d.el.classList.remove("drag");
+  if (rv.dEls) rv.dEls.tip.style.display = "none";
+  if (ev.type === "pointercancel" && !d.moved) return;
+  if (d.moved) rvAfterEdgeEdit(d.seg, ev.type !== "pointercancel");
+}
+
+/* ================= queue mode ================= */
+
+function startQueue() {
+  if (!currentReview) return;
+  const order = rv.sorted.filter(function(s) { return !s.reviewed; }).map(function(s) { return s.id; });
+  rv.q = { active: true, order: order, pos: 0, stopAt: null, done: false };
+  if (!order.length) { rv.q.done = true; rvRenderQueue(); return; }
+  rvQGo(0);
+}
+
+function rvQCur() { return rv.q.active && !rv.q.done ? rv.byId.get(rv.q.order[rv.q.pos]) || null : null; }
+
+function rvQGo(pos) {
+  const q = rv.q;
+  pos = Math.max(0, pos);
+  while (pos < q.order.length && !rv.byId.has(q.order[pos])) pos++;
+  if (pos >= q.order.length) {
+    q.done = true; q.pos = q.order.length; q.stopAt = null;
+    RvPlayer.pause();
+    rvRenderQueue();
+    return;
+  }
+  q.done = false; q.pos = pos;
+  rvSelect(q.order[pos], { play: true });
+}
+
+function rvQAccept() {
+  const s = rvQCur();
+  if (!s) return;
+  if (!s.reviewed) { s.reviewed = true; rvMarkDirty(); rvUpdateMarker(s); rvRefreshRow(s.id); rvRenderFilters(); rvRenderBulk(); }
+  rvQGo(rv.q.pos + 1);
+}
+function rvQExit() {
+  rv.q = { active: false, order: [], pos: 0, stopAt: null, done: false };
+  rvRenderQueue();
+}
+
+function rvRenderQueue() {
+  const el = rvEl("rvQueue");
+  if (!currentReview) { el.innerHTML = ""; return; }
+  const total = rvSegs().length, rc = rvReviewedCount();
+  const prog = rc + " / " + total + " reviewed";
+  const pct = total ? (rc / total * 100).toFixed(1) : 0;
+  const q = rv.q;
+  if (!q.active) {
+    if (!total) { el.innerHTML = ""; return; }
+    el.innerHTML = '<div class="rv-q-idle"><div class="rv-q-prog"><div class="rv-q-text">' + prog + '</div><div class="rv-q-bar"><div style="width:' + pct + '%"></div></div></div>' +
+      '<button class="primary rv-q-start" data-q="start">' + (rc ? "Continue review queue" : "Start review queue") + "</button></div>";
+    return;
+  }
+  if (q.done) {
+    const left = rvSegs().length - rc;
+    el.innerHTML = '<div class="rv-q-active"><div class="rv-q-done"><div><b>Queue finished.</b> ' + prog +
+      (left ? " (" + left + " skipped or unreviewed)" : "") + '</div><div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;">' +
+      '<button class="primary" onclick="approveReview()">Approve</button><button data-q="exit">Close queue</button></div></div></div>';
+    return;
+  }
+  const s = rvQCur();
+  if (!s) { el.innerHTML = ""; return; }
+  const btns = RV_ACTIONS.map(function(a) {
+    return '<button class="rv-qa' + (s.action === a ? " sel-" + a : "") + '" data-a="' + a + '">' + rvCap(a) + "</button>";
+  }).join("");
+  el.innerHTML = '<div class="rv-q-active"><div class="rv-q-top"><span class="rv-q-cur"><b>' + fmtTime(s.start) + "</b> " + esc(s.label != null && s.label !== "" ? s.label : (s.reason || "")) +
+    (s.tier ? " &middot; " + esc(s.tier) : "") + '</span><span class="rv-q-count">' + prog + "</span></div>" +
+    '<div class="rv-q-actions">' + btns + "</div>" +
+    '<div class="rv-q-nav"><button class="primary" data-q="accept">Accept &amp; next</button><button data-q="prev">Back</button><button data-q="skip">Skip</button><button data-q="exit">Exit</button></div>' +
+    '<div class="rv-legend"><kbd>M</kbd> mute <kbd>B</kbd> blur <kbd>C</kbd> cut <kbd>K</kbd> keep &nbsp; <kbd>Enter</kbd> accept &amp; next &nbsp; <kbd>&larr;</kbd>/<kbd>Backspace</kbd> back <kbd>&rarr;</kbd> skip &nbsp; <kbd>Space</kbd> play/pause <kbd>R</kbd> replay <kbd>Esc</kbd> exit</div></div>';
+}
+
+/* ================= keyboard ================= */
+
+function rvKey(ev) {
+  if (!currentReview || !currentVideoId || !rvEl("view-review").classList.contains("active")) return;
+  if (rvEl("reviewContent").style.display === "none") return;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (document.querySelector(".modal-backdrop.open")) return;
+  const tg = ev.target;
+  const tag = tg && tg.tagName ? tg.tagName.toLowerCase() : "";
+  if (tag === "input" || tag === "select" || tag === "textarea" || (tg && tg.isContentEditable)) return;
+  const onBtn = tag === "button";
+  const k = ev.key;
+  const q = rv.q;
+  let handled = true;
+  if (k === " " || k === "Spacebar") { if (onBtn) return; rvTogglePlay(); }
+  else if (k === "r" || k === "R") { const s = rvSelSeg(); if (s) rvPlaySeg(s.id); }
+  else if (q.active) {
+    const s = rvQCur();
+    if (k === "Escape") rvQExit();
+    else if (k === "Enter") { if (onBtn) return; if (q.done) return; rvQAccept(); }
+    else if (k === "Backspace" || k === "ArrowLeft") { if (!q.done) rvQGo(q.pos - 1); else rvQGo(q.order.length - 1); }
+    else if (k === "ArrowRight") { if (!q.done) rvQGo(q.pos + 1); }
+    else if (s && /^[mbck]$/i.test(k)) rvSetAction(s.id, { m: "mute", b: "blur", c: "cut", k: "keep" }[k.toLowerCase()]);
+    else handled = false;
+  } else handled = false;
+  if (handled) ev.preventDefault();
+}
+
+/* ================= wiring ================= */
+
+(function rvWire() {
+  RvPlayer.init(rvEl("previewPlayer"));
+  RvPlayer.onTime = rvTick;
+  RvPlayer.onState = rvPlayState;
+  RvPlayer.onMsg = rvStageMsg;
+  rvPlayState();
+
+  rvEl("pendingList").addEventListener("click", function(ev) {
+    const c = ev.target.closest(".rv-card");
+    if (c) openReview(c.dataset.id);
+  });
+  rvEl("pendingList").addEventListener("keydown", function(ev) {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const c = ev.target.closest(".rv-card");
+    if (c) { ev.preventDefault(); openReview(c.dataset.id); }
+  });
+
+  rvEl("rvStage").addEventListener("click", function() { rvTogglePlay(); });
+  window.addEventListener("resize", function() { rvApplyPreview(RvPlayer.currentMovieTime, true); });
+  document.addEventListener("keydown", rvKey);
+
+  rvAttachScrub(rvEl("rvOv"), function(f) { return f * rvDur(); }, rvOvTap);
+  rvAttachScrub(rvEl("rvStrip"), function(f) { return rv.win.start + f * rv.win.span; }, null);
+  const strip = rvEl("rvStrip");
+  strip.addEventListener("pointerdown", rvStartDrag);
+  strip.addEventListener("pointermove", rvMoveDrag);
+  strip.addEventListener("pointerup", rvEndDrag);
+  strip.addEventListener("pointercancel", rvEndDrag);
+
+  const list = rvEl("segmentsList");
+  list.addEventListener("click", function(ev) {
+    const gb = ev.target.closest("button[data-ga]");
+    if (gb) {
+      const grp = gb.closest(".rv-group");
+      const items = (rv._groups && rv._groups.get(grp.dataset.word)) || [];
+      const a = gb.dataset.ga;
+      const todo = items.filter(function(s) { return s.action !== a; });
+      if (!todo.length) { toast("Nothing to change"); return; }
+      rvSnapshot();
+      for (const s of todo) s.action = a;
+      const y = window.scrollY;
+      rvAfterBulk(rvCap(a) + " " + todo.length + ' "' + grp.dataset.word + '"');
+      window.scrollTo(0, y);
+      return;
+    }
+    const gh = ev.target.closest(".rv-g-head");
+    if (gh) {
+      const grp = gh.parentElement, w = grp.dataset.word;
+      const open = !grp.classList.contains("open");
+      grp.classList.toggle("open", open);
+      if (open) {
+        rv.expanded.add(w);
+        const box = grp.querySelector(".rv-g-items");
+        if (!box.firstChild && rv._groups && rv._groups.has(w)) box.innerHTML = rv._groups.get(w).map(rvRowHtml).join("");
+      } else rv.expanded.delete(w);
+      return;
+    }
+    const row = ev.target.closest(".rv-row");
+    if (!row) return;
+    const id = row.dataset.id;
+    const ab = ev.target.closest("button[data-a]");
+    if (ab) { rvSetAction(id, ab.dataset.a); return; }
+    if (ev.target.closest("button[data-act='rev']")) { rvToggleReviewed(id); return; }
+    rvSelect(id, { play: true, reveal: false });
+  });
+  list.addEventListener("error", function(ev) {
+    if (ev.target && ev.target.tagName === "IMG") { const t = ev.target.closest(".rv-thumb"); if (t) t.style.visibility = "hidden"; }
+  }, true);
+
+  rvEl("rvPanel").addEventListener("click", function(ev) {
+    const s = rvSelSeg();
+    if (!s) return;
+    const b = ev.target.closest("button");
+    if (!b) return;
+    if (b.dataset.a) rvSetAction(s.id, b.dataset.a);
+    else if (b.dataset.n) { const p = b.dataset.n.split(":"); rvNudge(p[0], Number(p[1])); }
+    else if (b.dataset.p === "replay") rvPlaySeg(s.id);
+    else if (b.dataset.p === "del") rvDeleteSelected();
+  });
+
+  rvEl("rvQueue").addEventListener("click", function(ev) {
+    const b = ev.target.closest("button");
+    if (!b) return;
+    if (b.dataset.a) { const s = rvQCur(); if (s) rvSetAction(s.id, b.dataset.a); }
+    else if (b.dataset.q === "start") startQueue();
+    else if (b.dataset.q === "accept") rvQAccept();
+    else if (b.dataset.q === "skip") rvQGo(rv.q.pos + 1);
+    else if (b.dataset.q === "prev") rvQGo(rv.q.pos - 1);
+    else if (b.dataset.q === "exit") rvQExit();
+  });
+
+  rvEl("rvBulkBody").addEventListener("click", function(ev) {
+    const b = ev.target.closest("button[data-b]");
+    if (b && !b.disabled) rvBulkApply(b.dataset.b, b.dataset.v, b.dataset.a);
+  });
+
+  const chipHandler = function(ev) {
+    const c = ev.target.closest(".chip");
+    if (!c) return;
+    if (c.dataset.cat !== undefined) rv.fCat = c.dataset.cat;
+    if (c.dataset.tier !== undefined) rv.fTier = c.dataset.tier;
+    rvRenderFilters();
+    rvRenderList();
+  };
+  rvEl("rvChipsCat").addEventListener("click", chipHandler);
+  rvEl("rvChipsTier").addEventListener("click", chipHandler);
+})();

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -65,6 +67,95 @@ class WebSettings:
         return None
 
 
+# ------------------------------------------------------------------ Browser playback helpers
+# Containers/codecs that mainstream browsers (Chrome, Firefox, Safari, Edge) play natively.
+_BROWSER_CONTAINERS = {
+    ".mp4": {"video": {"h264", "av1", "vp9"}, "audio": {"aac", "mp3", "opus", "flac", None}},
+    ".m4v": {"video": {"h264"}, "audio": {"aac", "mp3", None}},
+    ".webm": {"video": {"vp8", "vp9", "av1"}, "audio": {"opus", "vorbis", None}},
+}
+_STATIC_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]+\.(js|css|png|svg|ico)$")
+_STATIC_TYPES = {
+    "js": "text/javascript", "css": "text/css", "png": "image/png",
+    "svg": "image/svg+xml", "ico": "image/x-icon",
+}
+_BOX_COLORS = {  # BGR
+    "EXPOSED": (60, 60, 239),
+    "COVERED": (13, 160, 229),
+}
+
+
+def _probe_streams(path: Path) -> dict[str, Any]:
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name:format=duration,format_name", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        data = json.loads(res.stdout or "{}")
+    except Exception:
+        data = {}
+    video = audio = None
+    for st in data.get("streams", []):
+        if st.get("codec_type") == "video" and video is None:
+            video = st.get("codec_name")
+        elif st.get("codec_type") == "audio" and audio is None:
+            audio = st.get("codec_name")
+    try:
+        duration = float(data.get("format", {}).get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {"video_codec": video, "audio_codec": audio, "duration": duration}
+
+
+def _browser_playable(path: Path, probe: dict[str, Any]) -> tuple[bool, str]:
+    rules = _BROWSER_CONTAINERS.get(path.suffix.lower())
+    if not rules:
+        return False, f"{path.suffix.lower() or 'this'} container is not supported by browsers"
+    if probe.get("video_codec") not in rules["video"]:
+        return False, f"video codec {probe.get('video_codec') or 'unknown'} is not supported by browsers"
+    if probe.get("audio_codec") not in rules["audio"]:
+        return False, f"audio codec {probe.get('audio_codec')} is not supported by browsers"
+    return True, "playable"
+
+
+def _draw_boxes(img_path: Path, boxes: list[list[Any]]) -> None:
+    """Draw normalised [x1, y1, x2, y2, class, score] boxes onto a JPEG in place (OpenCV, optional)."""
+    try:
+        import cv2
+    except Exception:
+        return
+    img = cv2.imread(str(img_path))
+    if img is None:
+        return
+    h, w = img.shape[:2]
+    thick = max(2, w // 160)
+    for b in boxes:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in b[:4])
+        except (TypeError, ValueError):
+            continue
+        cls = str(b[4]) if len(b) > 4 else ""
+        score = b[5] if len(b) > 5 else None
+        color = (168, 85, 247)
+        for key, col in _BOX_COLORS.items():
+            if key in cls:
+                color = col
+        px1, py1 = int(max(0.0, min(1.0, x1)) * w), int(max(0.0, min(1.0, y1)) * h)
+        px2, py2 = int(max(0.0, min(1.0, x2)) * w), int(max(0.0, min(1.0, y2)) * h)
+        cv2.rectangle(img, (px1, py1), (px2, py2), color, thick)
+        label = cls.replace("_", " ").title()
+        if isinstance(score, (int, float)):
+            label += f" {float(score):.2f}"
+        if label.strip():
+            fs = max(0.35, w / 800)
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+            ly = py1 - 4 if py1 - th - 6 > 0 else py1 + th + 6
+            cv2.rectangle(img, (px1, ly - th - 4), (px1 + tw + 6, ly + 3), color, -1)
+            cv2.putText(img, label, (px1 + 3, ly), cv2.FONT_HERSHEY_SIMPLEX, fs, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.imwrite(str(img_path), img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+
+
 def _video_id(path: Path) -> str:
     return hashlib.sha256(str(path.resolve()).encode("utf-8")).hexdigest()[:16]
 
@@ -88,8 +179,15 @@ class LibraryIndex:
         self._libraries: list[str] = []
         self._last_scan: float = 0.0
 
-    def _is_excluded(self, p: Path) -> bool:
-        if any(part.startswith(".") for part in p.parts):
+    def _is_excluded(self, p: Path, root: Path | None = None) -> bool:
+        # hidden files/folders inside the library only; the library root itself may live under a dot-dir
+        parts = p.parts
+        if root is not None:
+            try:
+                parts = p.relative_to(root).parts
+            except ValueError:
+                pass
+        if any(part.startswith(".") for part in parts):
             return True
         if "{edition-" in p.name.lower():
             return True
@@ -116,7 +214,7 @@ class LibraryIndex:
             for p in sorted(root_resolved.rglob("*")):
                 if not p.is_file() or p.suffix.lower() not in VIDEO_EXTS:
                     continue
-                if self._is_excluded(p):
+                if self._is_excluded(p, root_resolved):
                     continue
                 rel = p.relative_to(root_resolved)
                 if single_root and len(rel.parts) > 1:
@@ -155,6 +253,11 @@ class LibraryIndex:
         with self._lock:
             item = self._by_id.get(video_id)
             return dict(item) if item else None
+
+    def all_items(self) -> list[dict[str, Any]]:
+        self.ensure_scanned()
+        with self._lock:
+            return [dict(self._by_id[vid]) for vid in self._ordered_ids if vid in self._by_id]
 
     def enrich(self, item: dict[str, Any], jobs: JobQueue) -> dict[str, Any]:
         video: Path = item["path"]
@@ -268,6 +371,7 @@ class SegmentModel(BaseModel):
     label: str | None = None
     tier: str | None = None
     samples: list[dict[str, Any]] | None = None
+    reviewed: bool = False
 
 
 class ReviewUpdateRequest(BaseModel):
@@ -394,6 +498,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 "category": s.category or "manual",
                 "confidence": round(float(s.confidence), 3),
                 "reason": s.reason or "",
+                "reviewed": bool(s.reviewed),
             }
             if s.label is not None:
                 seg_dict["label"] = s.label
@@ -451,7 +556,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         item = _require_video(video_id)
         p: Path = item["path"]
         clip_start = max(0.0, round(start - pad, 2))
-        clip_dur = min(45.0, max(1.0, round((end + pad) - clip_start, 2)))
+        clip_dur = min(60.0, max(1.0, round((end + pad) - clip_start, 2)))
 
         key = f"{video_id}_{item['mtime']}_{clip_start:.2f}_{clip_dur:.2f}.mp4"
         out = cfg.preview_dir / key
@@ -491,6 +596,134 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 "Cache-Control": "public, max-age=3600",
             },
         )
+
+    # ---------------------------------------------------------- Review UI support
+    frame_dir = cfg.preview_dir / "frames"
+    frame_dir.mkdir(parents=True, exist_ok=True)
+    frame_lock = threading.Lock()
+    media_info_cache: dict[tuple[str, int], dict[str, Any]] = {}
+
+    @app.get("/api/reviews/pending")
+    def api_reviews_pending() -> dict[str, Any]:
+        """Titles whose review JSON is waiting for approval, newest update first."""
+        out = []
+        for it in index.all_items():
+            rp = review.review_path_for(it["path"], cfg.review_dir)
+            if not rp.exists():
+                continue
+            try:
+                doc = read_json(rp)
+            except Exception:
+                continue
+            if doc.get("status", "pending_review") != "pending_review":
+                continue
+            cats: dict[str, int] = {}
+            tiers: dict[str, int] = {}
+            for s in doc.get("segments", []) or []:
+                c = s.get("category") or "manual"
+                cats[c] = cats.get(c, 0) + 1
+                if s.get("tier"):
+                    tiers[s["tier"]] = tiers.get(s["tier"], 0) + 1
+            out.append({
+                "id": it["id"],
+                "name": it["name"],
+                "filename": it["filename"],
+                "rel_path": it["rel_path"],
+                "library": it["library"],
+                "duration": (doc.get("video") or {}).get("duration"),
+                "updated_at": doc.get("updated_at"),
+                "created_at": doc.get("created_at"),
+                "segment_counts": _segment_counts(doc),
+                "category_counts": cats,
+                "tier_counts": tiers,
+                "has_clean_edition": index.enrich(it, jobs)["has_clean_edition"],
+            })
+        out.sort(key=lambda x: (x.get("updated_at") or ""), reverse=True)
+        return {"total": len(out), "items": out}
+
+    @app.get("/api/media/{video_id}/info")
+    def api_media_info(video_id: str) -> dict[str, Any]:
+        """Container/codec info and whether a browser can play the original directly."""
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        key = (video_id, int(item["mtime"]))
+        if key not in media_info_cache:
+            media_info_cache[key] = _probe_streams(p)
+        probe = media_info_cache[key]
+        ok, why = _browser_playable(p, probe)
+        mime, _ = mimetypes.guess_type(str(p))
+        return {
+            "filename": p.name,
+            "container": p.suffix.lower().lstrip("."),
+            "mime": mime,
+            "video_codec": probe.get("video_codec"),
+            "audio_codec": probe.get("audio_codec"),
+            "duration": probe.get("duration"),
+            "browser_playable": ok,
+            "reason": why,
+            "stream_url": f"/api/media/{video_id}/stream",
+        }
+
+    @app.get("/api/media/{video_id}/frame")
+    def api_media_frame(
+        video_id: str,
+        t: float = Query(default=0.0, ge=0.0),
+        w: int = Query(default=320, ge=64, le=1280),
+        segment: str | None = Query(default=None),
+        boxes: bool = Query(default=True),
+    ) -> FileResponse:
+        """JPEG frame at time t (original timeline), optionally with a segment's detected boxes drawn."""
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        draw: list[list[Any]] = []
+        if segment and boxes:
+            rp = review.review_path_for(p, cfg.review_dir)
+            if rp.exists():
+                try:
+                    doc = read_json(rp)
+                except Exception:
+                    doc = {}
+                seg = next((s for s in doc.get("segments", []) if s.get("id") == segment), None)
+                samples = [sm for sm in ((seg or {}).get("samples") or []) if isinstance(sm, dict)]
+                if samples:
+                    def _dist(sm: dict[str, Any]) -> float:
+                        try:
+                            return abs(float(sm.get("t", 0)) - t)
+                        except (TypeError, ValueError):
+                            return float("inf")
+                    nearest = min(samples, key=_dist)
+                    draw = [b for b in (nearest.get("boxes") or []) if isinstance(b, (list, tuple)) and len(b) >= 4]
+        box_key = hashlib.sha1(json.dumps(draw, default=str).encode()).hexdigest()[:10] if draw else "nobox"
+        out = frame_dir / f"{video_id}_{item['mtime']}_{t:.2f}_{w}_{box_key}.jpg"
+        if not out.exists():
+            with frame_lock:
+                if not out.exists():
+                    tmp = frame_dir / f".tmp_{os.getpid()}_{threading.get_ident()}_{out.name}"
+                    cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(p),
+                           "-frames:v", "1", "-vf", f"scale={w}:-2", "-q:v", "4", "-f", "image2", str(tmp)]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
+                    if (res.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0) and t > 0:
+                        # seeking past the end: fall back to the last decodable frame
+                        tmp.unlink(missing_ok=True)
+                        cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-sseof", "-1", "-i", str(p),
+                               "-vf", f"scale={w}:-2", "-q:v", "4", "-update", "1", "-f", "image2", str(tmp)]
+                        res = subprocess.run(cmd, capture_output=True, text=True)
+                    if res.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                        tmp.unlink(missing_ok=True)
+                        raise HTTPException(status_code=500, detail=(
+                            "Frame extraction failed: " + (res.stderr or "ffmpeg error").strip()[:300]))
+                    if draw:
+                        _draw_boxes(tmp, draw)
+                    tmp.replace(out)
+        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
+
+    @app.get("/static/{name}")
+    def static_file(name: str) -> FileResponse:
+        m = _STATIC_NAME_RE.match(name)
+        path = STATIC_DIR / name
+        if not m or not path.is_file():
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(path, media_type=_STATIC_TYPES[m.group(1)], headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/jobs")
     def api_list_jobs() -> dict[str, Any]:
