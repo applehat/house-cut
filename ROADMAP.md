@@ -66,13 +66,27 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
   - Revealing (covered breast/buttocks/genitalia; exposed belly optional): light blur on the box.
   - Partial (exposed breast/buttocks; exposed male breast optional): heavy pixelate.
   - Full (exposed genitalia/anus): solid black box. If it lasts several seconds, escalate to the scene treatment (step 4).
-- **Crude-sentence filter:**
-  - Score each transcript sentence and subtitle cue with a local text model (Detoxify `sexual_explicit` or a small local LLM on CPU).
-  - When a sentence is sexual or crude by meaning, mute the whole sentence span and replace its subtitle with `[…]`.
-  - Add a new segment category "crude sentence" that quotes the line.
-- **Clean subtitles option:**
-  - Swap profanity for clean alternatives ("What the heck?", playful ones like "What the french toast!?") instead of `***`.
-  - Editable substitution map, with a per-movie toggle.
+- **Crude-sentence filter: done (Dec 21, 2026), experimental, off by default** (`analyze --crude`, Analyze checkbox, `detect-crude`).
+  - `src/cleanfilter/crude.py`. Transcript sentences (Whisper words split at . ? ! or pauses) and the fullest English subtitle track's cues are scored; overlapping hits become one segment with transcript timing.
+  - Category `crude sentence`, label quotes the line, action mute for the whole span, subtitle becomes `[...]`. Score >= 0.5: mute (confirmed). 0.25 to 0.5: review-only `keep` with `confirmed: false`, like unconfirmed nudity.
+  - Listed swear words are softened with the clean substitution map before scoring ("ass" -> "butt", also inside "ass-kicking"); this keeps "butt"-level lines out, as the owner asked.
+  - Model comparison on Deadpool (2016), English subtitle track (1,548 cues), CPU, judged by hand:
+
+    | Model | Size | Licence | Time | Result |
+    | --- | --- | --- | --- | --- |
+    | Detoxify `unbiased-toxic-roberta` (`sexual_explicit`), ONNX int8, softened text | 125 MB | Apache-2.0 | 10-15 s | **chosen.** 16 lines muted, 13 right (precision 0.81). The 3 misses are harmless ("I squeezed this ass into red spandex", "Go get silver balls", "What in the ass?"). On raw text: 24 flagged, 15 right (0.62). |
+    | `distilbert-nsfw-text-classifier` (eliasalbouzidi, ONNX port jdp8) | 67 MB | Apache-2.0 (base) | 5 s | 329 lines >= 0.5, fires on any swear word. Unusable. |
+    | Zero-shot NLI `nli-deberta-v3-xsmall` ("This is a sexual or crude sexual remark.") | 87 MB | Apache-2.0 | 11 s | 1,413 of 1,548 lines >= 0.5. Unusable. |
+    | Qwen2.5-0.5B-Instruct, ONNX int8, yes/no logits | 512 MB | Apache-2.0 | 0.21 s/line (~5 min) | Rated 36 of the first 60 ordinary lines "yes". Unusable. |
+    | Qwen2.5-1.5B-Instruct, ONNX int8 | 1.6 GB | Apache-2.0 | 0.47 s/line (~12 min) | "I give you a blow job" 0.04, "Yeah, sir, you called for it" 0.97. Unusable. |
+
+  - Recall is moderate. Of about 20 clearly sexual Deadpool lines, 10 are muted and 3 more appear as review-only ("clown porn", "pure pornography", "sex object"). Missed: euphemisms such as "I spanked it to Bernadette Peters", "sandpaper dildo", "mouth-sexed a can of helium", "hate-fucking", "Hip-deep in hookers".
+  - Left to do: measure on more films (transcript and subtitles) before turning it on by default; a larger local LLM could help recall but is too slow on CPU; the fp32 model was not compared with the int8 one.
+- **Clean subtitles: done (Dec 21, 2026).** `src/cleanfilter/subclean.py`, `config/subtitle-substitutions.txt`.
+  - Subtitle masking now follows the review. A word is cleaned only if its language segment is muted (matched by word and time, 3.5 s tolerance, the closest segment decides, one segment may cover several cues); kept words stay. Manual mutes clean the words inside them; muted crude sentences become `[...]`.
+  - Decision: a listed word with no segment nearby is still masked (safe default for children reading along). On Deadpool this catches about 50 words Whisper missed. Part of the cause was fixed: the subtitle cross-check read the FORCED track (1 cue), and now reads a full one, so re-analysing adds those words as segments.
+  - Styles, per film in the review JSON (`"subtitles": {"style"}`) and the review screen, with the global default from `CLEANFILTER_SUBTITLE_STYLE`: `stars` (fixed `*****`, default), `clean`, `playful`, `remove`. Per-segment `subtitle_text` override.
+  - Substitution map with derived -s/-ed/-er/-ing/-in' forms and context phrases ("this shit" -> "this stuff"). Checked on Deadpool for all four styles. Remaining awkward cases are context-dependent (e.g. "You sadistic fuck!" -> "You sadistic heck!"); add phrases to the map as they come up.
 
 ### 4. Sex-scene detection with bridge cards
 - **Detection:** CLIP zero-shot on sampled frames, combined with NudeNet hits and audio/subtitle cues over a sliding window, to flag scene blocks rather than scattered frames.

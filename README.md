@@ -132,12 +132,15 @@ $CF render "$V"                     # finds the review file next to the video
 $CF render "$V" --bleep             # 1 kHz bleep instead of silence
 $CF render "$V" --force             # skip the approval check
 $CF render "$V" --dry-run           # print the ffmpeg command
+$CF render "$V" --subtitle-style clean   # stars (default) | clean | playful | remove
+$CF analyze "$V" --crude            # also flag crude/sexual sentences (experimental)
 $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)
 $CF detect-profanity "$V" [--source whisper|subs|auto|both] [--backend auto|whispercpp|faster-whisper] [--model large-v3-turbo|small|...] [--tiers strong,blasphemy|all]
 $CF compare-reviews A.cleanfilter.json B.cleanfilter.json   # diff two analyses of the same title
 $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
+$CF detect-crude "$V" | movie.srt [--subs movie.srt] [--mute-threshold 0.5]   # crude-sentence scores
 
 # EDL export for review in other tools
 $CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combined.json
@@ -146,14 +149,18 @@ $CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combi
 Useful options: `--review-dir`, `--work-dir`, `--out-dir`, `--edition Name`,
 `--encoder auto|nvenc|qsv|vaapi|software`, `--codec auto|h264|hevc`,
 `--blur-method gaussian|box|pixelate`, `--blur-boxes interpolate|hold`,
-`--no-subtitles`, `--no-mask-subs`, `--overwrite`, `--device auto|cpu|cuda`.
+`--no-subtitles`, `--no-mask-subs`, `--subtitle-style stars|clean|playful|remove`,
+`--substitutions FILE`, `--overwrite`, `--device auto|cpu|cuda`.
 
 Environment variables: `CLEANFILTER_CONFIG` (folder holding `profanity.txt`, default
 `/config` in Docker), `CLEANFILTER_LIBRARIES`, `CLEANFILTER_OUTPUT_MODE`,
 `CLEANFILTER_REVIEW_DIR`, `CLEANFILTER_WORK_DIR`, `CLEANFILTER_OUTPUT_DIR`,
 `CLEANFILTER_WHISPER_MODEL`, `CLEANFILTER_WHISPER_BACKEND`, `CLEANFILTER_MODELS_DIR`,
 `CLEANFILTER_WHISPERCPP_BIN`, `CLEANFILTER_THREADS`, `CLEANFILTER_DEVICE`,
-`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `PLEX_URL`, `PLEX_TOKEN`.
+`CLEANFILTER_VAAPI_DEVICE`, `CLEANFILTER_PORT`, `PLEX_URL`, `PLEX_TOKEN`,
+`CLEANFILTER_SUBTITLE_STYLE` (global default subtitle style, `stars` if unset),
+`CLEANFILTER_SUBSTITUTIONS` (substitution map file), `CLEANFILTER_CRUDE_DOWNLOAD=0`
+(never download the crude-sentence model).
 
 In Docker, CLI commands work too, e.g.
 `docker exec plex-clean-filter python3 -m cleanfilter info`.
@@ -270,6 +277,12 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 * `confidence` 0..1: Whisper word probability for speech; NudeNet score for visuals;
   0.4 for "subtitles only" suggestions; max 0.6 for subtitle-timed hits.
 * Times are seconds on the original timeline. `samples[].boxes` are normalised 0..1.
+* `subtitles` (optional, top level): `{"style": "stars" | "clean" | "playful" | "remove"}`,
+  how muted words look in this film's subtitles. Missing = the global default.
+* `subtitle_text` (optional, per segment): replacement text for this segment's word in the
+  subtitles (`""` drops it); for a crude sentence it replaces the whole line.
+* `category: "crude sentence"` segments quote the line in `label`; `confirmed: false` marks
+  low-score, review-only suggestions (action `keep`).
 
 ## What each step does
 
@@ -303,9 +316,51 @@ NudeNet can produce false positives, which is one reason for review-first.
 **Subtitles.** All embedded text subtitle tracks and sidecar `.srt`/`.vtt` files are
 collected (sidecars duplicating an embedded track are skipped). Cues inside cuts are
 dropped, cues partly overlapping a cut are clipped, the rest are shifted earlier by
-the cut time before them. Listed words/phrases are masked with `*`. Results are
-embedded in the MKV and written as `<name> {edition-Clean}.srt` (or `.{lang}.srt`
-when there are several tracks). Image-based subtitles (PGS/VobSub) are skipped.
+the cut time before them. Results are embedded in the MKV and written as
+`<name> {edition-Clean}.srt` (or `.{lang}.srt` when there are several tracks).
+Image-based subtitles (PGS/VobSub) are skipped.
+
+Subtitle text follows your review, so what you read matches what you hear:
+
+* A listed word is changed only if its language segment is set to **mute**. Words you set
+  to **keep** stay as they are. Segments are matched to subtitle words by word and time
+  (subtitle timing is approximate, so up to 3.5 s apart; the closest segment decides; one
+  segment can cover several cues).
+* A listed word with **no segment nearby** (for example one Whisper did not hear and the
+  subtitle cross-check did not add, or a segment you deleted) is still hidden. This is the
+  safe default; add a segment and set it to keep if you want the word shown.
+* A manual mute segment hides the subtitle words spoken inside it.
+* A muted **crude sentence** replaces the whole subtitle line with `[...]`.
+
+How a muted word looks is set per film in the review screen ("Subtitles for muted words")
+or with `render --subtitle-style`; the global default is `CLEANFILTER_SUBTITLE_STYLE`:
+
+| Style | "What the fuck? Shit." becomes |
+| --- | --- |
+| `stars` (default) | `What the *****? *****.` |
+| `clean` | `What the heck? Shoot.` |
+| `playful` | `What the french toast? Shiitake.` |
+| `remove` | `What the?` (cues left empty are dropped) |
+
+Clean and playful words come from the editable `subtitle-substitutions.txt` in your config
+folder (copied there on first start in Docker). Give a base word (`damn = darn`) and the
+-s/-ed/-er/-ing/-in' forms are derived (`damned` → `darned`); phrases can include context
+words (`what the fuck = what the heck`, `this shit = this stuff`). Words without an entry
+fall back to `*****`. In the review panel you can also type custom subtitle text for one
+segment.
+
+**Crude sentences (experimental, off by default).** Tick "Detect crude sentences" in
+Analyze (or `analyze --crude`) to also catch lines that are sexual or crude by meaning,
+even with no listed word ("I'd love a blow job."). Each transcript sentence and subtitle
+line is scored by a local text model, Detoxify
+[`unbiased-toxic-roberta`](https://huggingface.co/unitary/unbiased-toxic-roberta)
+(`sexual_explicit` score, ONNX export, 125 MB, Apache-2.0, downloaded into `/config/models`
+on first use). Before scoring, listed swear words are softened with the clean map
+("ass" → "butt"), so a plain swear word does not count as sexual; "butt" alone is fine.
+Lines scoring 0.5 or more become `crude sentence` segments that mute the whole line; lines
+between 0.25 and 0.5 are added as review-only suggestions (hidden behind "Show unconfirmed
+detections"). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
+obvious lines well but misses euphemisms, so keep reviewing.
 
 ## Tests
 
