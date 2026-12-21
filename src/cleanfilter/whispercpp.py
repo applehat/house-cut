@@ -235,6 +235,11 @@ def _tok_times(t: dict) -> tuple[float, float] | None:
     return off["from"] / 1000.0, off["to"] / 1000.0
 
 
+def max_word_duration(text: str) -> float:
+    """Upper bound (seconds) for how long one spoken word lasts: 0.35 s plus 0.1 s per letter."""
+    return 0.35 + 0.1 * len(normalize(text))
+
+
 def words_from_json(doc: dict, vad: bool) -> tuple[list[tuple], list[dict], str]:
     """Map whisper-cli -ojf JSON to (words, transcript, timing_method).
 
@@ -254,6 +259,10 @@ def words_from_json(doc: dict, vad: bool) -> tuple[list[tuple], list[dict], str]
                 continue
             a = s["offsets"]["from"] / 1000.0
             b = s["offsets"]["to"] / 1000.0
+            # The segment end is not the end of the word: whisper.cpp stretches it over the silence,
+            # music or sound effects up to the next speech (a "word" can last minutes), and a mute
+            # follows the word's end. Cap it at a plausible spoken length.
+            b = min(b, a + max_word_duration(text))
             probs = [float(t.get("p", 1.0)) for t in toks] or [1.0]
             _emit(words, a, max(b, a), text, min(probs))
             transcript.append({"start": round(a, 3), "end": round(b, 3), "text": text.strip()})

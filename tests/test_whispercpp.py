@@ -63,11 +63,21 @@ class TestJsonToWords(unittest.TestCase):
         words, transcript, method = whispercpp.words_from_json(VAD, vad=True)
         raw = [w[3] for w in words]
         self.assertEqual(raw, ["Oh", "my", "god,", "shit", "faced", "dumbass"])
-        self.assertEqual((words[0][0], words[0][1]), (7.47, 8.95))
+        # "Oh" is mapped to 7.47-8.95 but a word cannot last 1.5 s: the end is capped (0.35 s + 0.1 s/letter)
+        self.assertEqual(words[0][0], 7.47)
+        self.assertAlmostEqual(words[0][1], 7.47 + 0.55)
         self.assertEqual((words[2][0], words[2][1]), (9.11, 9.50))
         self.assertAlmostEqual(words[2][4], 0.7)
         self.assertAlmostEqual(words[3][4], 0.5)
         self.assertIn("ml 1", method)
+
+    def test_word_end_stretched_over_silence_is_capped(self):
+        doc = {"transcription": [{"offsets": {"from": 3128870, "to": 3248120}, "text": " Fucking",
+                                  "tokens": [{"text": " Fucking", "p": 0.9, "offsets": {"from": 0, "to": 1}}]}]}
+        words, _, _ = whispercpp.words_from_json(doc, vad=True)
+        self.assertEqual(len(words), 1)
+        self.assertAlmostEqual(words[0][0], 3128.87)
+        self.assertAlmostEqual(words[0][1] - words[0][0], 0.35 + 0.1 * len("fucking"))
 
     def test_matching_unchanged(self):
         wl = WordList.load()
