@@ -708,6 +708,60 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         cues, _ = subclean.clean_cues([{"start": 0.0, "end": 1.0, "text": text}], [seg], wl, st)
         return {"style": st, "input": text, "text": cues[0]["text"] if cues else ""}
 
+    @app.post("/api/review/{video_id}/segments/{seg_id}/split")
+    def api_split_segment(video_id: str, seg_id: str) -> dict[str, Any]:
+        """Split a joined language segment (a run of dense swearing) back into its individual words."""
+        item = _require_video(video_id)
+        rp = review.review_path_for(item["path"], cfg.review_dir)
+        if not rp.exists():
+            raise HTTPException(status_code=404, detail="No review file")
+        doc = read_json(rp)
+        try:
+            new = review.split_run(doc, seg_id)
+        except KeyError:
+            raise HTTPException(status_code=404, detail=f"No segment {seg_id}")
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        if doc.get("status") == "approved":
+            doc["status"], doc["approved_at"], doc["approved_by"] = "pending_review", None, None
+        review.save(rp, doc)
+        return {"video": index.enrich(item, jobs), "review": doc, "new": [s["id"] for s in new]}
+
+    _clean_sub_cache: dict = {}
+
+    @app.get("/api/review/{video_id}/subtitles/clean")
+    def api_clean_subtitles(video_id: str, style: str | None = None) -> dict[str, Any]:
+        """The clean subtitles as the render will write them, on the ORIGINAL timeline (no cuts
+        applied): "cues" is the full clean track, "forced" the lines that long mutes (runs, whole-line
+        mutes) silence, which the clean edition carries as a forced track. For the review player's
+        subtitle overlay."""
+        from . import subtitles as subs_mod
+        from .wordlist import WordList
+        item = _require_video(video_id)
+        video = Path(item["path"])
+        rp = review.review_path_for(video, cfg.review_dir)
+        doc = read_json(rp) if rp.exists() else None
+        key = (str(video), video.stat().st_mtime if video.exists() else 0)
+        if key not in _clean_sub_cache:  # reading embedded tracks scans the whole file: keep it
+            _clean_sub_cache.clear()
+            _clean_sub_cache[key] = subs_mod.collect_sources(video)
+        srcs, skipped = _clean_sub_cache[key]
+        srcs = [dict(x) for x in srcs]
+        st = subclean.style_for(doc, style)
+        tiers = ((doc or {}).get("analysis") or {}).get("tiers")
+        try:
+            wl = WordList.load(wordlist_path(None), tiers)
+        except (OSError, SystemExit):
+            wl = None
+        out, _sk = subs_mod.process_sources(video, [], wl, True, segments=(doc or {}).get("segments", []),
+                                            style=st, sources=(srcs, skipped))
+        full = [x for x in out if not x.get("forced")]
+        forced = [x for x in out if x.get("generated")]
+        main = full[0] if full else None
+        return {"style": st, "origin": main["origin"] if main else None,
+                "cues": main["cues"] if main else [], "forced": forced[0]["cues"] if forced else [],
+                "forced_min_mute_s": subs_mod.FORCED_MIN_MUTE}
+
     @app.post("/api/review/{video_id}/approve")
     def api_approve_review(video_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
         item = _require_video(video_id)

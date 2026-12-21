@@ -885,7 +885,10 @@ function rvRenderPanel() {
       '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
     "</div>" +
     '<div class="rv-p-row"><div class="rv-acts" style="flex:1 1 220px;">' + btns + "</div>" +
-      '<button class="sm" data-p="replay">Replay</button><button class="sm danger" data-p="del">Delete</button></div>' +
+      '<button class="sm" data-p="replay">Replay</button>' +
+      (s.parts && s.parts.length > 1 ? '<button class="sm" data-p="split" title="One segment per listed word, each with this action">Split into words (' + s.parts.length + ")</button>" : "") +
+      '<button class="sm danger" data-p="del">Delete</button></div>' +
+    (s.line_text ? '<div class="subtext" style="margin:0;word-break:normal;">Line: \u201c' + esc(String(s.line_text).replace(/\n/g, " / ")) + "\u201d</div>" : "") +
     (s.action === "cut" ? rvCardHtml(s) : "");
   rvPanelTimes(s);
   rvFillSubPreview(s);
@@ -1133,6 +1136,34 @@ function rvDeleteSelected() {
   rvRenderAll();
   rvApplyPreview(RvPlayer.currentMovieTime, true);
   rvOfferUndo("Segment deleted");
+}
+
+// A joined language segment (a run of dense swearing, or overlapping word mutes) lists its words in
+// "parts"; splitting replaces it by one segment per word with the same action (as review.split_run).
+function rvSplitSelected() {
+  const s = rvSelSeg();
+  if (!s || !s.parts || s.parts.length < 2) return;
+  rvSnapshot();
+  let n = 0;
+  for (const x of currentReview.segments) { const k = parseInt(String(x.id || "s0").slice(1), 10); if (k > n) n = k; }
+  const add = s.parts.map(function(p) {
+    n += 1;
+    const d = { id: "s" + String(n).padStart(4, "0"), start: Number(p.start), end: Number(p.end), action: s.action,
+      suggested_action: "mute", category: s.category || "profanity", confidence: p.confidence != null ? p.confidence : s.confidence,
+      reason: (p.tier || "?") + ' language: "' + (p.label || "") + '"' + (p.timing_note ? "; " + p.timing_note : ""),
+      label: p.label, tier: p.tier, source: p.source || s.source, split_from: s.id, reviewed: false };
+    ["timing", "timing_note", "word_start", "word_end", "line_mute"].forEach(function(k) { if (p[k] != null) d[k] = p[k]; });
+    if (s.line_text) d.line_text = s.line_text;
+    return d;
+  });
+  currentReview.segments = currentReview.segments.filter(function(x) { return x !== s; }).concat(add);
+  rvIndex();
+  rv.sel = add[0].id;
+  rvSetWindow(add[0]);
+  rvMarkDirty();
+  rvRenderAll();
+  rvApplyPreview(RvPlayer.currentMovieTime, true);
+  rvOfferUndo("Split into " + add.length + " words");
 }
 
 function toggleAddSegForm() {
@@ -1580,6 +1611,7 @@ function rvKey(ev) {
     else if (b.dataset.n) { const p = b.dataset.n.split(":"); rvNudge(p[0], Number(p[1])); }
     else if (b.dataset.p === "replay") rvPlaySeg(s.id);
     else if (b.dataset.p === "del") rvDeleteSelected();
+    else if (b.dataset.p === "split") rvSplitSelected();
     else if (b.dataset.p === "summary") rvWriteSummary(s);
     else if (b.dataset.p === "subauto") rvSetSubText(s, null);
   });
