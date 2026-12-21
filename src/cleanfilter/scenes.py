@@ -370,14 +370,26 @@ def _frame_filter(info: dict, size: int = IMAGE_SIZE, crop: tuple[int, int, int,
     return vf
 
 
-def _decode_chunk(video: Path, vf: str, start: float, end: float, size: int) -> tuple[list[float], np.ndarray]:
+def _container_start(video: Path) -> float:
+    """Container start_time in seconds (a Blu-ray .m2ts starts at 600 s). `-copyts` keeps it in
+    the frame times, so it has to be subtracted to get times on the film's own timeline."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "json",
+                              str(video)], check=True, capture_output=True, text=True).stdout
+        return float((json.loads(out).get("format") or {}).get("start_time") or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _decode_chunk(video: Path, vf: str, start: float, end: float, size: int,
+                  t0: float = 0.0) -> tuple[list[float], np.ndarray]:
     seek = ["-ss", f"{max(0.0, start - 0.05):.3f}"] if start > 0 else []
     cmd = ["ffmpeg", "-nostdin", "-v", "info", "-skip_frame", "nokey", *seek, "-copyts", "-i", str(video),
            "-map", "0:v:0", "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     if end:
-        cmd[cmd.index("-i") + 2:cmd.index("-i") + 2] = ["-to", f"{end:.3f}"]
+        cmd[cmd.index("-i") + 2:cmd.index("-i") + 2] = ["-to", f"{end + t0:.3f}"]  # output option: compared with the copied (offset) timestamps
     p = subprocess.run(cmd, capture_output=True)
-    pts = [float(x) for x in re.findall(rb"pts_time:\s*([0-9.]+)", p.stderr)]
+    pts = [float(x) - t0 for x in re.findall(rb"pts_time:\s*([0-9.]+)", p.stderr)]
     fr = np.frombuffer(p.stdout, np.uint8)
     n = len(fr) // (size * size * 3)
     fr = fr[: n * size * size * 3].reshape(n, size, size, 3)
@@ -398,12 +410,13 @@ def iter_keyframe_chunks(video: Path, duration: float, workers: int = 0, size: i
     if crop == "auto":
         crop = detect_crop(video, duration, info)
     vf = _frame_filter(info, size, crop)
+    t0 = _container_start(video)
     workers = workers or max(1, min(8, (os.cpu_count() or 2) // 2))
     edges = list(np.arange(0.0, duration, chunk_s)) + [duration + 1.0]
     jobs = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
     last = -1.0
     with ThreadPoolExecutor(workers) as ex:
-        for (a, b), (pts, fr) in zip(jobs, ex.map(lambda ab: _decode_chunk(video, vf, ab[0], ab[1], size), jobs)):
+        for (a, b), (pts, fr) in zip(jobs, ex.map(lambda ab: _decode_chunk(video, vf, ab[0], ab[1], size, t0), jobs)):
             keep = [i for i, t in enumerate(pts) if a - 1e-3 <= t < b - 1e-3 and t > last + 1e-3]
             if keep:
                 last = pts[keep[-1]]
