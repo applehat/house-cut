@@ -91,20 +91,29 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   move to the next, **Left**/**Backspace** for the previous, **Right** to skip, **Space** to
   play or pause, **R** to replay and **Esc** to leave the queue. The same choices are buttons on
   touch screens. Progress ("12 / 40 reviewed") is shown in the queue bar.
-- **Bulk actions.** The *Bulk actions* panel can mute all words of a tier (strong, moderate,
-  blasphemy...), mute all crude sentences, blur or cut all of a visual category, *Accept all high-confidence (90%+)*
-  and *Reset to suggested*.
-- **List views and filters.** Switch the list between **By time** and **By word** (all
-  occurrences of a word together, with one-click mute or keep for the whole group). Chips filter
-  by category and tier, and *Unreviewed only* hides what you have already decided.
-- **Detection thumbnails and viewer.** Nudity and sex-scene segments show thumbnails (with the
-  detected boxes drawn on nudity detections). Tap a thumbnail to open the full-screen viewer: zoom, toggle
-  the boxes, step through detections (**Left**/**Right**, **Up**/**Down** to change segment)
-  and decide with **B**, **C** or **K**; deciding moves on to the next detection.
-- **Unconfirmed detections.** Nudity hits seen in too few neighbouring frames (see
-  [Nudity](#what-each-step-does)), weaker sex-scene blocks and low-scoring crude sentences
-  arrive as *unconfirmed* with the action *keep*. They are hidden by default; *Show unconfirmed detections (n)* reveals them so
-  you can promote any that are real.
+- **Filters.** The chips at the top of the list pick the kind of content: *Language*, *Nudity*,
+  *Sex scenes*, *Crude sentences* or *Manual* (only kinds this film has). Under *Language* you can
+  narrow to a word tier (*Strong*, *Moderate*, *Blasphemy*, *Mild*; a word in two tiers counts under
+  both) and switch between **By time** and **By word** (all occurrences of a word together, with
+  one-click mute or keep for the whole group). Every chip's number is the number of rows it shows.
+  *Unreviewed only* hides what you have already marked reviewed.
+- **Likely and less certain.** Everything in the list is a suggestion from a detector. When a
+  detector is unsure (a nudity hit seen in too few neighbouring frames, see
+  [Nudity](#what-each-step-does); a weak sex-scene block; a crude sentence below the mute
+  threshold) the item comes in as *keep* and is shown **faded, with a "less certain" tag**, in
+  its place in the list, together with why it was flagged ("seen in 2 of 18 nearby frames").
+  Nothing is hidden: pick blur, cut or mute on any of them that is real. When a kind has both,
+  *Likely* and *Less certain* chips split it. The review queue skips less certain items that are
+  still at *keep*.
+- **Bulk actions.** The *Bulk actions* panel follows the filters: per tier under Language
+  ("Mute all strong"), and per kind for the others ("Blur all likely nudity", "Cut all sex scenes";
+  "likely" leaves the less certain ones alone). With a kind picked it shows only that kind's
+  actions. *Accept everything scoring 90% or more* marks those items reviewed without changing
+  them; *Reset to suggested* puts back what the detector suggested.
+- **Detection thumbnails.** Nudity and sex-scene items show a thumbnail (with the detected boxes
+  drawn on nudity detections). Tap it to see that frame larger in a popup over the page; tap
+  anywhere or press **Esc** to close it. The page stays where it was, and you decide on the row
+  itself.
 - **Check mutes.** Listens to the clean audio of the saved review and lists listed words that can still be
   recognised (see [What each step does](#what-each-step-does)). Each row jumps to that time; **Widen** and
   **Add mute** fix it in one click. *Muting on surround tracks* (under the title) chooses, per film, between
@@ -508,8 +517,8 @@ A single frame is weak evidence, so each hit is **confirmed** before it is trust
 moments around it are re-sampled densely (`--confirm-fps`, default 12 fps) and the hit counts
 only if the same class shows up in at least `--confirm-min-frames` (default 5) consecutive
 dense frames with a consistent box, tolerating `--confirm-max-gap` (default 2) misses.
-Hits that fail are not discarded: they stay in the review as *unconfirmed* with the action
-*keep*, hidden until you choose to show them. The confirmed blur boxes are grown by 25 %
+Hits that fail are not discarded: they stay in the review with the action *keep*
+(`"confirmed": false` in the review file) and the review screen shows them faded as *less certain*. The confirmed blur boxes are grown by 25 %
 on each side (`--box-margin`) so the blur covers the whole area. Per-class confirmation
 thresholds can be set with `--class-thresholds` (the default raises exposed male genitalia
 to 0.55 because that class produces the most false alarms; `none` removes the overrides).
@@ -613,8 +622,8 @@ line is scored by a local text model, Detoxify
 on first use). Before scoring, listed swear words are softened with the clean map
 ("ass" → "butt"), so a plain swear word does not count as sexual; "butt" alone is fine.
 Lines scoring 0.5 or more become `crude sentence` segments that mute the whole line; lines
-between 0.25 and 0.5 are added as review-only suggestions (hidden behind "Show unconfirmed
-detections"). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
+between 0.25 and 0.5 are added as review-only *keep* suggestions (shown as *less certain* on the
+review screen). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
 obvious lines well but misses euphemisms, so keep reviewing.
 
 ## Cuts and bridge cards
