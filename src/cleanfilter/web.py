@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import mimetypes
 import os
 import subprocess
@@ -63,6 +64,107 @@ class WebSettings:
         if mode == "separate-dir":
             return self.output_dir or (config_dir() / "output")
         return None
+
+
+# ------------------------------------------------------------------ Browser playback helpers
+# Containers/codecs that mainstream browsers (Chrome, Firefox, Safari, Edge) play natively.
+_BROWSER_CONTAINERS = {
+    ".mp4": {"video": {"h264", "av1", "vp9"}, "audio": {"aac", "mp3", "opus", "flac", None}},
+    ".m4v": {"video": {"h264"}, "audio": {"aac", "mp3", None}},
+    ".webm": {"video": {"vp8", "vp9", "av1"}, "audio": {"opus", "vorbis", None}},
+}
+
+
+def _probe_streams(path: Path) -> dict[str, Any]:
+    try:
+        res = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type,codec_name:format=duration,format_name", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=60,
+        )
+        data = json.loads(res.stdout or "{}")
+    except Exception:
+        data = {}
+    video = audio = None
+    for st in data.get("streams", []):
+        if st.get("codec_type") == "video" and video is None:
+            video = st.get("codec_name")
+        elif st.get("codec_type") == "audio" and audio is None:
+            audio = st.get("codec_name")
+    try:
+        duration = float(data.get("format", {}).get("duration") or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    return {"video_codec": video, "audio_codec": audio, "duration": duration,
+            "format": data.get("format", {}).get("format_name")}
+
+
+def _browser_playable(path: Path, probe: dict[str, Any]) -> tuple[bool, str]:
+    rules = _BROWSER_CONTAINERS.get(path.suffix.lower())
+    if not rules:
+        return False, f"{path.suffix.lower() or 'this'} container is not supported by browsers"
+    if probe.get("video_codec") not in rules["video"]:
+        return False, f"video codec {probe.get('video_codec') or 'unknown'} is not supported by browsers"
+    if probe.get("audio_codec") not in rules["audio"]:
+        return False, f"audio codec {probe.get('audio_codec')} is not supported by browsers"
+    return True, "playable"
+
+
+def _writable_dir(candidates: list[Path]) -> Path:
+    for d in candidates:
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            probe = d / f".write_test_{os.getpid()}"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink()
+            return d
+        except OSError:
+            continue
+    d = Path(tempfile.gettempdir()) / "cleanfilter-cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+_BOX_COLORS = {  # BGR
+    "EXPOSED": (60, 60, 239),
+    "COVERED": (13, 160, 229),
+}
+
+
+def _draw_boxes(img_path: Path, boxes: list[list[Any]]) -> None:
+    """Draw normalised [x1, y1, x2, y2, class, score] boxes onto a JPEG in place (OpenCV)."""
+    try:
+        import cv2
+    except Exception:
+        return
+    img = cv2.imread(str(img_path))
+    if img is None:
+        return
+    h, w = img.shape[:2]
+    thick = max(2, w // 160)
+    for b in boxes:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in b[:4])
+        except (TypeError, ValueError):
+            continue
+        cls = str(b[4]) if len(b) > 4 else ""
+        score = b[5] if len(b) > 5 else None
+        color = (168, 85, 247)
+        for key, col in _BOX_COLORS.items():
+            if key in cls:
+                color = col
+        px1, py1 = int(max(0.0, min(1.0, x1)) * w), int(max(0.0, min(1.0, y1)) * h)
+        px2, py2 = int(max(0.0, min(1.0, x2)) * w), int(max(0.0, min(1.0, y2)) * h)
+        cv2.rectangle(img, (px1, py1), (px2, py2), color, thick)
+        label = cls.replace("_", " ").title()
+        if isinstance(score, (int, float)):
+            label += f" {float(score):.2f}"
+        if label.strip():
+            fs = max(0.35, w / 800)
+            (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, fs, 1)
+            ly = py1 - 4 if py1 - th - 6 > 0 else py1 + th + 6
+            cv2.rectangle(img, (px1, ly - th - 4), (px1 + tw + 6, ly + 3), color, -1)
+            cv2.putText(img, label, (px1 + 3, ly), cv2.FONT_HERSHEY_SIMPLEX, fs, (255, 255, 255), 1, cv2.LINE_AA)
+    cv2.imwrite(str(img_path), img, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
 
 
 def _video_id(path: Path) -> str:
@@ -491,6 +593,170 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 "Cache-Control": "public, max-age=3600",
             },
         )
+
+    # ---------------------------------------------------------- Review UI support
+    frame_dir = _writable_dir([config_dir() / "cache" / "frames", cfg.preview_dir / "frames"])
+    proxy_dir = _writable_dir([config_dir() / "cache" / "proxy", cfg.preview_dir / "proxy"])
+    frame_lock = threading.Lock()
+    proxy_locks: dict[str, threading.Lock] = {}
+    proxy_locks_guard = threading.Lock()
+    media_info_cache: dict[tuple[str, int], dict[str, Any]] = {}
+
+    def _media_probe(video_id: str, item: dict[str, Any]) -> dict[str, Any]:
+        key = (video_id, int(item["mtime"]))
+        if key not in media_info_cache:
+            media_info_cache[key] = _probe_streams(item["path"])
+        return media_info_cache[key]
+
+    @app.get("/api/reviews/pending")
+    def api_reviews_pending() -> dict[str, Any]:
+        """Titles whose review JSON is waiting for approval, with counts by action and category."""
+        index.ensure_scanned()
+        with index._lock:
+            items = [dict(index._by_id[v]) for v in index._ordered_ids if v in index._by_id]
+        out = []
+        for it in items:
+            rp = review.review_path_for(it["path"], cfg.review_dir)
+            if not rp.exists():
+                continue
+            try:
+                doc = read_json(rp)
+            except Exception:
+                continue
+            if doc.get("status", "pending_review") != "pending_review":
+                continue
+            segs = doc.get("segments", []) or []
+            cats: dict[str, int] = {}
+            tiers: dict[str, int] = {}
+            for s in segs:
+                c = s.get("category") or "manual"
+                cats[c] = cats.get(c, 0) + 1
+                if s.get("tier"):
+                    tiers[s["tier"]] = tiers.get(s["tier"], 0) + 1
+            out.append({
+                "id": it["id"],
+                "name": it["name"],
+                "filename": it["filename"],
+                "rel_path": it["rel_path"],
+                "library": it["library"],
+                "duration": (doc.get("video") or {}).get("duration"),
+                "updated_at": doc.get("updated_at"),
+                "created_at": doc.get("created_at"),
+                "segment_counts": _segment_counts(doc),
+                "category_counts": cats,
+                "tier_counts": tiers,
+                "has_clean_edition": index.enrich(it, jobs)["has_clean_edition"],
+            })
+        out.sort(key=lambda x: (x.get("updated_at") or ""), reverse=True)
+        return {"total": len(out), "items": out}
+
+    @app.get("/api/media/{video_id}/info")
+    def api_media_info(video_id: str) -> dict[str, Any]:
+        """Container/codec info and whether a browser can play the original directly."""
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        probe = _media_probe(video_id, item)
+        ok, why = _browser_playable(p, probe)
+        proxy = proxy_dir / f"{video_id}_{item['mtime']}.mp4"
+        mime, _ = mimetypes.guess_type(str(p))
+        return {
+            "filename": p.name,
+            "container": p.suffix.lower().lstrip("."),
+            "mime": mime,
+            "video_codec": probe.get("video_codec"),
+            "audio_codec": probe.get("audio_codec"),
+            "duration": probe.get("duration"),
+            "browser_playable": ok,
+            "reason": why,
+            "proxy_ready": proxy.exists(),
+            "stream_url": f"/api/media/{video_id}/stream",
+            "proxy_url": f"/api/media/{video_id}/proxy",
+        }
+
+    def _proxy_lock(key: str) -> threading.Lock:
+        with proxy_locks_guard:
+            return proxy_locks.setdefault(key, threading.Lock())
+
+    @app.get("/api/media/{video_id}/proxy")
+    @app.post("/api/media/{video_id}/proxy")
+    def api_media_proxy(video_id: str):
+        """Browser-playable H.264/AAC MP4 copy of the original (cached). Serves the original when it is
+        already playable. POST (or ?prepare=1) only builds the cache and returns JSON status."""
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        probe = _media_probe(video_id, item)
+        ok, _why = _browser_playable(p, probe)
+        if ok:
+            mime, _ = mimetypes.guess_type(str(p))
+            return FileResponse(p, media_type=mime or "video/mp4")
+        out = proxy_dir / f"{video_id}_{item['mtime']}.mp4"
+        if not out.exists():
+            with _proxy_lock(out.name):
+                if not out.exists():
+                    tmp = proxy_dir / f".tmp_{os.getpid()}_{out.name}"
+                    cmd = [
+                        "ffmpeg", "-hide_banner", "-v", "error", "-y", "-i", str(p),
+                        "-map", "0:v:0", "-map", "0:a:0?",
+                        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+                        "-vf", "scale='min(1280,iw)':-2", "-pix_fmt", "yuv420p",
+                        "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+                        "-movflags", "+faststart", str(tmp),
+                    ]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
+                    if res.returncode != 0 or not tmp.exists():
+                        tmp.unlink(missing_ok=True)
+                        raise HTTPException(status_code=500, detail=(
+                            "Browser preview conversion failed: " + (res.stderr or "ffmpeg error").strip()[:300]))
+                    tmp.replace(out)
+        return FileResponse(out, media_type="video/mp4")
+
+    @app.get("/api/media/{video_id}/frame")
+    def api_media_frame(
+        video_id: str,
+        t: float = Query(default=0.0, ge=0.0),
+        w: int = Query(default=320, ge=64, le=1280),
+        segment: str | None = Query(default=None),
+        boxes: bool = Query(default=True),
+    ) -> FileResponse:
+        """JPEG frame at time t (original timeline), optionally with a segment's detected boxes drawn."""
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        draw: list[list[Any]] = []
+        if segment and boxes:
+            rp = review.review_path_for(p, cfg.review_dir)
+            if rp.exists():
+                try:
+                    doc = read_json(rp)
+                except Exception:
+                    doc = {}
+                seg = next((s for s in doc.get("segments", []) if s.get("id") == segment), None)
+                samples = (seg or {}).get("samples") or []
+                if samples:
+                    nearest = min(samples, key=lambda sm: abs(float(sm.get("t", 0)) - t))
+                    draw = [b for b in (nearest.get("boxes") or []) if isinstance(b, (list, tuple)) and len(b) >= 4]
+        box_key = hashlib.sha1(json.dumps(draw, sort_keys=True, default=str).encode()).hexdigest()[:10] if draw else "nobox"
+        out = frame_dir / f"{video_id}_{item['mtime']}_{t:.2f}_{w}_{box_key}.jpg"
+        if not out.exists():
+            with frame_lock:
+                if not out.exists():
+                    tmp = frame_dir / f".tmp_{os.getpid()}_{threading.get_ident()}_{out.name}"
+                    cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(p),
+                           "-frames:v", "1", "-vf", f"scale={w}:-2", "-q:v", "4", "-f", "image2", str(tmp)]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
+                    if (res.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0) and t > 0:
+                        # seeking past the end: fall back to the last decodable frame
+                        tmp.unlink(missing_ok=True)
+                        cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-sseof", "-1", "-i", str(p),
+                               "-vf", f"scale={w}:-2", "-q:v", "4", "-update", "1", "-f", "image2", str(tmp)]
+                        res = subprocess.run(cmd, capture_output=True, text=True)
+                    if res.returncode != 0 or not tmp.exists() or tmp.stat().st_size == 0:
+                        tmp.unlink(missing_ok=True)
+                        raise HTTPException(status_code=500, detail=(
+                            "Frame extraction failed: " + (res.stderr or "ffmpeg error").strip()[:300]))
+                    if draw:
+                        _draw_boxes(tmp, draw)
+                    tmp.replace(out)
+        return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/api/jobs")
     def api_list_jobs() -> dict[str, Any]:
