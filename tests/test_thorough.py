@@ -115,5 +115,24 @@ class DetectThoroughTests(unittest.TestCase):
         self.assertEqual(r["thorough"]["skipped"], "no centre channel")
 
 
+
+class CliFlagTests(unittest.TestCase):
+    def parse(self, *argv):
+        from cleanfilter import cli
+        return cli.build_parser().parse_args(list(argv))
+
+    def test_thorough_is_tristate(self):
+        self.assertIsNone(self.parse("analyze", "v.mkv").thorough)
+        self.assertTrue(self.parse("analyze", "v.mkv", "--thorough").thorough)
+        self.assertFalse(self.parse("analyze", "v.mkv", "--no-thorough").thorough)
+        self.assertIsNone(self.parse("detect-profanity", "v.mkv").thorough)
+
+    def test_render_and_verify_flags(self):
+        a = self.parse("render", "v.mkv", "--verify-fix", "--mute-mode", "centre", "--centre-threshold", "-9")
+        self.assertEqual((a.verify_fix, a.mute_mode, a.centre_threshold, a.verify_rounds), (True, "centre", -9.0, 3))
+        b = self.parse("verify", "v.mkv", "--fix", "--verify-rounds", "2")
+        self.assertEqual((b.fix, b.verify_rounds), (True, 2))
+
+
 if __name__ == "__main__":
     unittest.main()

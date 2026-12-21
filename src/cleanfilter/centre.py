@@ -44,12 +44,28 @@ def level_db(x: np.ndarray) -> float:
     return float(20 * np.log10(np.sqrt(np.mean(np.square(x))) + 1e-9)) if x.size else -120.0
 
 
-def window_levels(win: np.ndarray, centre: int, lfe: int | None) -> dict:
-    """Level of the centre channel, of the other full-range channels together, and their ratio (dB)."""
+def downmix_weights(layout: str | None, n: int) -> list[float]:
+    """Stereo downmix gain of each channel (ITU style: centre at -3 dB, surrounds at -6 dB, no LFE)."""
+    names = media.CHANNELS.get(layout or "", "").split() or [""] * n
+    w = {"FL": 1.0, "FR": 1.0, "FC": 0.7071, "LFE": 0.0}
+    return [w.get(x, 0.5) for x in names]
+
+
+def window_levels(win: np.ndarray, centre: int, lfe: int | None, weights: list[float] | None = None) -> dict:
+    """Level of the centre channel, of the other full-range channels together, and their ratio (dB).
+    With `weights` also the estimated level of the stereo downmix (`mix_db`) and of the downmix without
+    the centre channel (`bed_db`: what is left when only the centre is silenced)."""
     cols = [k for k in range(win.shape[1]) if k != centre and k != lfe]
     c = level_db(win[:, centre])
     o = level_db(win[:, cols]) if cols else -120.0
-    return {"centre_db": round(c, 1), "others_db": round(o, 1), "ratio_db": round(o - c, 1)}
+    out = {"centre_db": round(c, 1), "others_db": round(o, 1), "ratio_db": round(o - c, 1)}
+    if weights:
+        p = np.mean(np.square(win), axis=0)  # power per channel (channels treated as uncorrelated)
+        mix = float(np.sum([weights[k] ** 2 * p[k] for k in range(win.shape[1])]))
+        bed = mix - weights[centre] ** 2 * float(p[centre])
+        db = lambda x: round(float(10 * np.log10(max(x, 1e-12))), 1)  # noqa: E731
+        out.update({"mix_db": db(mix), "bed_db": db(bed)})
+    return out
 
 
 def others_mono(win: np.ndarray, centre: int, lfe: int | None) -> np.ndarray:
@@ -82,6 +98,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     if lay.get("centre") is None:
         return {"others": [], "skipped": "no centre channel"}
     centre, lfe, nch = lay["centre"], _lfe_index(lay.get("ffmpeg_layout")), lay["channels"]
+    wts = downmix_weights(lay.get("ffmpeg_layout"), nch)
     marked: list[dict] = []
     windows: list[tuple[dict, np.ndarray, dict]] = []
     memo = memo if memo is not None else {}   # (start, end) -> why it needs the other channels, or None
@@ -92,7 +109,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
         win = read_window(video, stream, a, b - a, nch)
         if win.shape[0] < 16:
             continue
-        lv = window_levels(win, centre, lfe)
+        lv = window_levels(win, centre, lfe, wts)
         windows.append((m, win, lv))
         if lv["others_db"] < SILENT_DB and lv["centre_db"] < SILENT_DB:
             continue
@@ -136,7 +153,10 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     stats = ({"median": round(float(np.median(ratios)), 1), "p90": round(float(np.percentile(ratios, 90)), 1),
               "max": round(float(max(ratios)), 1)} if ratios else {})
     return {"others": marked, "segments": len(mutes), "level": n_level, "heard": n_heard, "forced": n_forced,
-            "transcribed": did_transcribe, "threshold_db": threshold_db, "ratio_db": stats}
+            "transcribed": did_transcribe, "threshold_db": threshold_db, "ratio_db": stats,
+            "windows": [dict(start=float(m["start"]), end=float(m["end"]), **lv,
+                             others=any(abs(x["start"] - float(m["start"])) < 1e-6 for x in marked))
+                        for m, _w, lv in windows]}
 
 
 def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log) -> set[int]:

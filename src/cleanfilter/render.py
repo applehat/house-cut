@@ -116,7 +116,7 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
         pl = centre_mod.plan(video, ai, mutes, lay=lay, threshold_db=threshold_db, forced=forced, log=log,
                              memo=memo if memo is not None and ai == 0 else None)
         others[ai] = pl["others"]
-        notes[ai] = {k: v for k, v in pl.items() if k != "others"}
+        notes[ai] = {k: v for k, v in pl.items() if k not in ("others", "windows")}
         print(f"[centre] stream {ai}: {len(pl['others'])} of {len(mutes)} mutes also silence the "
               f"other channels ({pl['level']} by level, {pl['heard']} heard there, "
               f"{pl['forced']} set by hand)", file=log, flush=True)
