@@ -492,7 +492,9 @@ class TestRenderSynthetic(unittest.TestCase):
             self.assertTrue(any(abs(e - t) < 0.025 for t in clicks), f"no click near {e:.3f}: {clicks}")
 
     def test_subtitles_after_card(self):
-        srt = self.out.with_suffix(".srt").read_text(encoding="utf-8")
+        # subtitles are embedded (no sidecar by default): read the full clean track back
+        srt = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.out), "-map", "0:s:0", "-f", "srt", "-"],
+                             capture_output=True, text=True, check=True).stdout.replace("\r", "")
         cuts = self.res["cuts"]
         shift = (cuts[0]["end"] - cuts[0]["start"]) - cuts[0]["card_s"] + (cuts[1]["end"] - cuts[1]["start"])
         for orig, text in ((21.0, "after"), (23.0, "What the *****?"), (25.0, "[...]")):
