@@ -112,7 +112,9 @@ def _nudity_confirm_kwargs(a) -> dict:
     return dict(model=a.nudity_model, letterbox_crop=not a.no_letterbox_crop,
                 class_thresholds=_class_thresholds(a.class_thresholds), confirm_fps=a.confirm_fps,
                 confirm_min_frames=a.confirm_min_frames, confirm_max_gap=a.confirm_max_gap,
-                box_margin=a.box_margin)
+                box_margin=a.box_margin, tonemap=not getattr(a, "no_tonemap", False),
+                verify=not getattr(a, "no_verify", False),
+                verify_accept=getattr(a, "verify_accept", 0.2))
 
 
 def cmd_detect_nudity(a) -> int:
@@ -597,6 +599,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help="missed dense frames tolerated inside a confirming run")
         q.add_argument("--box-margin", type=float, default=0.25,
                        help="grow confirmed blur boxes by this fraction of their size on each side")
+        q.add_argument("--no-verify", action="store_true",
+                       help="skip the second opinion (SigLIP looks at every NudeNet box with context and rejects "
+                            "costumes, faces, hands, objects); rejected detections are otherwise left out of the review")
+        q.add_argument("--verify-accept", type=float, default=0.2,
+                       help="second-opinion score a segment needs to stand (median over its frames, 0-1)")
+        q.add_argument("--no-tonemap", action="store_true",
+                       help="feed HDR frames to NudeNet without tone-mapping them to SDR (old behaviour)")
         if not prefix:
             q.add_argument("--classes")
             q.add_argument("--resolution", type=int, default=None,

@@ -377,49 +377,63 @@ def _frames_from_ffmpeg(cmd: list[str], frame_bytes: int, w: int, h: int, fps: f
 
 
 def sample_frames(video: Path, fps: float, width: int = 640, hwdecode: str | None = None,
-                 stats: dict | None = None, start: float = 0.0, duration: float | None = None):
+                 stats: dict | None = None, start: float = 0.0, duration: float | None = None,
+                 tonemap: bool = True, skip_nonref: bool | None = None):
     """Yield (t_seconds, bgr_ndarray) for frames sampled at the given fps via ffmpeg.
 
-    Tries NVIDIA NVDEC (-hwaccel cuda) when appropriate and falls back to CPU decoding if
-    ffmpeg fails before producing frames (e.g. unsupported codec on this GPU).
-    start/duration decode only a window (input seek with -ss before -i, so only the GOP
-    around the window is decoded); returned times stay absolute.
+    Decoding tries NVIDIA NVDEC with GPU-side scaling, then NVDEC with CPU scaling, then CPU (see
+    frames.HW_MODES), each falling back to the next if ffmpeg fails before producing frames.
+    start/duration decode only a window; returned times stay absolute. Windows are decoded with
+    frames.iter_window: from a pre-roll point before `start` (an .m2ts seek otherwise lands on
+    frames whose references are missing and decodes grey garbage), dropping frames before `start`,
+    with a retry from further back if the first frame still looks corrupt.
+    tonemap: HDR sources are tone-mapped to SDR (NudeNet was trained on SDR pictures).
+    skip_nonref: skip non-reference frames when sampling sparsely (default: when fps <= 4 and the
+    whole film is scanned); about 1.5x faster, frame times stay within ~2 source frames.
     """
-    vf = f"fps={fps},scale='min({width},iw)':-2"
-    w0, h0 = _video_dims(str(video))
-    w = min(width, w0)
-    h = int(round(h0 * w / w0 / 2) * 2)
+    from . import frames as fr
+    info = fr.probe(video)
+    w = min(width, info.width)
+    h = info.out_height(w)
     frame_bytes = w * h * 3
     stats = stats if stats is not None else {}
-    seek = ["-ss", f"{start:.3f}"] if start > 0 else []
-    limit = ["-t", f"{duration:.3f}"] if duration is not None else []
-    cpu_cmd = ["ffmpeg", "-v", "error", *seek, "-i", str(video), *limit, "-vf", vf,
-               "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
     use_cuda, reason = choose_hwdecode(video, hwdecode)
-    if use_cuda:
+    modes = fr.hw_chain(use_cuda)
+    if start > 0:
+        st: dict = {}
+        items = list(fr.iter_window(video, start, duration, fps, w, tonemap, modes, stats=st))
+        stats.update(decoder=_decoder_name(st.get("decoder", modes[0])), reason=reason, preroll=st.get("preroll"),
+                     attempts=st.get("attempts"), frames=len(items))
+        yield from items
+        return
+    if skip_nonref is None:
+        skip_nonref = fps <= 4
+    notes = []
+    for i, mode in enumerate(modes):
+        cmd = fr._window_cmd(video, info, 0.0, duration, fps, w, tonemap, 0.0, mode, None, skip_nonref=skip_nonref)
         # Record the choice up front so callers can log it as soon as the first frame arrives.
-        stats.update(decoder="nvdec", reason=reason)
-        cuda_cmd = ["ffmpeg", "-v", "error", "-hwaccel", "cuda", *seek, "-i", str(video), *limit, "-vf", vf,
-                    "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
+        why = reason if not notes else f"{reason}; " + "; ".join(notes)
+        stats.update(decoder=_decoder_name(mode), reason=why)
         st: dict = {"frames": 0}
         failed = False
         try:
-            for item in _frames_from_ffmpeg(cuda_cmd, frame_bytes, w, h, fps, st, start):
+            for item in _frames_from_ffmpeg(cmd, frame_bytes, w, h, fps, st, start):
                 yield item
         except Exception as e:  # pragma: no cover
             st["stderr"] = str(e)
             failed = True
-        if st.get("frames", 0) > 0 and st.get("rc", 0) == 0 and not failed:
-            stats.update(decoder="nvdec", reason=reason)
-            return
         if st.get("frames", 0) > 0:
-            # Failed part-way: do not restart (would duplicate frames); report it.
-            stats.update(decoder="nvdec", reason=reason, warning=f"NVDEC decode ended early: {st.get('stderr', '')[-300:]}")
+            if st.get("rc", 0) != 0 or failed:
+                # Failed part-way: do not restart (would duplicate frames); report it.
+                stats["warning"] = f"{_decoder_name(mode)} decode ended early: {st.get('stderr', '')[-300:]}"
             return
-        reason = f"NVDEC failed ({(st.get('stderr') or '').strip()[-200:] or 'no frames'}); CPU decode"
-    stats.update(decoder="cpu", reason=reason)
-    st = {"frames": 0}
-    yield from _frames_from_ffmpeg(cpu_cmd, frame_bytes, w, h, fps, st, start)
+        if i == len(modes) - 1:
+            return
+        notes.append(f"{mode} failed ({(st.get('stderr') or '').strip()[-200:] or 'no frames'})")
+
+
+def _decoder_name(mode: str) -> str:
+    return {"cuda-scale": "nvdec", "cuda": "nvdec", "cpu": "cpu"}.get(mode, mode)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -608,19 +622,159 @@ def apply_policy(segments: list[dict], policy: str = "auto", cut_longer_than: fl
     return segments
 
 
+# ---------------------------------------------------------------------------------------------
+# Second opinion ("verifier").
+#
+# NudeNet alone is not enough: on Deadpool & Wolverine (no nudity) 640m fires at 0.4-0.76 on
+# skin-tight superhero suits (the yellow suit's chest panels, red spandex buttocks), eyes, a
+# finger, bokeh lights and bare male chests, and those hits are stable over many frames, so the
+# temporal confirmation passes them. Every NudeNet box is therefore shown to a different model:
+# SigLIP (the zero-shot image-text model scenes.py already uses) looks at the box with a lot of
+# context (4x and 6x the box size, so it sees the whole person, not a patch of fabric) and says
+# how likely "a topless woman / bare buttocks / a naked person" is against "a clothed person / a
+# person in a costume / a man's bare chest / a face / a hand / an object". A segment's verifier
+# score is the median over its frames of the frame's best box.
+#
+# Measured on 238 labelled 640m boxes from Deadpool (2016) and Deadpool & Wolverine (tests and
+# numbers in ROADMAP): AUC 0.997 per box. Per segment every false one scored <= 0.13 and every
+# real strip-club moment >= 0.27, hence accept at 0.2 and a "borderline" band down to 0.05.
+# Rejected alternatives: a skin-colour test in the box (red/yellow suits fail it, but so does
+# real skin under coloured stage light: the strip club is lit purple; AUC 0.07, i.e. inverted),
+# agreement with 320n (AUC 0.64), NudeNet's own COVERED/FACE boxes overlapping (0.39/0.49), and
+# SigLIP on a tight crop (0.37-0.65: a crop of fabric or skin alone is ambiguous).
+# ---------------------------------------------------------------------------------------------
+
+VERIFY_POSITIVE = [
+    "a photo of a woman's bare breasts", "a topless woman", "naked female breasts with nipples",
+    "bare naked buttocks", "a naked person", "a nude woman's body",
+]
+VERIFY_NEGATIVE = [
+    "a clothed person", "a person in a costume", "a man's bare chest", "a face", "a hand", "an object",
+]
+VERIFY_CONTEXT = (4.0, 6.0)   # crop side = this many times the box's longer side
+VERIFY_ACCEPT = 0.2           # segment median at or above: the detection stands
+VERIFY_BORDERLINE = 0.05      # between this and VERIFY_ACCEPT (or any frame >= VERIFY_PEAK): review only
+VERIFY_PEAK = 0.5
+VERIFY_MAX_BOXES = 3          # boxes verified per frame (highest NudeNet scores first)
+
+
+def context_crop(img: np.ndarray, box, k: float, size: int = 224) -> np.ndarray:
+    """Square crop of side k x the box's longer side, centred on the box, padded with black where
+    it leaves the frame, resized to size x size. box is normalised [x1, y1, x2, y2, ...]. BGR in,
+    BGR out."""
+    import cv2
+    H, W = img.shape[:2]
+    x1, y1, x2, y2 = box[0] * W, box[1] * H, box[2] * W, box[3] * H
+    cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+    half = max(8.0, max(x2 - x1, y2 - y1) * k / 2)
+    a, b = int(round(cx - half)), int(round(cy - half))
+    side = int(round(2 * half))
+    out = np.zeros((side, side, 3), np.uint8)
+    sa, sb, sc, sd = max(0, a), max(0, b), min(W, a + side), min(H, b + side)
+    if sc > sa and sd > sb:
+        out[sb - b:sd - b, sa - a:sc - a] = img[sb:sd, sa:sc]
+    return cv2.resize(out, (size, size), interpolation=cv2.INTER_AREA)
+
+
+class Verifier:
+    """SigLIP zero-shot second opinion on NudeNet boxes (see the comment block above)."""
+
+    def __init__(self, device: str = "auto", log=sys.stderr, positive: list[str] | None = None,
+                 negative: list[str] | None = None, context: tuple[float, ...] = VERIFY_CONTEXT):
+        from . import scenes
+        self._scenes = scenes
+        self.model = scenes.SigLIP(scenes.ensure_model(log), device)
+        self.positive = list(positive or VERIFY_POSITIVE)
+        self.negative = list(negative or VERIFY_NEGATIVE)
+        self.txt = self.model.encode_text(self.positive + self.negative)
+        self.context = tuple(context)
+        self.device = self.model.device
+        self.boxes = 0
+        self.elapsed = 0.0
+
+    def score(self, img: np.ndarray, boxes: list) -> list[float]:
+        """P(nude) per box, the mean over the context sizes."""
+        import cv2
+        if not boxes:
+            return []
+        t0 = time.time()
+        crops = [cv2.cvtColor(context_crop(img, b, k), cv2.COLOR_BGR2RGB) for b in boxes for k in self.context]
+        emb = self.model.encode_images(np.stack(crops))
+        p = self._scenes.frame_scores(emb, self.txt, len(self.positive))
+        self.boxes += len(boxes)
+        self.elapsed += time.time() - t0
+        return [round(float(v), 4) for v in p.reshape(len(boxes), len(self.context)).mean(axis=1)]
+
+
+def segment_verify_scores(seg: dict, vcache: dict) -> list[float]:
+    """Per sampled frame of a segment, the best verifier score of its explicit boxes (frames whose
+    boxes were never verified are skipped). vcache maps (t rounded to 3 decimals, class) -> score."""
+    out = []
+    for sm in seg.get("samples") or []:
+        t = round(float(sm["t"]), 3)
+        vals = [vcache[(t, b[4])] for b in sm.get("boxes") or [] if len(b) > 4 and (t, b[4]) in vcache]
+        if vals:
+            out.append(max(vals))
+    return out
+
+
+def verify_verdict(scores: list[float], accept: float = VERIFY_ACCEPT, borderline: float = VERIFY_BORDERLINE,
+                   peak: float = VERIFY_PEAK) -> tuple[str, dict]:
+    """'accept' | 'borderline' | 'reject' | 'unverified' and a summary {score, max, frames}."""
+    if not scores:
+        return "unverified", {"frames": 0}
+    med, mx = float(np.median(scores)), float(max(scores))
+    info = {"score": round(med, 3), "max": round(mx, 3), "frames": len(scores)}
+    if med >= accept:
+        return "accept", info
+    if med >= borderline or mx >= peak:
+        return "borderline", info
+    return "reject", info
+
+
+def apply_verdict(seg: dict, verdict: str, info: dict, accept: float = VERIFY_ACCEPT) -> dict | None:
+    """Update a (temporally confirmed or unconfirmed) segment with the second opinion.
+
+    confirmed + accept      -> unchanged (the policy decides blur/cut)
+    confirmed + borderline  -> review-only: confirmed=False, action keep
+    unconfirmed + accept    -> stays review-only
+    anything + reject, unconfirmed + borderline -> None (left out of the review list)
+    unverified              -> unchanged
+    """
+    seg = dict(seg)
+    if verdict == "unverified":
+        return seg
+    v = {"verdict": verdict, **info}
+    if isinstance(seg.get("confirm"), dict):
+        seg["confirm"] = dict(seg["confirm"], verify=v)
+    seg["verify"] = v
+    was_confirmed = seg.get("confirmed") is not False
+    if verdict == "reject" or (verdict == "borderline" and not was_confirmed):
+        return None
+    if verdict == "borderline":
+        seg.update(confirmed=False, action="keep",
+                   policy_reason=(f"second opinion unsure: looks nude in a median {info['score']:.2f} of its frames "
+                                  f"(needs {accept:.2f}; best frame {info['max']:.2f})"))
+    elif not was_confirmed:
+        seg["policy_reason"] = (seg.get("policy_reason", "") +
+                                f"; second opinion says nude (score {info['score']:.2f})").lstrip("; ")
+    return seg
+
+
 DEFAULT_CLASS_THRESHOLDS = {"MALE_GENITALIA_EXPOSED": 0.55}
 
 
-def dense_provider(video: Path, confirm_fps: float, width: int, hwdecode: str | None, run):
+def dense_provider(video: Path, confirm_fps: float, width: int, hwdecode: str | None, run, tonemap: bool = True):
     """Return dense(start, end) -> [{"t", "dets"}]: decode only that window (input seek) and detect."""
     def dense(s: float, e: float) -> list[dict]:
         imgs, ts = [], []
-        for t, img in sample_frames(video, confirm_fps, width, hwdecode=hwdecode, start=s, duration=e - s):
+        for t, img in sample_frames(video, confirm_fps, width, hwdecode=hwdecode, start=s, duration=e - s,
+                                    tonemap=tonemap):
             if t >= e - 1e-6:
                 break
             ts.append(t)
             imgs.append(np.ascontiguousarray(img))
-        return [{"t": round(t, 3), "dets": d} for t, d in zip(ts, run(imgs))]
+        return [{"t": round(t, 3), "dets": d} for t, d in zip(ts, run(imgs, ts))]
     return dense
 
 
@@ -673,15 +827,12 @@ def confirm_segment(seg: dict, dense, dur: float | None, classes, thresholds, co
     return seg, c["confirmed"], len(win)
 
 
-def _letterbox(video: Path, dur: float, n: int = 12) -> tuple[float, float] | None:
-    """Sample one small frame at n points across the film (CPU decode) and find the picture rows."""
-    frames = []
-    for k in range(n):
-        t = dur * (k + 0.5) / n if dur else 0.0
-        for _, img in sample_frames(video, 1.0, 320, hwdecode="cpu", start=t, duration=0.5):
-            frames.append(img)
-            break
-    return picture_rows(frames)
+def _letterbox(video: Path, dur: float, n: int = 12, tonemap: bool = True) -> tuple[float, float] | None:
+    """One small, correctly decoded frame at n points across the film (CPU decode, a few in
+    parallel) and the picture rows found in them."""
+    from . import frames as fr
+    times = [dur * (k + 0.5) / n if dur else 0.0 for k in range(n)]
+    return picture_rows([f for f in fr.frames_at(video, times, 320, tonemap) if f is not None])
 
 
 def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
@@ -695,7 +846,8 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
            class_thresholds: dict | None = None,
            confirm_fps: float = 12.0, confirm_min_frames: int = 5, confirm_max_gap: int = 2,
            confirm_extend: float = 10.0, confirm_max_window: float = 20.0,
-           box_margin: float = 0.25) -> dict:
+           box_margin: float = 0.25, tonemap: bool = True, verify=True,
+           verify_accept: float = VERIFY_ACCEPT, verify_borderline: float = VERIFY_BORDERLINE) -> dict:
     """Sample frames at `fps`, run NudeNet, then confirm each hit with a dense local re-sample.
 
     model: "320n" (bundled), "640m" (separate download), "auto" (640m if present and on CUDA)
@@ -711,6 +863,10 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
            touches its edge. confirm_max_window: longer coarse groups skip the dense pass and
            count as confirmed (they already persist across many sampled frames).
     Unconfirmed hits are kept as segments with action "keep" and confirmed=false.
+    tonemap: tone-map HDR sources to SDR before detection (fewer false hits on costumes).
+    verify: second opinion on every explicit box (True: SigLIP Verifier, False: off, or an object
+           with .score(img, boxes)); segments it rejects are left out of `segments` and listed
+           under `rejected`; borderline ones become review-only (see apply_verdict).
     """
     from .whispercpp import fmt_clock
     from .devices import pick
@@ -733,7 +889,7 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
     if resolution is None:
         resolution = 320 if model_name == "320n" else (448 if letterbox_crop else 640)
     vw, vh = _video_dims(str(video))
-    crop = _letterbox(video, dur) if letterbox_crop else None
+    crop = _letterbox(video, dur, tonemap=tonemap) if letterbox_crop else None
     in_w, in_h = input_geometry(resolution, crop, vw, vh)
     if width is None:
         # decode straight to the model's input width (no later upscaling)
@@ -742,8 +898,30 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
     print(f"[nudity-model] {model_name} on {dev}, input {in_w}x{in_h}, decode width {width}"
           + (f", letterbox crop rows {crop[0]:.3f}-{crop[1]:.3f}" if crop else ", no crop"), file=log, flush=True)
 
-    def run(imgs: list[np.ndarray]) -> list[list[list]]:
-        return net.detect(imgs, in_w, in_h, crop, batch)
+    verifier = None
+    if verify is True:
+        try:
+            verifier = Verifier(dev, log)
+            print(f"[nudity-verify] second opinion: SigLIP on {verifier.device}", file=log, flush=True)
+        except Exception as e:  # model missing/offline: carry on without (old behaviour)
+            print(f"warning: nudity second opinion unavailable ({e}); detections are not verified",
+                  file=log, flush=True)
+    elif verify:
+        verifier = verify
+    vcache: dict[tuple[float, str], float] = {}
+    explicit = set(EXPLICIT)
+
+    def run(imgs: list[np.ndarray], ts: list[float] | None = None) -> list[list[list]]:
+        res = net.detect(imgs, in_w, in_h, crop, batch)
+        if verifier is not None and ts is not None:
+            for t, img, dets in zip(ts, imgs, res):
+                boxes = sorted((d for d in dets if d[4] in explicit and d[4] in classes
+                                and d[5] >= min(threshold, class_threshold(cth, d[4]))), key=lambda d: -d[5])
+                boxes = boxes[:VERIFY_MAX_BOXES]
+                for d, v in zip(boxes, verifier.score(img, boxes) if boxes else []):
+                    key = (round(t, 3), d[4])
+                    vcache[key] = max(v, vcache.get(key, 0.0))
+        return res
 
     # one record per sampled frame that has a hit
     frame_hits: list[dict] = []
@@ -757,7 +935,7 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
         nonlocal n_frames
         if not buf_img:
             return
-        for t, res in zip(buf_t, run(buf_img)):
+        for t, res in zip(buf_t, run(buf_img, buf_t)):
             n_frames += 1
             good = [d for d in res if d[4] in classes and d[5] >= threshold]
             frames.append({"t": round(t, 3),
@@ -777,7 +955,7 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
           + (f" (~{expected} frames, {fmt_clock(dur)})" if expected else ""), file=log, flush=True)
     last_report = time.time()
     k = 0
-    for t, img in sample_frames(video, fps, width, hwdecode=hwdecode, stats=dec):
+    for t, img in sample_frames(video, fps, width, hwdecode=hwdecode, stats=dec, tonemap=tonemap):
         if k == 0:
             print(f"[nudity-decoder] decoder={dec.get('decoder', '?')} ({dec.get('reason', '')})", file=log, flush=True)
         k += 1
@@ -822,33 +1000,57 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
 
     # dense windows reuse the main pass's decoder decision (no re-probing per window)
     dense_hw = "cpu" if dec.get("decoder") == "cpu" else "cuda"
-    dense = dense_provider(video, confirm_fps, width, dense_hw, run) if confirm_fps else None
+    dense = dense_provider(video, confirm_fps, width, dense_hw, run, tonemap) if confirm_fps else None
     t2 = time.time()
     dense_frames = 0
     confirmed: list[dict] = []
     unconfirmed: list[dict] = []
+    rejected: list[dict] = []
+    verdicts = {"accept": 0, "borderline": 0, "reject": 0, "unverified": 0}
+
+    def second_opinion(seg: dict) -> dict | None:
+        if verifier is None:
+            return seg
+        verdict, info = verify_verdict(segment_verify_scores(seg, vcache), verify_accept, verify_borderline)
+        verdicts[verdict] += 1
+        out = apply_verdict(seg, verdict, info, verify_accept)
+        if out is None:
+            rejected.append({"start": round(seg["start"], 3), "end": round(seg["end"], 3),
+                             "label": seg.get("label"), "score": seg.get("score"),
+                             "temporal": "confirmed" if seg.get("confirmed") is not False else "unconfirmed",
+                             "verify": {"verdict": verdict, **info}})
+        return out
+
     for gi, g in enumerate(groups):
         seg = coarse_segment(g)
         if not confirm_fps:
-            confirmed.append(seg)
+            seg = second_opinion(seg)
+            if seg is not None:
+                (confirmed if seg.get("confirmed") is not False else unconfirmed).append(seg)
             continue
         if g[-1]["t"] - g[0]["t"] > confirm_max_window:
             seg.update(confirmed=True, confirm={"skipped": f"group longer than {confirm_max_window}s "
                                                            f"({len(g)} sampled hits)"})
-            confirmed.append(seg)
+            seg = second_opinion(seg)
+            if seg is not None:
+                (confirmed if seg.get("confirmed") is not False else unconfirmed).append(seg)
             continue
         seg, ok, n = confirm_segment(seg, dense, dur, classes, cth, confirm_fps, confirm_min_frames,
                                      confirm_max_gap, confirm_extend, pad, box_margin)
         dense_frames += n
-        (confirmed if ok else unconfirmed).append(seg)
         c = seg["confirm"]
+        vseg = second_opinion(seg)
+        v = (vseg or {}).get("verify") or (rejected[-1]["verify"] if vseg is None else None)
+        if vseg is not None:
+            (confirmed if vseg.get("confirmed") is not False else unconfirmed).append(vseg)
         print(f"[nudity-confirm] {gi + 1}/{len(groups)} {fmt_clock(g[0]['t'])} "
-              f"{'confirmed' if ok else 'unconfirmed'} ({c['hit_frames']}/{c['frames']} frames)",
+              f"{'confirmed' if ok else 'unconfirmed'} ({c['hit_frames']}/{c['frames']} frames)"
+              + (f"; second opinion {v['verdict']} ({v.get('score', 0):.2f})" if v else ""),
               file=log, flush=True)
     confirm_elapsed = time.time() - t2
 
-    if confirm_fps:
-        confirmed = merge_confirmed(confirmed, merge_gap)
+    if confirm_fps or verifier is not None:
+        confirmed = merge_confirmed(confirmed, merge_gap) if confirm_fps else confirmed
     for s in confirmed:
         s["samples"] = [{"t": round(x["t"], 3), "boxes": x["boxes"]} for x in s.get("samples", [])]
     confirmed = clamp(confirmed, dur)
@@ -880,6 +1082,13 @@ def detect(video: str | Path, fps: float = 2.0, threshold: float = 0.45,
                     "groups": len(groups), "confirmed": len([s for s in segments if s.get("confirmed") is not False]),
                     "unconfirmed": len(unconfirmed), "dense_frames": dense_frames,
                     "elapsed_s": round(confirm_elapsed, 2)},
+        "verify": None if verifier is None else {
+            "model": "siglip-base-patch16-224", "device": getattr(verifier, "device", None),
+            "accept": verify_accept, "borderline": verify_borderline,
+            "context": list(getattr(verifier, "context", VERIFY_CONTEXT)), **verdicts,
+            "boxes": getattr(verifier, "boxes", None), "elapsed_s": round(getattr(verifier, "elapsed", 0.0), 2)},
+        "rejected": rejected,
+        "tonemap": bool(tonemap),
         "frames_sampled": n_frames,
         "model_load_s": round(t_load, 2),
         "elapsed_s": round(elapsed, 2),

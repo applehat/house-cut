@@ -223,7 +223,7 @@ class DetectPipelineTests(unittest.TestCase):
                 return [[0.1, 0.1, 0.3, 0.3, MG, 0.6]]
             return []
 
-        def fake_frames(video, fps, width=640, hwdecode=None, stats=None, start=0.0, duration=None):
+        def fake_frames(video, fps, width=640, hwdecode=None, stats=None, start=0.0, duration=None, tonemap=True):
             if stats is not None:
                 stats.update(decoder="cpu", reason="test")
             end = 100.0 if duration is None else start + duration
@@ -260,6 +260,7 @@ class DetectPipelineTests(unittest.TestCase):
                 mock.patch.object(nudity.media, "duration", return_value=100.0), \
                 mock.patch.object(nudity.subprocess, "run", return_value=probe), \
                 mock.patch("cleanfilter.devices.pick", return_value="cpu"):
+            kw.setdefault("verify", False)
             return nudity.detect("movie.mkv", fps=2.0, letterbox_crop=False, log=__import__("io").StringIO(), **kw)
 
     def test_blip_kept_unconfirmed_and_real_hit_confirmed(self):
