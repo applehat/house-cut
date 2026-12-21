@@ -452,5 +452,116 @@ class TestRenderSynthetic(unittest.TestCase):
         self.assertNotIn("fuck", srt)
 
 
+
+def _x265_ok() -> bool:
+    if not _ffmpeg_ok():
+        return False
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True)
+    return "libx265" in r.stdout
+
+
+@unittest.skipUnless(_x265_ok(), "ffmpeg with libx265 not available")
+class TestBlurKeepsHdr(unittest.TestCase):
+    """The blur route must keep bit depth, colour tags and HDR side data like the cut-only route."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.td = tempfile.TemporaryDirectory()
+        d = Path(cls.td.name)
+        cls.video = d / "hdr.mkv"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24000/1001:d=6",
+             "-f", "lavfi", "-i", "sine=d=6", "-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast",
+             "-x265-params", "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+                             "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
+                             "max-cll=1000,400",
+             "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+             "-c:a", "aac", str(cls.video)], check=True)
+        from cleanfilter.render import render
+        segs = [{"id": "c", "start": 1.0, "end": 2.0, "action": "cut", "category": "nudity"}]
+        blur = {"id": "b", "start": 3.0, "end": 5.0, "action": "blur", "category": "nudity",
+                "samples": [{"t": 3.0, "boxes": [[0.3, 0.3, 0.7, 0.7, "X", 0.9]]}]}
+        cls.out, cls.res = {}, {}
+        for name, ss in (("cut", segs), ("blur", segs + [blur])):
+            rv = d / f"{name}.cleanfilter.json"
+            rv.write_text(json.dumps({"schema": "cleanfilter-review", "version": 1, "status": "approved",
+                                      "video": {"name": "hdr.mkv"}, "segments": ss}), encoding="utf-8")
+            cls.out[name] = d / f"out_{name}.mkv"
+            cls.res[name] = render(cls.video, rv, out=cls.out[name], encoder="software", force=True,
+                                   subtitles=False, log=open(os.devnull, "w"))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.td.cleanup()
+
+    def _info(self, path):
+        st = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=pix_fmt,color_primaries,color_transfer,color_space,color_range", "-of", "json", str(path)],
+            capture_output=True, text=True).stdout)["streams"][0]
+        fr = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+             "-show_entries", "frame=pix_fmt:frame_side_data", "-of", "json", str(path)],
+            capture_output=True, text=True).stdout)["frames"][0]
+        side = {sd.get("side_data_type"): {k: v for k, v in sd.items() if k != "side_data_type"}
+                for sd in fr.get("side_data_list", []) if "SEI" not in sd.get("side_data_type", "")}
+        return st, side
+
+    def _y(self, path, n):
+        import numpy as np
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:v:0", "-vf",
+                              f"select=eq(n\\,{n}),extractplanes=y", "-frames:v", "1", "-pix_fmt", "gray10le",
+                              "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+        return np.frombuffer(raw, np.uint16).reshape(360, 640).astype(float)
+
+    def test_same_signalling_as_cut_route(self):
+        cut_st, cut_side = self._info(self.out["cut"])
+        blur_st, blur_side = self._info(self.out["blur"])
+        self.assertEqual(blur_st["pix_fmt"], "yuv420p10le")
+        self.assertEqual(blur_st, cut_st)
+        self.assertEqual(blur_side, cut_side)
+        src_st, src_side = self._info(self.video)
+        self.assertEqual({k: blur_st.get(k) for k in ("color_primaries", "color_transfer", "color_space")},
+                         {k: src_st.get(k) for k in ("color_primaries", "color_transfer", "color_space")})
+
+    def test_blur_only_where_asked(self):
+        import numpy as np
+        fps = 24000 / 1001
+        # both renders have the same cuts; they may differ only by the blur (source 3-5 s)
+        cuts = [cutplan.Cut(c["start"], c["end"], c["treatment"]) for c in self.res["blur"]["cuts"]]
+        self.assertEqual([c.as_dict()["start"] for c in cuts], [c["start"] for c in self.res["cut"]["cuts"]])
+        for c in cuts:
+            c.frame = 1 / fps
+        centre, corner = (slice(130, 230), slice(250, 390)), (slice(300, 350), slice(10, 90))  # corner: flat red bar
+        n_clear = int(cutplan.map_time(5.6, cuts) * fps)
+        a, b = self._y(self.out["cut"], n_clear), self._y(self.out["blur"], n_clear)
+        # (not bit-identical: the encoder references nearby blurred frames; 10-bit code values)
+        self.assertLess(np.abs(a - b).mean(), 5.0)
+        n_blur = int(cutplan.map_time(4.0, cuts) * fps)
+        a, b = self._y(self.out["cut"], n_blur), self._y(self.out["blur"], n_blur)
+        self.assertGreater(np.abs(a[centre] - b[centre]).mean(), 20.0)
+        self.assertLess(np.abs(a[corner] - b[corner]).mean(), 5.0)
+        self.assertGreater(b.max(), 255)  # still 10-bit code values
+
+
+class TestBlurMask(unittest.TestCase):
+    def test_mask_and_filter(self):
+        from cleanfilter import blur
+        plan = blur.BlurPlan([{"start": 1, "end": 2, "samples": [{"t": 1, "boxes": [[0.25, 0.25, 0.75, 0.75, "X", 1]]}]},
+                              {"start": 5, "end": 6}], margin=0)
+        mw, mh = blur.mask_size(3840, 2160)
+        self.assertEqual((mw, mh), (480, 270))
+        self.assertIsNone(blur.mask_frame(plan, 0.5, mw, mh))
+        m = blur.mask_frame(plan, 1.5, mw, mh)
+        self.assertEqual(m[mh // 2, mw // 2], 255)
+        self.assertEqual(m[2, 2], 0)
+        self.assertTrue((blur.mask_frame(plan, 5.5, mw, mh) == 255).all())
+        f = blur.segment_filter(plan.segs[0], 3840, 2160, "gaussian", 1.0, 0)
+        self.assertIn("gblur=sigma=", f)
+        self.assertIn("between(t,1.000,2.000)", f)
+        self.assertIn("pixelize", blur.segment_filter(plan.segs[0], 3840, 2160, "pixelate", 1.0, 0))
+        self.assertIn("boxblur", blur.segment_filter(plan.segs[1], 3840, 2160, "box", 1.0, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

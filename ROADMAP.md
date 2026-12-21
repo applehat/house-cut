@@ -111,7 +111,8 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
     | Qwen3-1.7B, SmolLM2-1.7B (Apache-2.0), Gemma-3-1B (Gemma terms) | generic or invented plots ("escape the prison") | | 3-5 |
 
     1-2B models are not good enough; Qwen3-4B is the smallest that names the right people. In a short excerpt (little dialogue before the cut) even Qwen3-4B guessed names wrongly ("Vanessa and the Defender"), so the card stays a draft the reviewer checks. The prompt gets the film title, character names heard nearby (SDH speaker labels and repeated capitalised words), 4 lines before, the lines inside and 3 after; sound tags and listed words are stripped first; answers with sexual/nudity words or listed words are rejected (plain card instead).
-  - Left: `obscure` treatment; a smarter name source (Plex cast metadata) for better cards; chapters are still dropped on cut renders (could be remapped with `cutplan.map_time`); cards are not added as subtitle cues; the blur path (OpenCV pipe) is 8-bit as before.
+  - Left: `obscure` treatment; a smarter name source (Plex cast metadata) for better cards; chapters are still dropped on cut renders (could be remapped with `cutplan.map_time`); cards are not added as subtitle cues.
+- **HDR on the blur route: done.** FFmpeg blurs the decoded frames (gblur/boxblur/pixelize per segment, enabled only inside it) and overlays them through a soft mask streamed from Python (480 px wide gray, one per frame). The blur render keeps 10-bit, BT.2020/PQ tags and mastering-display metadata identical to the cut-only route (checked on Deadpool excerpt 2 with ffprobe; an unblurred 4K frame is 54 dB PSNR on 10-bit luma against the source, i.e. encode loss only; `test_cutplan.TestBlurKeepsHdr` compares both routes on a synthetic HDR10 clip with MaxCLL). It is also faster (89 s instead of 142 s for the 140 s excerpt), since 4K frames no longer pass through Python. The whole stream is still re-encoded (no smart-render of only the blurred spans); Dolby Vision RPU/EL and HDR10+ are dropped.
 - **Alternatives:**
   - Trim: cut only the explicit seconds and blur the lead-in and lead-out.
   - Obscure: full-frame heavy blur or dim, keeping the dialogue audio.
@@ -153,7 +154,7 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
 - Whisper can miss shouted lines over music. The subtitle cross-check adds them back at confidence 0.4.
 - Timing from subtitles alone is estimated.
 - Cuts drop chapters, and image-based subtitles can't be retimed.
-- Renders with blur (the OpenCV frame pipe) are 8-bit and lose HDR colour tags; cut-only and mute-only renders keep them.
+- Cut and blur renders re-encode the whole video and drop Dolby Vision layers and HDR10+ metadata (the HDR10 base and mastering metadata are kept). A Dolby Vision profile 5 file has no HDR10 base and would render with wrong colours.
 - Bridge-card summaries are drafts from a 4B model; names and details can be wrong.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
 - All audio tracks are processed the same way.

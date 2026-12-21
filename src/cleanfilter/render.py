@@ -17,6 +17,7 @@ then embedded in the output MKV and written as sidecars named like the edition.
 from __future__ import annotations
 
 import json
+import math
 import re
 import shlex
 import subprocess
@@ -28,7 +29,14 @@ from pathlib import Path
 import numpy as np
 
 from . import cutplan, encoders, media
+from . import blur as blur_mod
 from .blur import BlurPlan
+
+# source pixel format -> (format with alpha for the blurred layer, overlay format)
+_ALPHA_FMT = {"yuv420p": ("yuva420p", "yuv420"), "yuvj420p": ("yuva420p", "yuv420"),
+              "yuv420p10le": ("yuva420p10le", "yuv420p10"), "yuv422p": ("yuva422p", "yuv422"),
+              "yuv422p10le": ("yuva422p10le", "yuv422p10"), "yuv444p": ("yuva444p", "yuv444"),
+              "yuv444p10le": ("yuva444p10le", "yuv444p10")}
 from .edl import load_segments
 from .segments import merge
 from . import subtitles as subs_mod
@@ -148,7 +156,9 @@ def card_filter(cut: cutplan.Cut, vs: dict, fps: str, card_dir: Path, k: int) ->
 
 def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: bool, *,
           enc: dict, bleep: bool = False, bleep_freq: int = 1000, bleep_level: float = 0.25,
-          container: str = ".mkv", card_dir: Path | None = None, hard_cuts: bool = False) -> tuple[list[str], dict, dict]:
+          container: str = ".mkv", card_dir: Path | None = None, hard_cuts: bool = False,
+          blur_plan: BlurPlan | None = None, blur_method: str = "gaussian", blur_strength: float = 1.0,
+          blur_margin: float = 0.15) -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
 
     cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
@@ -176,25 +186,35 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     fc: list[str] = []
 
     if blur:
-        # input 0: raw frames from our OpenCV pass (every frame, cut ranges included, so the
-        # pipe keeps the original timeline); input 1: original (audio)
+        # input 0: the original (decoded, blurred and encoded by ffmpeg itself, so bit depth,
+        # colour tags and HDR side data are kept as on the cut-only route); input 1: a small
+        # greyscale mask per frame from blur.mask_frame (every frame of the original timeline)
         w, h = int(vs["width"]), int(vs["height"])
-        cmd += ["-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{w}x{h}", "-r", fps, "-i", "-",
-                "-i", str(video)]
-        vin, ain = "0:v", "1"
-        pipe = {"width": w, "height": h, "fps": fps}
+        mw, mh = blur_mod.mask_size(w, h)
+        cmd += encoders.input_args(enc)
+        cmd += ["-i", str(video), "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{mw}x{mh}", "-r", fps, "-i", "-"]
+        ain = "0"
+        start = float(vs.get("start_time") or 0.0)
+        pix = vs.get("pix_fmt") or "yuv420p"
+        afmt, ofmt = _ALPHA_FMT.get(pix, ("yuva444p", "auto"))
+        depth = 10 if "10" in pix else 12 if "12" in pix else 8
+        gray = {8: "gray", 10: "gray10le", 12: "gray12le"}[depth]
+        segs = (blur_plan.segs if blur_plan is not None else [])
+        chain = ",".join(blur_mod.segment_filter(sg, w, h, blur_method, blur_strength, blur_margin) for sg in segs) or "null"
+        en = "+".join(f"between(t,{float(sg['start']):.3f},{float(sg['end']):.3f})" for sg in segs) or "0"
+        fc.append("[0:v:0]split[vbase][vbl0]")
+        fc.append(f"[vbl0]{chain},format={afmt}[vbl1]")
+        fc.append(f"[1:v]setpts=PTS+{start:.6f}/TB,scale={w}:{h}:flags=bilinear,format={gray}[vmask]")
+        fc.append("[vbl1][vmask]alphamerge[vbla]")
+        fc.append(f"[vbase][vbla]overlay=format={ofmt}:eof_action=pass:enable='{en}'[vblur]")
+        vin = "vblur"
+        pipe = {"width": w, "height": h, "fps": fps, "mask_w": mw, "mask_h": mh, "start": start, "dur": dur}
         notes["video"] = f"re-encode (region blur{', cuts' if cuts else ''}) with {enc['encoder']}"
     else:
         cmd += encoders.input_args(enc) if cuts else []
         cmd += ["-i", str(video)]
         vin, ain = "0:v:0", "0"
         notes["video"] = f"re-encode (frame-accurate cuts) with {enc['encoder']}" if cuts else "copy"
-
-    if blur:
-        cmd_pre = encoders.input_args(enc)
-        # vaapi device must precede inputs; simplest is to insert at start
-        if cmd_pre:
-            cmd = cmd[:6] + cmd_pre + cmd[6:]
 
     sine_idx = None
     if bleep and mute_needed:
@@ -330,7 +350,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         fc.append(src + ",".join(enc["pre_filters"]) + "[vhw]")
         vmap = "[vhw]"
     else:
-        vmap = "[vout]" if cuts else vin
+        vmap = "[vout]" if cuts else (f"[{vin}]" if blur else vin)
 
     if fc:
         cmd += ["-filter_complex", ";".join(fc)]
@@ -357,25 +377,21 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     return cmd, notes, pipe
 
 
-def _blur_pipe(video: Path, proc: subprocess.Popen, plan: BlurPlan, skips: list,
-               method: str, strength: float) -> int:
-    """Decode original frames, blur, write to encoder stdin. Frames inside cuts are written
-    unblurred (the encoder graph trims them away), so the pipe keeps the original timeline."""
-    import av
+def _mask_pipe(proc: subprocess.Popen, plan: BlurPlan, pipe: dict) -> int:
+    """Write one blur mask per frame of the original timeline to ffmpeg's stdin."""
+    fps = cutplan.parse_fps(pipe["fps"]) or 24.0
+    mw, mh, start = pipe["mask_w"], pipe["mask_h"], pipe["start"]
+    zero = bytes(mw * mh)
+    n_frames = int(math.ceil(pipe["dur"] * fps)) + int(math.ceil(2 * fps))  # a little extra; ffmpeg stops reading
     n = 0
-    ranges = [{"start": float(getattr(s, "start", None) if not isinstance(s, dict) else s["start"]),
-               "end": float(getattr(s, "end", None) if not isinstance(s, dict) else s["end"])} for s in skips]
-    with av.open(str(video)) as c:
-        st = c.streams.video[0]
-        tb = st.time_base
-        for frame in c.decode(st):
-            t = float(frame.pts * tb) if frame.pts is not None else float(frame.time or 0)
-            img = frame.to_ndarray(format="bgr24")
-            if plan.active and not (ranges and in_ranges(t, ranges)):
-                img = plan.apply(np.ascontiguousarray(img), t, method, strength)
-            proc.stdin.write(img.tobytes())
+    try:
+        for k in range(n_frames):
+            m = blur_mod.mask_frame(plan, start + k / fps, mw, mh)
+            proc.stdin.write(zero if m is None else m.tobytes())
             n += 1
-    proc.stdin.close()
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass  # ffmpeg finished (or failed; its exit code tells)
     return n
 
 
@@ -472,8 +488,11 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             tempfile.TemporaryDirectory(prefix="cleanfilter-cards-") as card_td:
         tdp = Path(td)
         tmp_video = tdp / f"main{ext}"
+        plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin) if blurs else None
         cmd, notes, pipe = build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
-                                 container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts)
+                                 container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
+                                 blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
+                                 blur_margin=blur_margin)
         notes.update(plan_info)
         pretty = "ffmpeg " + " ".join(shlex.quote(c) for c in cmd[1:])
         if dry_run:
@@ -482,16 +501,12 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         t0 = time.time()
         print(pretty, file=log)
         if blurs:
-            plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin)
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-            try:
-                frames = _blur_pipe(video, proc, plan, cuts, blur_method, blur_strength)
-            except BrokenPipeError:
-                frames = -1
+            frames = _mask_pipe(proc, plan, pipe)
             rc = proc.wait()
             if rc != 0:
                 raise SystemExit(f"ffmpeg failed with code {rc}")
-            notes["frames_written"] = frames
+            notes["mask_frames_written"] = frames
             if any(not s.get("samples") for s in blurs):
                 notes["blur_warning"] = "some blur segments had no boxes (e.g. from an .edl); those ranges were fully blurred"
         else:

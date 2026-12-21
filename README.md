@@ -463,8 +463,17 @@ experimental and always check its segments in review.
   (or a bleep mixed in).
 * cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded, with
   gentle joins or bridge cards (see [Cuts and bridge cards](#cuts-and-bridge-cards)).
-* blur: frames go through OpenCV; only the NudeNet boxes are blurred (Gaussian by
-  default, soft edges), interpolated between samples.
+* blur: only the NudeNet boxes are blurred (Gaussian by default, soft elliptical edges),
+  interpolated between samples. FFmpeg blurs the decoded frames itself; the app only streams
+  a small greyscale mask per frame (480 px wide, scaled up in FFmpeg) that says where. So a
+  blur render keeps the source's bit depth, colour signalling (BT.2020/PQ/HLG tags) and HDR10
+  mastering-display / content-light metadata exactly as a cut-only render does. The blur
+  strength of a segment follows its typical box size.
+* Re-encoding (cuts or blur): the whole video stream is re-encoded, not only the changed spans
+  (HEVC NVENC `-preset p5 -rc vbr -cq 21`, or libx265 `-crf 20 -preset medium`, H.264 libx264
+  `-crf 18`). Dolby Vision layers and HDR10+ dynamic metadata are dropped; a Dolby Vision
+  profile 7 or 8 film keeps its HDR10 base picture, but a profile 5 file (no HDR10 base) would
+  show wrong colours and should not be rendered.
 * Encoder auto-detect order: NVENC, then QSV, then VAAPI, then libx264/libx265.
   Each is tested with a tiny real encode first. If HEVC NVENC isn't available
   (some older cards), H.264 NVENC is used before falling back to the CPU.
