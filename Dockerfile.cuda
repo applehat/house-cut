@@ -35,7 +35,7 @@ ENV PYTHONUNBUFFERED=1 \
     NVIDIA_VISIBLE_DEVICES=all
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3 python3-venv ffmpeg libgomp1 \
+        python3 python3-venv ffmpeg libgomp1 fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH

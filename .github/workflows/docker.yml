@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng fonts-dejavu-core
       - name: Install Python dependencies
         run: pip install -r requirements.txt httpx
       - name: Build synthetic test clip

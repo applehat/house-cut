@@ -6,3 +6,5 @@ numpy>=1.24
 av>=12
 fastapi>=0.115
 uvicorn>=0.32
+# local summary model for bridge cards (tokenizers 1.x changed its API)
+tokenizers>=0.15,<1
