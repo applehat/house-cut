@@ -522,6 +522,7 @@
         <select id="rnOutputMode">
           <option value="same-folder">Same folder ({edition-Clean})</option>
           <option value="separate-dir">Separate output directory</option>
+          <option value="clean-library" id="rnLibOpt" disabled>Clean library (Title (Year)/Title (Year).mkv)</option>
         </select>
       </div>
       <div class="field">
@@ -554,6 +555,7 @@
     <label class="check-row"><input type="checkbox" id="rnBleep"> Use 1 kHz bleep instead of silence</label>
     <div class="field"><label for="rnMute">Muting on surround tracks</label>
       <select id="rnMute"><option value="">Film's setting (default: everything)</option><option value="centre">Dialogue channel (music and effects play on)</option><option value="all">Everything (all channels)</option></select></div>
+    <label class="check-row"><input type="checkbox" id="rnKeepAudio"> Keep soundtrack tracks in other languages (default: the main track first, plus aligned same-language tracks)</label>
     <label class="check-row"><input type="checkbox" id="rnVerify" checked> Check the muted audio afterwards (a few minutes; never blocks the output)</label>
     <label class="check-row"><input type="checkbox" id="rnVerifyFix"> Repair mutes first: widen mutes that leak a word, add mutes for words nobody listed</label>
     <label class="check-row"><input type="checkbox" id="rnOverwrite" checked> Overwrite existing Clean edition if present</label>
@@ -652,7 +654,7 @@ async function loadInfo() {
     pills.push('<span class="pill">Output: ' + esc(sysInfo.output_mode) + "</span>");
     if (sysInfo.plex_configured) pills.push('<span class="pill ok">Plex scan: ON</span>');
     document.getElementById("hwPills").innerHTML = pills.join("");
-    document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
+    setOutputModes();
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
     if (sysInfo.whisper_backend_default) document.getElementById("anBackend").value = sysInfo.whisper_backend_default;
     const envModel = sysInfo.whisper_model && sysInfo.whisper_model !== "small" ? sysInfo.whisper_model : null;
@@ -763,11 +765,19 @@ function openAnalyzeModal(videoId) {
   document.getElementById("analyzeModal").classList.add("open");
 }
 
+// the clean-library choice exists only when a clean library folder is configured on the server
+function setOutputModes() {
+  const opt = document.getElementById("rnLibOpt");
+  opt.disabled = !sysInfo.clean_library;
+  opt.textContent = sysInfo.clean_library ? "Clean library: " + sysInfo.clean_library + " (Title (Year)/Title (Year).mkv)" : "Clean library (not set: CLEANFILTER_CLEAN_LIBRARY)";
+  document.getElementById("rnOutputMode").value = sysInfo.output_mode === "clean-library" && !sysInfo.clean_library ? "same-folder" : (sysInfo.output_mode || "same-folder");
+}
+
 function openRenderModal(videoId) {
   modalVideoId = videoId;
   document.getElementById("renderTargetName").textContent = findVideoName(videoId);
   if (sysInfo) {
-    document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
+    setOutputModes();
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
   }
   document.getElementById("renderModal").classList.add("open");
@@ -815,6 +825,7 @@ async function submitRender() {
     output_mode: document.getElementById("rnOutputMode").value,
     overwrite: document.getElementById("rnOverwrite").checked,
     plex_scan: document.getElementById("rnPlex").checked,
+    keep_other_audio: document.getElementById("rnKeepAudio").checked,
     verify: document.getElementById("rnVerify").checked,
     verify_fix: document.getElementById("rnVerifyFix").checked,
     mute_mode: document.getElementById("rnMute").value || null,

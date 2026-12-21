@@ -51,6 +51,59 @@ def edition_output_path(video: Path, edition: str = "Clean", out_dir: Path | Non
     return (out_dir or video.parent) / f"{stem} {{edition-{edition}}}{ext}"
 
 
+_QUALITY_RE = re.compile(
+    r"(?i)[\s._-]*\b(remux|blu-?ray|bd-?rip|br-?rip|web-?dl|web-?rip|hdtv|dvd-?rip|uhd|2160p|1080p|1080i|720p|480p|"
+    r"x26[45]|h\.?26[45]|hevc|avc|hdr10\+?|dolby[ .]vision|atmos|truehd|dts(?:-?hd)?|ddp?[ .]?[257]\.[01]|proper|repack)\b.*$")
+_EPISODE_RE = re.compile(r"(?i)\bS\d{1,3}[ ._-]?E\d{1,3}(?:[ ._-]?E\d{1,3})*\b|\b\d{1,2}x\d{2}\b")
+_YEAR_TITLE_RE = re.compile(r"^(?P<t>.*?\(\d{4}\))")
+
+
+def plex_stem(video: Path) -> str:
+    """The Plex-style name of a file without quality tags: "Title (Year)" for a movie, "Show - S01E02 - Title"
+    for an episode. Release tags (Remux-2160p, [WEBDL-1080p], {edition-...}, x265 ...) are dropped."""
+    stem = EDITION_RE.sub("", video.stem)
+    stem = re.sub(r"\s*[\[{][^\]}]*[\]}]", "", stem).strip()
+    ep = _EPISODE_RE.search(stem)
+    if ep:
+        head, tail = stem[:ep.end()], _QUALITY_RE.sub("", stem[ep.end():])
+        stem = f"{head}{tail}"
+    else:
+        m = _YEAR_TITLE_RE.match(stem)
+        stem = m.group("t") if m else _QUALITY_RE.sub("", stem)
+    return stem.strip(" ._-") or video.stem
+
+
+def clean_library_path(video: Path, library_roots: list[Path], clean_root: Path, ext: str = ".mkv") -> Path:
+    """Where the clean edition goes in a separate clean library: the same title folder structure as the
+    original library, Plex naming, no edition tag.  Movie: <clean>/Title (Year)/Title (Year).mkv.
+    Episode: <clean>/Show/Season NN/Show - S01E02 - Title.mkv.  `library_roots` are the configured roots;
+    the original is never touched, and the result is always inside `clean_root`."""
+    video = Path(video)
+    rel_dirs: tuple[str, ...] = ()
+    best = None
+    for root in library_roots:
+        try:
+            rel = video.resolve().relative_to(Path(root).resolve())
+        except (ValueError, OSError):
+            continue
+        if best is None or len(rel.parts) < len(best.parts):
+            best = rel
+    if best is not None:
+        rel_dirs = best.parts[:-1]
+    stem = plex_stem(video)
+    if not _EPISODE_RE.search(video.stem):
+        # a movie: the title folder is "Title (Year)" (the original's folder if it has one), the file has the same name
+        folder = rel_dirs[-1] if rel_dirs else None
+        m = _YEAR_TITLE_RE.match(folder) if folder else None
+        if m:
+            stem = m.group("t")
+        rel_dirs = (stem,)
+    bad = re.compile(r'[<>:"|?*\\/]')
+    parts = [bad.sub("_", p) for p in rel_dirs if p not in ("", ".", "..")]
+    out = Path(clean_root).joinpath(*parts) / (bad.sub("_", stem) + ext)
+    return out
+
+
 def _audio_encoder(codec: str | None, container: str, j: int | None = None, channels: int = 2) -> list[str]:
     """Encoder options for an output audio stream (stream j, or all streams when j is None)."""
     sfx = "" if j is None else f":{j}"

@@ -28,3 +28,6 @@ NOTES.md
 
 # Windows GPU setup output (scripts/setup-windows-gpu.ps1)
 /tools/
+
+# audio-language cache written by the dev server / tests when no CLEANFILTER_CONFIG is set
+config/audio-languages.json

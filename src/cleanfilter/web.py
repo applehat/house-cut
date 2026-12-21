@@ -58,9 +58,23 @@ class WebSettings:
     output_dir: Path | None = field(default_factory=lambda: (
         Path(os.environ["CLEANFILTER_OUTPUT_DIR"]) if os.environ.get("CLEANFILTER_OUTPUT_DIR") else None
     ))
+    # a separate library root for clean editions (mode "clean-library"): Title (Year)/Title (Year).mkv inside it
+    clean_library: Path | None = field(default_factory=lambda: (
+        Path(os.environ["CLEANFILTER_CLEAN_LIBRARY"]) if os.environ.get("CLEANFILTER_CLEAN_LIBRARY") else None
+    ))
     edition: str = field(default_factory=lambda: os.environ.get("CLEANFILTER_EDITION") or "Clean")
     whisper_model: str = field(default_factory=lambda: os.environ.get("CLEANFILTER_WHISPER_MODEL") or "small")
     preview_dir: Path = field(default_factory=lambda: Path(tempfile.gettempdir()) / "cleanfilter-previews")
+
+    def target_path(self, video: Path, override_mode: str | None = None, ext: str = ".mkv") -> tuple[Path, Path | None]:
+        """(expected output file, --out-dir for the render or None) for the given output mode."""
+        mode = (override_mode or self.output_mode or "same-folder").strip().lower()
+        if mode == "clean-library":
+            if not self.clean_library:
+                raise ValueError("no clean library folder is configured (CLEANFILTER_CLEAN_LIBRARY)")
+            return render_mod.clean_library_path(video, self.libraries, self.clean_library, ext), None
+        d = self.effective_output_dir(mode)
+        return edition_output_path(video, self.edition, d, ext), d
 
     def effective_output_dir(self, override_mode: str | None = None) -> Path | None:
         mode = (override_mode or self.output_mode or "same-folder").strip().lower()
@@ -196,13 +210,13 @@ class LibraryIndex:
             return True
         if "{edition-" in p.name.lower():
             return True
-        out_dir = self.settings.output_dir
-        if out_dir:
-            try:
-                p.resolve().relative_to(out_dir.resolve())
-                return True
-            except ValueError:
-                pass
+        for out_dir in (self.settings.output_dir, self.settings.clean_library):
+            if out_dir:
+                try:
+                    p.resolve().relative_to(out_dir.resolve())
+                    return True      # clean editions are never listed as source films
+                except ValueError:
+                    pass
         return False
 
     def scan(self) -> None:
@@ -281,6 +295,8 @@ class LibraryIndex:
             except Exception:
                 review_status = "error"
 
+        lib_clean = (render_mod.clean_library_path(video, self.settings.libraries, self.settings.clean_library)
+                     if self.settings.clean_library else None)
         same_clean = edition_output_path(video, self.settings.edition, None)
         sep_dir = self.settings.effective_output_dir("separate-dir")
         sep_clean = edition_output_path(video, self.settings.edition, sep_dir) if sep_dir else None
@@ -289,6 +305,8 @@ class LibraryIndex:
             clean_path = str(same_clean)
         elif sep_clean and sep_clean.exists():
             clean_path = str(sep_clean)
+        elif lib_clean and lib_clean.exists():
+            clean_path = str(lib_clean)
 
         return {
             "id": item["id"],
@@ -374,7 +392,8 @@ class RenderRequest(BaseModel):
     verify: bool = True  # listen to the clean audio afterwards and report words still recognisable
     verify_fix: bool = False  # repair the review first (widen / add mutes) instead of only reporting
     mute_mode: str | None = None  # None = the film's setting (review), else "all" / "centre"
-    output_mode: str | None = None  # "same-folder" | "separate-dir"
+    output_mode: str | None = None  # "same-folder" | "separate-dir" | "clean-library"
+    keep_other_audio: bool = False  # keep soundtrack tracks in other languages (default: main track + aligned same-language tracks)
     overwrite: bool = True
     plex_scan: bool = True
 
@@ -489,6 +508,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "libraries": [str(p) for p in cfg.libraries],
             "output_mode": cfg.output_mode,
             "output_dir": str(cfg.effective_output_dir("separate-dir")) if cfg.output_dir else None,
+            "clean_library": str(cfg.clean_library) if cfg.clean_library else None,
             "edition": cfg.edition,
             "whisper_model": cfg.whisper_model,
             "whisper": whisper_status(),
@@ -1120,10 +1140,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if doc.get("status") != "approved":
             raise HTTPException(status_code=400, detail="Review file must be approved before rendering")
 
-        out_dir_path = cfg.effective_output_dir(body.output_mode)
+        omode = (body.output_mode or cfg.output_mode or "same-folder").strip().lower()
+        if omode not in ("same-folder", "separate-dir", "clean-library"):
+            raise HTTPException(status_code=400, detail=f"Invalid output mode: {omode!r}")
+        try:
+            expected, out_dir_path = cfg.target_path(video, omode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         if out_dir_path:
             out_dir_path.mkdir(parents=True, exist_ok=True)
-        expected = edition_output_path(video, cfg.edition, out_dir_path)
 
         cmd = [
             sys.executable, "-m", "cleanfilter", "render", str(video),
@@ -1133,8 +1158,12 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "--codec", body.codec,
             "--blur-method", body.blur_method,
         ]
-        if out_dir_path:
+        if omode == "clean-library":
+            cmd += ["--output", str(expected)]   # the render creates the title folder; the original is never touched
+        elif out_dir_path:
             cmd += ["--out-dir", str(out_dir_path)]
+        if body.keep_other_audio:
+            cmd.append("--keep-other-audio")
         if body.bleep:
             cmd.append("--bleep")
         if body.overwrite:

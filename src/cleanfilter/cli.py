@@ -523,6 +523,7 @@ def cmd_serve(a) -> int:
         work_dir=Path(a.work_dir) if a.work_dir else WebSettings().work_dir,
         output_mode=a.output_mode or WebSettings().output_mode,
         output_dir=Path(a.out_dir) if a.out_dir else WebSettings().output_dir,
+        clean_library=Path(a.clean_library) if a.clean_library else WebSettings().clean_library,
         edition=a.edition or WebSettings().edition,
     )
     app = create_app(settings)
@@ -777,7 +778,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--library", action="append", help="library root path (repeatable; default: $CLEANFILTER_LIBRARIES or /data)")
     q.add_argument("--review-dir", help="directory for .cleanfilter.json review files")
     q.add_argument("--work-dir", help="directory for temporary/work files")
-    q.add_argument("--output-mode", choices=["same-folder", "separate-dir"], help="where Clean editions are written")
+    q.add_argument("--output-mode", choices=["same-folder", "separate-dir", "clean-library"], help="where Clean editions are written")
+    q.add_argument("--clean-library", help="root of a separate clean library (output mode clean-library): Title (Year)/Title (Year).mkv inside it; default $CLEANFILTER_CLEAN_LIBRARY")
     q.add_argument("--out-dir", help="output directory when --output-mode separate-dir is used")
     q.add_argument("--edition", help="Plex edition name (default: Clean)")
     q.set_defaults(func=cmd_serve)
