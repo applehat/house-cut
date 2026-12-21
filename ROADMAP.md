@@ -45,7 +45,16 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
 - Deadpool (2016), 1:48, scenes on: 48 min total (server: 83 min). Profanity 307 s (server 1067 s), nudity 2246 s with CPU decoding (server 3365 s), scenes 205 s (server 358 s). Same nudity result (10 confirmed / 28 unconfirmed); both real sex-scene cuts found; the 67:23 false cut is review-only/absent.
 - Auto hardware decode now tries NVDEC for HEVC/VP9 on Turing+ and AV1 on Ampere+ (Maxwell still uses the CPU).
 - The analysis picks the main English audio track (`media.pick_audio_stream`) instead of stream 0; word ends from whisper.cpp VAD segments are capped (a segment end used to stretch over minutes of silence and became a 2-minute mute).
-- Multi-pass transcription and centre-channel muting were measured on Deadpool (2016): see `docs/multipass-report.md`. Not built: a centre-channel second pass is the cheapest worthwhile option; a post-render verification pass is recommended.
+- Multi-pass transcription and centre-channel muting were measured on Deadpool (2016): see `docs/multipass-report.md`.
+
+### Thorough analysis, mute check and centre-aware muting (built, December 2026)
+Built from the measurements above; numbers in `docs/multipass-report.md` ("What was built").
+- **`--thorough`**: second transcription of the centre channel of a surround track, unioned with the main pass, segments carry `source` (`whisper`, `centre`, `subtitles`, `verify`, `check`). On by default when transcription runs on a GPU (+~2 min a film), off on CPU; `--no-thorough` / the Analyze and Auto selectors override it. Stereo and mono skip it with a log line.
+- **Padding 0.08 s / 0.40 s** (was 0.08 / 0.12). End padding is what matters; capping it at the next word was tried and is worse.
+- **`verify`** command, job kind and **Check mutes** panel; `--verify` after a render (stored in the render job, never blocks), `--verify-fix` repairs the review first (up to 3 rounds). Words under *keep* are not reported.
+- **Centre-aware muting** (`render --mute-mode centre`, per film in the review, per render in the dialog): centre channel always, other channels where level vs the centre is above -12 dB, where a channel-group transcription hears a listed word, or where the segment is marked `mute_all`. Stereo and centre-less tracks are muted fully.
+- **Not verified:** nobody has listened to the audio. The ten clips in `cleanfilter-devlib/listen/` exist so the owner can; the verification pass only knows what Whisper can recognise, not what a person can understand.
+- **Later options:** Demucs vocal separation as an optional third pass for the highest recall (about +12 min a film, about 2.5 GB of dependencies, one false-positive cluster in 126 hits; measured in the report, deliberately not added); keeping the AAC/AC3 re-encode of a TrueHD track at higher quality or in the source codec; a Jobs-list link from a render's check result to the review's Check mutes list.
 
 ## Unfinished code
 - None. The browser-playback helpers that were on `wip/review-ui-playback` were reused for the review redesign (`_probe_streams` / `_browser_playable` in `web.py`, `/api/media/{id}/info`).
@@ -165,5 +174,6 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
 - Cut and blur renders re-encode the whole video and drop Dolby Vision layers and HDR10+ metadata (the HDR10 base and mastering metadata are kept). A Dolby Vision profile 5 file has no HDR10 base and would render with wrong colours.
 - Bridge-card summaries are drafts from a 4B model; names and details can be wrong.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
-- All audio tracks are processed the same way, and a mute covers every channel of every audio track (nothing is channel-aware).
-- Word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate; about 40% of mutes still leave a listed word recognisable by Whisper (`docs/multipass-report.md`).
+- By default a mute covers every channel of every audio track; `--mute-mode centre` is the channel-aware option for surround tracks (stereo downmix tracks in the same file are always muted fully).
+- Word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate. With the old 0.12 s end padding about 40% of mutes left a listed word recognisable by Whisper; with 0.4 s a verification pass still finds a few (see `docs/multipass-report.md`), which is what Check mutes and `--verify-fix` are for.
+- The mute check uses the same speech model as the analysis, so it cannot find a word that model cannot recognise, and it cannot tell whether a person could still understand a half-muted word.

@@ -95,7 +95,7 @@ def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_ex
 
 def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forced: list[dict],
                 threshold_db: float = -12.0, dry_run: bool = False, log=sys.stderr,
-                memo: dict | None = None) -> tuple[dict[int, list[dict]], dict]:
+                memo: dict | None = None, only: int | None = None) -> tuple[dict[int, list[dict]], dict]:
     """For centre-aware muting: per audio stream, the spans in which the non-centre channels are
     silenced too (see centre.plan). Returns ({stream: spans}, {stream: notes}); empty for mode 'all'."""
     others: dict[int, list[dict]] = {}
@@ -104,6 +104,8 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
         return others, notes
     from . import centre as centre_mod
     for ai, st_ in enumerate(x for x in info["streams"] if x["codec_type"] == "audio"):
+        if only is not None and ai != only:
+            continue
         lay = media.layout_of(st_)
         if lay["centre"] is None or not lay["ffmpeg_layout"]:
             notes[ai] = "full mute (no centre channel)"
@@ -114,7 +116,7 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
             continue
         print(f"[centre] audio stream {ai} ({lay['layout']}): checking {len(mutes)} mutes", file=log, flush=True)
         pl = centre_mod.plan(video, ai, mutes, lay=lay, threshold_db=threshold_db, forced=forced, log=log,
-                             memo=memo if memo is not None and ai == 0 else None)
+                             memo=memo)
         others[ai] = pl["others"]
         notes[ai] = {k: v for k, v in pl.items() if k not in ("others", "windows")}
         print(f"[centre] stream {ai}: {len(pl['others'])} of {len(mutes)} mutes also silence the "

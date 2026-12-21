@@ -52,7 +52,8 @@ def clean_audio(video: Path, doc: dict, wav: Path, *, stream: int, mute_mode: st
     from . import render
     mutes, forced, _keeps = _ranges(doc)
     info = media.probe(video)
-    others, notes = render.plan_others(video, info, mutes, mute_mode, forced, threshold_db, False, log, memo)
+    others, notes = render.plan_others(video, info, mutes, mute_mode, forced, threshold_db, False, log, memo,
+                                       only=stream)
     auds = [s for s in info["streams"] if s["codec_type"] == "audio"]
     lay = media.layout_of(auds[stream]) if stream < len(auds) else {"centre": None}
     use = lay if (mute_mode == "centre" and lay["centre"] is not None) else None
