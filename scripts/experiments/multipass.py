@@ -124,6 +124,41 @@ def main():
             jsave(work / "mutes.json", mutes)
             r = run_pass(work, "muted", muted, "large-v3-turbo", wl, dur)
             print("muted-pass hits", len(r["hits"]), r["info"])
+        elif step.startswith("pad:"):
+            # pad:0.25:0.3 -- mute only the baseline's own hits with different padding and count what
+            # whisper still hears within 1.5 s of those mutes (the leakage rate for that padding)
+            pb, pa = (float(x) for x in step.split(":")[1:3])
+            base = jload(work / "pass-baseline.json")
+            mutes = [{"start": max(0.0, h["word_start"] - pb), "end": h["word_end"] + pa} for h in base["hits"]]
+            name = f"pad-{pb}-{pa}"
+            flt = work / f"{name}.filter"
+            mute_filter(mutes, flt)
+            wav = work / f"{name}.wav"
+            if not wav.exists():
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(full), "-filter_script:a", str(flt),
+                    "-c:a", "pcm_s16le", str(wav)])
+            r = run_pass(work, name, wav, "large-v3-turbo", wl, dur)
+            leaks = [h for h in r["hits"] if any(h["start"] - 1.5 <= m["end"] and m["start"] <= h["end"] + 1.5
+                                                 for m in mutes)]
+            print(f"{name}: {len(r['hits'])} hits after muting {len(mutes)} baseline hits; "
+                  f"{len(leaks)} within 1.5 s of a mute")
+        elif step.startswith("iter"):
+            # iter2, iter3...: mute (all previous mutes + every hit found in the previous muted pass),
+            # transcribe again. Shows whether re-muting what a verification pass still hears converges.
+            n = int(step[4:])
+            prev = "muted" if n == 2 else f"iter{n - 1}"
+            mutes = jload(work / ("mutes.json" if n == 2 else f"mutes-iter{n - 1}.json"))
+            hs = jload(work / f"pass-{prev}.json")["hits"]
+            mutes = sorted(mutes + hs, key=lambda m: m["start"])
+            jsave(work / f"mutes-iter{n}.json", mutes)
+            flt = work / f"mute-iter{n}.filter"
+            mute_filter(mutes, flt)
+            wav = work / f"iter{n}.wav"
+            if not wav.exists():
+                sh(["ffmpeg", "-v", "error", "-y", "-i", str(full), "-filter_script:a", str(flt),
+                    "-c:a", "pcm_s16le", str(wav)])
+            r = run_pass(work, f"iter{n}", wav, "large-v3-turbo", wl, dur)
+            print(f"iter{n} hits", len(r["hits"]), r["info"])
         elif step.startswith("model:"):
             name = step.split(":", 1)[1]
             r = run_pass(work, f"model-{name}", full, name, wl, dur)

@@ -66,14 +66,28 @@ def transcribe_hits(wav: Path, wl, model="large-v3-turbo"):
     return merge(match_words(words, wl, PAD_B, PAD_A), gap=0.05), meta, words
 
 
+_DATA_OFFSET: dict[str, int] = {}
+
+
+def _data_offset(multi: Path) -> int:
+    """Byte offset of the PCM data in a (possibly > 4 GB, so unreadable by `wave`) WAV file."""
+    k = str(multi)
+    if k not in _DATA_OFFSET:
+        with open(multi, "rb") as f:
+            head = f.read(4096)
+        _DATA_OFFSET[k] = head.index(b"data") + 8
+    return _DATA_OFFSET[k]
+
+
 def read_window(multi: Path, start: float, dur: float) -> np.ndarray:
-    """float32 array (frames, 8) from multi.wav."""
-    with wave.open(str(multi), "rb") as w:
-        sr = w.getframerate()
-        w.setpos(max(0, int(start * sr)))
-        raw = w.readframes(int(dur * sr))
-    a = np.frombuffer(raw, np.int16).reshape(-1, 8).astype(np.float32) / 32768.0
-    return a
+    """float32 array (frames, 8) from multi.wav (16-bit, 8 channels, 48 kHz)."""
+    frame = 16  # bytes per 8-channel frame
+    off = _data_offset(multi) + max(0, int(start * RATE)) * frame
+    with open(multi, "rb") as f:
+        f.seek(off)
+        raw = f.read(int(dur * RATE) * frame)
+    n = len(raw) // frame
+    return np.frombuffer(raw[: n * frame], np.int16).reshape(-1, 8).astype(np.float32) / 32768.0
 
 
 def rms(x):
@@ -163,7 +177,7 @@ def windows(work, multi, base, wl):
     sample = sorted(even + rest, key=lambda h: h["start"])
     kind = {id(h): ("even" if h in even else "worst-residue") for h in sample}
 
-    ctrl, muted, offsets = [], [], []
+    ctrl, muted, wide, offsets = [], [], [], []
     pos = 0.0
     sil = np.zeros(int(GAP * 16000), np.float32)
     for h in sample:
@@ -173,26 +187,31 @@ def windows(work, multi, base, wl):
         g = np.ones(len(win), np.float32)
         a, b = int((h["start"] - t0) * RATE), int((h["end"] - t0) * RATE)
         g[a:b] = 0.0
+        gw = np.ones(len(win), np.float32)  # "wide": +-0.5 s margin, removes timing error from the test
+        gw[max(0, a - RATE // 2):b + RATE // 2] = 0.0
         c = downmix_mono16k(win)
         m = downmix_mono16k(win, g)
+        mw = downmix_mono16k(win, gw)
         offsets.append((pos, pos + len(c) / 16000, h, t0))
         ctrl += [c, sil]
         muted += [m, sil]
+        wide += [mw, sil]
         pos += len(c) / 16000 + GAP
     write_wav16(work / "win-control.wav", np.concatenate(ctrl))
     write_wav16(work / "win-fcmuted.wav", np.concatenate(muted))
+    write_wav16(work / "win-fcmuted-wide.wav", np.concatenate(wide))
     out = {"sample": []}
     res = {}
-    for name in ("control", "fcmuted"):
+    for name in ("control", "fcmuted", "fcmuted-wide"):
         h, meta, words = transcribe_hits(work / f"win-{name}.wav", wl)
         res[name] = (h, words)
     for p0, p1, h, t0 in offsets:
         entry = {"start": round(h["start"], 2), "label": h["label"], "kind": kind[id(h)], **h["_s"]}
         for name, (hh, words) in res.items():
             rel = {"start": h["start"] - t0 + p0, "end": h["end"] - t0 + p0}
-            entry[f"{name}_word_heard"] = any(near(x, rel, 0.5) for x in hh if p0 <= x["start"] <= p1)
+            entry[f"{name.replace('-', '_')}_word_heard"] = any(near(x, rel, 0.5) for x in hh if p0 <= x["start"] <= p1)
             # any speech at all left inside the muted segment
-            entry[f"{name}_words_in_segment"] = [w.raw for w in words
+            entry[f"{name.replace('-', '_')}_words_in_segment"] = [w.raw for w in words
                                                  if rel["start"] - 0.1 <= w.end and w.start <= rel["end"] + 0.1]
         out["sample"].append(entry)
     jsave(work / "channels-windows.json", out)
@@ -224,6 +243,7 @@ def score(work, base):
             "n": len(smp),
             "control_word_heard": sum(e["control_word_heard"] for e in smp),
             "fcmuted_word_heard": sum(e["fcmuted_word_heard"] for e in smp),
+            "fcmuted_wide_word_heard": sum(e["fcmuted_wide_word_heard"] for e in smp),
             "fcmuted_any_speech_in_segment": sum(bool(e["fcmuted_words_in_segment"]) for e in smp),
             "residue_db_median": float(np.median([e["residue_db"] for e in smp])),
             "residue_db_max": max(e["residue_db"] for e in smp),

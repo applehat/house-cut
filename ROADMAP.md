@@ -40,6 +40,13 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 - **API:** `/api/info`, `/api/library`, `/api/jobs`, `/api/jobs/{id}`, `/api/review/{video_id}`, `POST /api/jobs/analyze`, `POST /api/jobs/render`.
 - A `compare-reviews` CLI command diffs two review JSONs.
 
+### Native Windows GPU analysis (done, December 2026)
+- All three stages run on an RTX 3070 Ti under Windows without Docker: whisper.cpp CUDA build (`large-v3-turbo`), NudeNet 640m and SigLIP through onnxruntime-gpu 1.32 (CUDA 13 + cuDNN 9 from pip `nvidia-*` wheels, loaded with `onnxruntime.preload_dlls()`). Setup: `scripts/setup-windows-gpu.ps1`; README section "Running on Windows with an NVIDIA GPU".
+- Deadpool (2016), 1:48, scenes on: 48 min total (server: 83 min). Profanity 307 s (server 1067 s), nudity 2246 s with CPU decoding (server 3365 s), scenes 205 s (server 358 s). Same nudity result (10 confirmed / 28 unconfirmed); both real sex-scene cuts found; the 67:23 false cut is review-only/absent.
+- Auto hardware decode now tries NVDEC for HEVC/VP9 on Turing+ and AV1 on Ampere+ (Maxwell still uses the CPU).
+- The analysis picks the main English audio track (`media.pick_audio_stream`) instead of stream 0; word ends from whisper.cpp VAD segments are capped (a segment end used to stretch over minutes of silence and became a 2-minute mute).
+- Multi-pass transcription and centre-channel muting were measured on Deadpool (2016): see `docs/multipass-report.md`. Not built: a centre-channel second pass is the cheapest worthwhile option; a post-render verification pass is recommended.
+
 ## Unfinished code
 - Branch `wip/review-ui-playback` has ~266 lines of unfinished, untested browser-playback helpers in `src/cleanfilter/web.py` (ffprobe-based codec checks for in-browser playback). This was the start of step 2. Reuse it or discard it.
 
@@ -98,4 +105,5 @@ Status as of Dec 20, 2026. This is the source of truth for remaining work, so re
 - Timing from subtitles alone is estimated.
 - Cuts drop chapters, and image-based subtitles can't be retimed.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
-- All audio tracks are processed the same way.
+- All audio tracks are processed the same way, and a mute covers every channel of every audio track (nothing is channel-aware).
+- Word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate; about 40% of mutes still leave a listed word recognisable by Whisper (`docs/multipass-report.md`).
