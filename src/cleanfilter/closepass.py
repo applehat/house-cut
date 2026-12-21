@@ -307,14 +307,29 @@ def whisper_windows(audio: FilmAudio, windows: list[tuple[float, float, str]], *
                     w.writeframes(x.tobytes())
                 paths.append(p)
             batch = 60  # command-line length on Windows
-            for i in range(0, len(paths), batch):
+
+            def run(files, gpu):
                 cmd = [exe, "-m", str(mpath), "-l", language or "en", "-ojf", "-np", "-ml", "1", "-sow",
                        "-bs", "5"]
-                if not want_gpu:
+                if not gpu:
                     cmd.append("-ng")
-                for p in paths[i:i + batch]:
-                    cmd += ["-f", str(p)]
-                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+                for f in files:
+                    cmd += ["-f", str(f)]
+                return subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+            for i in range(0, len(paths), batch):
+                files = paths[i:i + batch]
+                r = run(files, want_gpu)
+                # a CUDA error on a shared GPU kills the whole batch: redo the windows without output,
+                # once more on the GPU, then on the CPU
+                for gpu in ([True, False] if want_gpu else [False]):
+                    if r.returncode == 0:
+                        break
+                    tail = [ln for ln in r.stderr.splitlines() if "error" in ln.lower()][-3:]
+                    todo = [f for f in files if not Path(str(f) + ".json").exists()]
+                    print(f"[closepass] whisper-cli failed ({'; '.join(tail) or r.returncode}); retrying "
+                          f"{len(todo)} windows on the {'GPU' if gpu else 'CPU'}", file=log, flush=True)
+                    files = todo
+                    r = run(files, gpu)
                 if r.returncode != 0:
                     raise RuntimeError(f"whisper-cli failed on close-pass windows: {r.stderr[-800:]}")
             for k, p in enumerate(paths):
