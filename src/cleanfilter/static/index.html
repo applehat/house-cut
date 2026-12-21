@@ -256,6 +256,14 @@
         </div>
       </div>
       <div class="subtext" id="revPath"></div>
+      <div class="rv-subopts"><label title="How muted words appear in the clean edition's subtitles (this film). Kept words are never changed; muted crude sentences show [...]">Subtitles for muted words
+        <select id="rvSubStyle" onchange="rvSetSubStyle(this.value)">
+          <option value="">Default</option>
+          <option value="stars">***** (stars)</option>
+          <option value="clean">Clean words ("What the heck?")</option>
+          <option value="playful">Playful words ("What the french toast?")</option>
+          <option value="remove">Remove the word</option>
+        </select></label></div>
 
       <div id="noReviewBanner" class="card empty" style="display:none;margin:12px 0;">
         <p style="margin:0 0 12px;">This title hasn't been analyzed yet.</p>
@@ -412,6 +420,7 @@
     <label class="check-row"><input type="checkbox" id="anProfanity" checked> Detect profanity</label>
     <label class="check-row"><input type="checkbox" id="anNudity" checked> Detect nudity</label>
     <label class="check-row"><input type="checkbox" id="anScenes"> Detect sex scenes (experimental, adds about 10 to 30 minutes)</label>
+    <label class="check-row"><input type="checkbox" id="anCrude"> Detect crude sentences (experimental, seconds; downloads a 125 MB model on first use)</label>
     <div class="modal-footer">
       <button onclick="closeModals()">Cancel</button>
       <button class="primary" onclick="submitAnalyze()">Start Analyze Job</button>
@@ -690,6 +699,7 @@ async function submitAnalyze() {
     no_profanity: !document.getElementById("anProfanity").checked,
     no_nudity: !document.getElementById("anNudity").checked,
     scenes: document.getElementById("anScenes").checked,
+    crude: document.getElementById("anCrude").checked,
     overwrite: true,
   };
   try {

@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, devices, encoders, media, plex, review
+from . import __version__, devices, encoders, media, plex, review, subclean
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from .render import edition_output_path
@@ -343,6 +343,7 @@ class AnalyzeRequest(BaseModel):
     no_profanity: bool = False
     no_nudity: bool = False
     scenes: bool = False  # scene-level sex-scene detection (experimental)
+    crude: bool = False  # crude-sentence filter on transcript/subtitle lines (experimental)
     fps: float = 2.0
     threshold: float = 0.45
     policy: str = "auto"
@@ -378,8 +379,14 @@ class SegmentModel(BaseModel):
     reviewed: bool = False
 
 
+class SubtitleOptions(BaseModel):
+    # how muted words look in the clean edition's subtitles; None = the global default
+    style: str | None = None
+
+
 class ReviewUpdateRequest(BaseModel):
     segments: list[SegmentModel]
+    subtitles: SubtitleOptions | None = None  # omitted = leave the film's setting unchanged
 
 
 class ApproveRequest(BaseModel):
@@ -426,6 +433,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "whisper": whisper_status(),
             "whisper_backend_default": os.environ.get("CLEANFILTER_WHISPER_BACKEND") or "auto",
             "plex_configured": plex.is_configured(),
+            "subtitle_styles": list(subclean.STYLES),
+            "subtitle_style_default": subclean.default_style(),
         }
 
     def _require_video(video_id: str) -> dict[str, Any]:
@@ -516,6 +525,16 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
 
         changed = doc.get("segments") != new_segs
         doc["segments"] = new_segs
+        if body.subtitles is not None:
+            style = (body.subtitles.style or "").strip().lower() or None
+            if style is not None and style not in subclean.STYLES:
+                raise HTTPException(status_code=400, detail=f"Invalid subtitle style: {style!r}")
+            before = (doc.get("subtitles") or {}).get("style")
+            if style is None:
+                doc.pop("subtitles", None)
+            else:
+                doc["subtitles"] = {"style": style}
+            changed = changed or before != style
         if changed and doc.get("status") == "approved":
             doc["status"] = "pending_review"
             doc["approved_at"] = None
@@ -528,6 +547,21 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         rp.parent.mkdir(parents=True, exist_ok=True)
         review.save(rp, doc)
         return {"video": index.enrich(item, jobs), "review": doc}
+
+    @app.get("/api/subtitles/preview")
+    def api_subtitle_preview(text: str = Query(..., max_length=200), style: str | None = None) -> dict[str, Any]:
+        """What a muted word/phrase looks like in the clean subtitles with the given style."""
+        from .wordlist import WordList
+        st = (style or subclean.default_style()).strip().lower()
+        if st not in subclean.STYLES:
+            raise HTTPException(status_code=400, detail=f"Invalid subtitle style: {st!r}")
+        try:
+            wl = WordList.load(wordlist_path(None), ["all"])
+        except (OSError, SystemExit):
+            wl = None
+        seg = {"start": 0.0, "end": 1.0, "action": "mute", "category": "profanity", "label": text}
+        cues, _ = subclean.clean_cues([{"start": 0.0, "end": 1.0, "text": text}], [seg], wl, st)
+        return {"style": st, "input": text, "text": cues[0]["text"] if cues else ""}
 
     @app.post("/api/review/{video_id}/approve")
     def api_approve_review(video_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
@@ -776,6 +810,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--no-nudity")
         if body.scenes:
             cmd.append("--scenes")
+        if body.crude:
+            cmd.append("--crude")
         if body.overwrite:
             cmd.append("--overwrite")
         if cfg.review_dir:

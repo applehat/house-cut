@@ -258,6 +258,12 @@ main:has(#view-review.active) { max-width: 1560px; }
 }
 .rv-subnote { font-size: 12px; color: var(--muted); }
 .rv-subnote b { color: var(--text); letter-spacing: 0.08em; font-weight: 600; }
+.rv-subnote .rv-substy { font-size: 11px; opacity: 0.8; }
+.rv-subedit { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.rv-subedit label { display: flex; gap: 6px; align-items: center; flex: 1 1 220px; }
+.rv-subedit input { flex: 1 1 140px; min-width: 0; }
+.rv-subopts { margin: 4px 0 8px; font-size: 13px; color: var(--muted); }
+.rv-subopts label { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* ---- detection lightbox ---- */
 .rv-lb { position: fixed; inset: 0; z-index: 70; background: #05070a; display: none; flex-direction: column; padding-bottom: env(safe-area-inset-bottom); }
