@@ -127,6 +127,59 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
     return others, notes
 
 
+def parse_preview_mutes(spec: str | None, limit: int = 200) -> list[dict]:
+    """Parse the preview's mute list: "start-end" items joined by commas (movie seconds); a trailing
+    "-a" marks a span that silences every channel even in centre mode."""
+    out: list[dict] = []
+    for item in (spec or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        parts = item.split("-")
+        try:
+            a, b = float(parts[0]), float(parts[1])
+        except (IndexError, ValueError):
+            raise ValueError(f"bad mute span {item!r}")
+        if not (math.isfinite(a) and math.isfinite(b)) or b <= a or a < 0:
+            raise ValueError(f"bad mute span {item!r}")
+        out.append({"start": a, "end": b, "action": "mute", "mute_all": len(parts) > 2 and parts[2] == "a"})
+        if len(out) > limit:
+            raise ValueError("too many mute spans")
+    return out
+
+
+def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: float, spans: list[dict],
+                         mute_mode: str = DEFAULT_MUTE_MODE, log=sys.stderr) -> tuple[str, dict]:
+    """The renderer's mute graph for one preview window, as a ffmpeg -filter_complex string that reads
+    input 1 (the source file) audio stream `stream` and ends in a stereo [a] output. Spans are in movie
+    time; the window starts at `clip_start`. Returns (graph, notes). Mirrors render(): the spans are
+    merged like the render does, a centre-aware mute silences the centre channel and the other channels
+    where `centre.plan` (level test; no transcription, which is too slow for a preview) or a hand-set
+    "mute everything" span says so."""
+    mutes = merge([dict(s) for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur], gap=0.0)
+    forced = [s for s in spans if s.get("mute_all")]
+    notes: dict = {"mutes": len(mutes), "mode": mute_mode}
+    src = f"[1:a:{stream}]"
+    if not mutes:
+        return f"{src}aresample=48000,aformat=channel_layouts=stereo[a]", notes
+    info = media.probe(video)
+    st_ = [x for x in info["streams"] if x["codec_type"] == "audio"][stream]
+    lay = media.layout_of(st_)
+    use = lay if (mute_mode == "centre" and lay["centre"] is not None and lay["ffmpeg_layout"]) else None
+    shift = lambda m: {"start": max(0.0, m["start"] - clip_start), "end": m["end"] - clip_start}
+    oe = None
+    if use:
+        from . import centre as centre_mod
+        pl = centre_mod.plan(video, stream, mutes, lay=use, transcribe=False, forced=forced, log=log)
+        notes["centre"] = {k: v for k, v in pl.items() if k not in ("others", "windows")}
+        if pl["others"]:
+            oe = _mute_expr([shift(o) for o in pl["others"]])
+    expr = _mute_expr([shift(m) for m in mutes])
+    stmts = mute_graph(src, "[m]", expr, use, oe, "pv")
+    stmts.append("[m]aresample=48000,aformat=channel_layouts=stereo[a]")
+    return ";".join(stmts), notes
+
+
 def kept_ranges(skips: list[dict], dur: float) -> list[tuple[float, float]]:
     kept = []
     pos = 0.0
