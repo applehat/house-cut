@@ -37,9 +37,9 @@
   header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: 16px;
-    padding: 12px 20px;
+    padding: 12px max(20px, calc((100% - 1240px) / 2));
     background: var(--surface);
     border-bottom: 1px solid var(--border);
     position: sticky;
@@ -50,7 +50,7 @@
   .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; letter-spacing: -0.01em; }
   .brand-logo { width: 26px; height: 26px; display: block; }
   .brand-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
-  nav { display: flex; gap: 6px; }
+  nav { display: flex; gap: 6px; margin-right: auto; }
   .tab-btn {
     background: transparent; color: var(--muted); border: 1px solid transparent;
     padding: 7px 14px; border-radius: var(--radius); cursor: pointer; font-size: 14px; font-weight: 500;
@@ -125,6 +125,11 @@
   .modal h3 { margin: 0 0 12px; font-size: 16px; }
   .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
   .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .plex-loc { margin: 4px 0 4px 8px; font-size: 13px; }
+  .plex-path { font-family: ui-monospace, Menlo, Consolas, monospace; word-break: break-all; }
+  .plex-maprow { display: flex; gap: 6px; margin: 4px 0; }
+  .plex-maprow input { flex: 1 1 0; min-width: 0; box-sizing: border-box; }
+  #plexTest code { word-break: break-all; }
   .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text); margin: 6px 0; }
 
   .toast {
@@ -144,6 +149,8 @@
   /* ---- phones and narrow tablets ---- */
   @media (max-width: 760px) {
     html { -webkit-text-size-adjust: 100%; }
+    .plex-maprow { flex-wrap: wrap; }
+    .plex-maprow input { flex: 1 1 100%; }
     header { position: static; padding: 10px 12px; gap: 8px; }
     nav { order: 3; width: 100%; }
     .tab-btn { flex: 1; justify-content: center; padding: 10px 6px; }
@@ -193,7 +200,7 @@
     <button class="tab-btn active" data-tab="library" onclick="switchTab('library')">Library</button>
     <button class="tab-btn" data-tab="review" onclick="switchTab('review')" id="reviewTabBtn">Review</button>
     <button class="tab-btn" data-tab="jobs" onclick="switchTab('jobs')">Jobs <span id="activeJobBadge" class="pill warn" style="display:none;padding:1px 7px;">0</span></button>
-    <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')">Auto</button>
+    <button class="tab-btn" data-tab="settings" onclick="switchTab('settings')">Settings</button>
   </nav>
   <div class="hw-pills" id="hwPills"><span class="pill">Loading hardware...</span></div>
 </header>
@@ -295,7 +302,7 @@
           <button class="sm" id="rvCheckRun" onclick="rvRunCheck()">Run check</button>
           <button class="sm" onclick="rvCloseCheck()">Close</button>
         </div>
-        <div class="subtext" style="margin:2px 0 6px;">Builds the clean audio of the saved review, listens to it, and lists listed words that can still be recognised. Words you chose to keep are not listed.</div>
+        <div class="subtext" style="margin:2px 0 6px;">Makes the clean audio from the saved review, listens to it, and lists words from the word list that can still be understood. Words you chose to keep are not listed.</div>
         <div class="rv-check-bar" id="rvCheckBar" style="display:none;"><div id="rvCheckBarFill"></div></div>
         <div id="rvCheckList"></div>
       </div>
@@ -312,6 +319,7 @@
               <video id="previewPlayer" playsinline preload="metadata"></video>
               <div class="rv-fx" id="rvFx"></div>
               <div class="rv-badges"><span class="rv-badge mute" id="rvMuted" style="display:none;">MUTED</span><span class="rv-badge cut" id="rvCut" style="display:none;"></span></div>
+              <div class="rv-subs" id="rvSubs" style="display:none;" aria-live="off"></div>
               <span class="rv-time" id="tpTime">00:00.0 / 00:00.0</span>
               <div class="rv-stage-msg" id="rvStageMsg">Select a segment or press play</div>
             </div>
@@ -322,7 +330,10 @@
               <label class="rv-lead" title="Seconds of lead-in before a segment"><span>Lead</span>
                 <select id="tpLead" onchange="rvSetLead(this.value)"><option value="2">2 s</option><option value="3" selected>3 s</option><option value="5">5 s</option></select>
               </label>
-              <label class="rv-toggle" title="Apply mute / blur / cut while playing"><input type="checkbox" id="tpPreview" checked onchange="rvSetPreview(this.checked)"> <span>Preview filter</span></label>
+              <label class="rv-lead" title="Subtitles over the player: the ones written to the clean edition, or the original text"><span>Subtitles</span>
+                <select id="tpSubs" onchange="rvSubsMode(this.value)"><option value="clean">Clean</option><option value="orig">Original</option><option value="off">Off</option></select>
+              </label>
+              <span class="rv-seg-switch rv-ocswitch" role="group" aria-label="Audio and picture"><button type="button" id="tpOrig" onclick="rvSetPreview(false)" title="The film as it is: nothing muted, blurred or cut">Original</button><button type="button" id="tpClean" class="active" onclick="rvSetPreview(true)" title="What the clean edition will sound like: the same mute graph as the render, with your current keep / mute choices">Clean</button></span>
             </div>
             <div class="rv-queue" id="rvQueue"></div>
             <div class="rv-ov" id="rvOv" title="Whole movie: tap or drag to seek"><div id="rvOvTrack"></div><div class="rv-playhead" id="rvOvHead"></div></div>
@@ -334,23 +345,26 @@
         <div class="rv-right">
           <div class="card rv-listcard">
             <details class="rv-bulk" id="rvBulk">
-              <summary>Bulk actions</summary>
+              <summary id="rvBulkTitle">Bulk actions</summary>
               <div id="rvBulkBody" class="rv-bulk-body"></div>
             </details>
             <div class="rv-filters">
-              <div class="rv-seg-switch" role="group" aria-label="List view">
-                <button id="vwTime" class="active" onclick="rvSetView('time')">By time</button>
-                <button id="vwWord" onclick="rvSetView('word')">By word</button>
+              <div class="chip-group" id="rvChipsCat" aria-label="Kind of content"></div>
+              <div class="rv-sub" id="rvChipsSub">
+                <div class="rv-seg-switch" id="rvViewSwitch" role="group" aria-label="List view">
+                  <button id="vwTime" class="active" onclick="rvSetView('time')">By time</button>
+                  <button id="vwWord" onclick="rvSetView('word')">By word</button>
+                </div>
+                <div class="chip-group" id="rvChipsTier" aria-label="Word strength"></div>
+                <div class="chip-group" id="rvChipsStr" aria-label="How sure the detector is"></div>
               </div>
-              <div class="chip-group" id="rvChipsCat"></div>
-              <div class="chip-group" id="rvChipsTier"></div>
               <div class="rv-filter-row">
-                <span class="chip" id="rvUnrevChip" onclick="rvToggleUnreviewed()">Unreviewed only</span>
-                <span class="chip" id="rvUnconfChip" style="display:none;" onclick="rvToggleUnconfirmed()"></span>
+                <span class="chip" id="rvUnrevChip" role="button" tabindex="0" aria-pressed="false" onclick="rvToggleUnreviewed()">Unreviewed only</span>
                 <span class="subtext" id="segSummary"></span>
                 <button class="sm" style="margin-left:auto;" onclick="toggleAddSegForm()">+ Add segment</button>
               </div>
             </div>
+            <div class="rv-note" id="rvListNote" style="display:none;"></div>
             <div class="add-seg-form" id="addSegForm">
               <div class="field"><label>Start (s)</label><input type="number" id="newStart" step="0.1" min="0" value="0"></div>
               <div class="field"><label>End (s)</label><input type="number" id="newEnd" step="0.1" min="0.1" value="2"></div>
@@ -394,7 +408,7 @@
   </section>
 
   <section id="view-settings" class="view">
-    <div class="card" style="padding:16px;max-width:760px;">
+    <div class="card" style="padding:16px;max-width:760px;margin:0 auto;">
       <h2 style="margin:0 0 4px;font-size:16px;">Automatic analysis of new media</h2>
       <div class="subtext" style="margin-bottom:12px;">
         New files are analysed by themselves when their age rating is at or above the level you choose, so they are
@@ -433,6 +447,31 @@
       </div>
       <div class="subtext" id="asStatus" style="margin-top:12px;"></div>
       <div id="asHistory" class="subtext" style="margin-top:8px;"></div>
+    </div>
+    <div class="card" id="plexCard" style="padding:16px;max-width:760px;margin:14px auto 0;">
+      <h2 style="margin:0 0 4px;font-size:16px;">Plex connection</h2>
+      <div class="subtext" style="margin-bottom:10px;">
+        Optional. Lets the app read age ratings from Plex and ask it to rescan after a render. Signing in contacts
+        plex.tv only to sign you in and find your servers; nothing about your media is sent there.
+      </div>
+      <div class="subtext" id="plexEnvNote" style="display:none;margin-bottom:8px;"></div>
+      <div id="plexStatus" style="font-size:14px;margin-bottom:10px;"></div>
+      <div class="modal-footer" id="plexButtons" style="justify-content:flex-start;margin:0 0 6px;">
+        <button class="primary" id="plexSignInBtn" onclick="plexSignIn()">Sign in with Plex</button>
+        <button id="plexCancelBtn" onclick="plexCancelSignIn()" style="display:none;">Cancel</button>
+        <button id="plexTestBtn" onclick="plexTest()" style="display:none;">Test connection</button>
+        <button id="plexSignOutBtn" onclick="plexSignOut()" style="display:none;">Sign out</button>
+      </div>
+      <div id="plexWait" class="subtext" style="display:none;margin:6px 0;"></div>
+      <div id="plexPick" style="display:none;margin-top:8px;">
+        <div class="modal-grid">
+          <div class="field"><label for="plexServer">Server</label><select id="plexServer" onchange="plexFillConns()"></select></div>
+          <div class="field"><label for="plexConn">Connection (local addresses first)</label><select id="plexConn"></select></div>
+          <div class="field"><label for="plexUrl">Or type a URL</label><input type="text" id="plexUrl" placeholder="http://192.168.1.50:32400"></div>
+        </div>
+        <div class="modal-footer" style="justify-content:flex-start;margin-top:8px;"><button class="primary" onclick="plexChoose()">Use this server</button></div>
+      </div>
+      <div id="plexTest" style="margin-top:10px;"></div>
     </div>
   </section>
 </main>
@@ -518,6 +557,7 @@
         <select id="rnOutputMode">
           <option value="same-folder">Same folder ({edition-Clean})</option>
           <option value="separate-dir">Separate output directory</option>
+          <option value="clean-library" id="rnLibOpt" disabled>Clean library (Title (Year)/Title (Year).mkv)</option>
         </select>
       </div>
       <div class="field">
@@ -550,6 +590,7 @@
     <label class="check-row"><input type="checkbox" id="rnBleep"> Use 1 kHz bleep instead of silence</label>
     <div class="field"><label for="rnMute">Muting on surround tracks</label>
       <select id="rnMute"><option value="">Film's setting (default: everything)</option><option value="centre">Dialogue channel (music and effects play on)</option><option value="all">Everything (all channels)</option></select></div>
+    <label class="check-row"><input type="checkbox" id="rnKeepAudio"> Keep soundtrack tracks in other languages (default: the main track first, plus aligned same-language tracks)</label>
     <label class="check-row"><input type="checkbox" id="rnVerify" checked> Check the muted audio afterwards (a few minutes; never blocks the output)</label>
     <label class="check-row"><input type="checkbox" id="rnVerifyFix"> Repair mutes first: widen mutes that leak a word, add mutes for words nobody listed</label>
     <label class="check-row"><input type="checkbox" id="rnOverwrite" checked> Overwrite existing Clean edition if present</label>
@@ -648,7 +689,7 @@ async function loadInfo() {
     pills.push('<span class="pill">Output: ' + esc(sysInfo.output_mode) + "</span>");
     if (sysInfo.plex_configured) pills.push('<span class="pill ok">Plex scan: ON</span>');
     document.getElementById("hwPills").innerHTML = pills.join("");
-    document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
+    setOutputModes();
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
     if (sysInfo.whisper_backend_default) document.getElementById("anBackend").value = sysInfo.whisper_backend_default;
     const envModel = sysInfo.whisper_model && sysInfo.whisper_model !== "small" ? sysInfo.whisper_model : null;
@@ -759,11 +800,19 @@ function openAnalyzeModal(videoId) {
   document.getElementById("analyzeModal").classList.add("open");
 }
 
+// the clean-library choice exists only when a clean library folder is configured on the server
+function setOutputModes() {
+  const opt = document.getElementById("rnLibOpt");
+  opt.disabled = !sysInfo.clean_library;
+  opt.textContent = sysInfo.clean_library ? "Clean library: " + sysInfo.clean_library + " (Title (Year)/Title (Year).mkv)" : "Clean library (not set: CLEANFILTER_CLEAN_LIBRARY)";
+  document.getElementById("rnOutputMode").value = sysInfo.output_mode === "clean-library" && !sysInfo.clean_library ? "same-folder" : (sysInfo.output_mode || "same-folder");
+}
+
 function openRenderModal(videoId) {
   modalVideoId = videoId;
   document.getElementById("renderTargetName").textContent = findVideoName(videoId);
   if (sysInfo) {
-    document.getElementById("rnOutputMode").value = sysInfo.output_mode || "same-folder";
+    setOutputModes();
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
   }
   document.getElementById("renderModal").classList.add("open");
@@ -811,6 +860,7 @@ async function submitRender() {
     output_mode: document.getElementById("rnOutputMode").value,
     overwrite: document.getElementById("rnOverwrite").checked,
     plex_scan: document.getElementById("rnPlex").checked,
+    keep_other_audio: document.getElementById("rnKeepAudio").checked,
     verify: document.getElementById("rnVerify").checked,
     verify_fix: document.getElementById("rnVerifyFix").checked,
     mute_mode: document.getElementById("rnMute").value || null,
@@ -961,6 +1011,7 @@ async function loadAuto() {
     return '<label class="check-row" style="margin:0 10px 0 0;"><input type="checkbox" class="asLib" value="' + esc(l) + '"' + (on ? " checked" : "") + "> " + esc(l) + "</label>";
   }).join("") || '<span class="subtext">No libraries found</span>';
   document.getElementById("asPlexBtn").style.display = d.plex_configured ? "" : "none";
+  loadPlex();
   const st = d.status, bits = [];
   bits.push(s.enabled ? "Watching for new media" + (st.quiet_now ? " (quiet hours now)" : "") : "Off");
   bits.push(st.backlog + " waiting to be queued");
@@ -1026,6 +1077,159 @@ async function refreshRatings() {
     loadLibrary._sig = null;
     loadAuto();
   } catch (e) { toast("Plex refresh failed: " + e.message); }
+}
+
+// ---- Sign in with Plex (talks to /api/plex/*; the server never sends a token back)
+let plexState = null, plexPollTimer = null;
+
+async function loadPlex() {
+  let d;
+  try { d = await api("/api/plex/auth"); } catch (e) { return; }
+  renderPlex(d);
+}
+
+function renderPlex(d) {
+  plexState = d;
+  const show = function(id, on) { document.getElementById(id).style.display = on ? "" : "none"; };
+  const env = document.getElementById("plexEnvNote");
+  env.style.display = d.env_overrides ? "" : "none";
+  env.textContent = d.env_overrides ? "The connection comes from the PLEX_URL and PLEX_TOKEN settings of this app, which take precedence. Signing in here is switched off while they are set." : "";
+  let line;
+  if (d.source === "env") line = "Connected through PLEX_URL / PLEX_TOKEN to <strong>" + esc(d.server_url) + "</strong>";
+  else if (d.signed_in) line = "Signed in as <strong>" + esc(d.account) + "</strong> \u00b7 server <strong>" + esc(d.server_name) + "</strong>";
+  else if (d.choosing_server) line = "Signed in as <strong>" + esc(d.account || "Plex user") + "</strong>. Choose a server below.";
+  else line = "Not connected";
+  document.getElementById("plexStatus").innerHTML = line;
+  const waiting = !!plexPollTimer;
+  show("plexSignInBtn", !d.signed_in && !d.env_overrides && !waiting && !d.choosing_server);
+  show("plexCancelBtn", waiting || d.choosing_server);
+  show("plexTestBtn", d.signed_in || d.env_overrides);
+  show("plexSignOutBtn", d.signed_in);
+  show("plexPick", d.choosing_server);
+  if (d.choosing_server) {
+    const sel = document.getElementById("plexServer"), prev = sel.value;
+    sel.innerHTML = d.servers.map(function(s) { return '<option value="' + esc(s.id) + '">' + esc(s.name) + (s.owned ? "" : " (shared with you)") + "</option>"; }).join("");
+    if (prev) sel.value = prev;
+    plexFillConns();
+  }
+}
+
+function plexFillConns() {
+  const s = (plexState.servers || []).find(function(x) { return x.id === document.getElementById("plexServer").value; });
+  document.getElementById("plexConn").innerHTML = ((s && s.connections) || []).map(function(c, i) {
+    const kind = c.relay ? "Plex relay (slow)" : (c.local ? "Local network" : "Remote");
+    return '<option value="' + i + '">' + esc(kind + ": " + c.uri) + "</option>";
+  }).join("");
+}
+
+async function plexSignIn() {
+  const tab = window.open("", "_blank");  // opened inside the click so pop-up blockers allow it
+  let r;
+  try { r = await api("/api/plex/auth/start", { method: "POST" }); }
+  catch (e) { if (tab) tab.close(); toast("Could not start Plex sign-in: " + e.message); return; }
+  if (tab) tab.location = r.auth_url;
+  const w = document.getElementById("plexWait");
+  w.style.display = "";
+  w.innerHTML = (tab ? "Approve the sign-in in the Plex tab that just opened. " : "Your browser blocked the new tab: ") +
+    '<a href="' + esc(r.auth_url) + '" target="_blank" rel="noopener">Open the Plex sign-in page</a>. Waiting\u2026';
+  clearInterval(plexPollTimer);
+  plexPollTimer = setInterval(plexPoll, 2000);
+  renderPlex(plexState || { servers: [] });
+}
+
+async function plexPoll() {
+  let r;
+  try { r = await api("/api/plex/auth/poll"); } catch (e) { plexStopPoll(); toast("Plex sign-in failed: " + e.message); loadPlex(); return; }
+  if (r.state === "waiting") return;
+  plexStopPoll();
+  if (r.state === "expired" || r.state === "none") toast("The Plex sign-in timed out. Try again.");
+  if (r.state === "signed_in") renderPlex(r); else loadPlex();
+}
+
+function plexStopPoll() {
+  clearInterval(plexPollTimer); plexPollTimer = null;
+  document.getElementById("plexWait").style.display = "none";
+}
+
+async function plexCancelSignIn() {
+  plexStopPoll();
+  try { await api("/api/plex/auth/sign-out", { method: "POST" }); } catch (e) {}
+  loadPlex();
+}
+
+async function plexChoose() {
+  const url = document.getElementById("plexUrl").value.trim();
+  const body = { server_id: document.getElementById("plexServer").value };
+  if (url) body.url = url; else body.connection_index = parseInt(document.getElementById("plexConn").value, 10);
+  try { renderPlex(await api("/api/plex/auth/choose", { method: "POST", body: JSON.stringify(body) })); }
+  catch (e) { toast("Could not use that server: " + e.message); return; }
+  toast("Connected to Plex");
+  loadAuto();
+  plexTest();
+}
+
+async function plexSignOut() {
+  if (!window.confirm("Sign out of Plex? The saved connection is forgotten; ratings already looked up are kept.")) return;
+  try { renderPlex(await api("/api/plex/auth/sign-out", { method: "POST" })); } catch (e) { toast(e.message); return; }
+  document.getElementById("plexTest").innerHTML = "";
+  loadAuto();
+}
+
+let plexMapRows = [];
+
+async function plexTest() {
+  const box = document.getElementById("plexTest");
+  box.innerHTML = '<div class="subtext">Testing\u2026</div>';
+  let t;
+  try { t = await api("/api/plex/test"); } catch (e) { box.innerHTML = '<div class="subtext" style="color:var(--err,#e5484d)">Connection test failed: ' + esc(e.message) + "</div>"; return; }
+  plexMapRows = (plexState && plexState.path_map) ? plexState.path_map.map(function(r) { return { plex: r.plex, local: r.local }; }) : [];
+  let h = "<div><strong>" + esc(t.server_name) + "</strong> \u00b7 version " + esc(t.version) + "</div>";
+  h += '<div class="subtext" style="margin:4px 0 8px;">This app sees your media at: ' + (t.roots.map(esc).join(", ") || "no library folders") + "</div>";
+  t.sections.forEach(function(s) {
+    h += '<div style="margin:6px 0;"><strong>' + esc(s.title) + '</strong> <span class="subtext">(' + esc(s.type) + ")</span>";
+    s.locations.forEach(function(l) {
+      const ok = l.status === "mapped";
+      h += '<div class="plex-loc"><span class="pill ' + (ok ? "ok" : "warn") + '">' + (ok ? "matches" : "does not match") + "</span> " +
+        '<span class="plex-path">' + esc(l.plex_path) + "</span>" +
+        (l.local_path ? ' <span class="subtext">\u2192 ' + esc(l.local_path) + "</span>" : "");
+      if (!ok) {
+        h += '<div class="subtext">This folder is not under any of the app\'s library folders, so ratings may not match and rescans may not find it.</div>';
+        if (l.suggestion) h += '<div class="subtext">Suggested: Plex <code>' + esc(l.suggestion.plex) + "</code> is <code>" + esc(l.suggestion.local) + "</code> here. " +
+          '<button data-plex="' + esc(l.suggestion.plex) + '" data-local="' + esc(l.suggestion.local) + '" onclick="plexUseSuggestion(this)">Use this</button></div>';
+      }
+      h += "</div>";
+    });
+    h += "</div>";
+  });
+  if (!t.sections.length) h += '<div class="subtext">The server has no movie or TV libraries.</div>';
+  h += '<div class="subtext" style="margin:10px 0 4px;">Path mapping: where a Plex folder starts on the left, the folder this app uses for the same place on the right.</div><div id="plexMap"></div>' +
+    '<div class="modal-footer" style="justify-content:flex-start;margin-top:6px;"><button onclick="plexAddRow()">Add mapping</button><button class="primary" onclick="plexSaveMap()">Save mapping</button></div>';
+  box.innerHTML = h;
+  plexRenderMap();
+}
+
+function plexRenderMap() {
+  document.getElementById("plexMap").innerHTML = plexMapRows.map(function(r, i) {
+    return '<div class="plex-maprow"><input type="text" placeholder="Plex folder, e.g. /data/movies" value="' + esc(r.plex) + '" oninput="plexMapRows[' + i + '].plex=this.value">' +
+      '<input type="text" placeholder="This app\'s folder, e.g. /media/Movies" value="' + esc(r.local) + '" oninput="plexMapRows[' + i + '].local=this.value">' +
+      '<button onclick="plexMapRows.splice(' + i + ',1);plexRenderMap()" aria-label="Remove mapping">\u00d7</button></div>';
+  }).join("") || '<div class="subtext">No mapping set.</div>';
+}
+
+function plexAddRow() { plexMapRows.push({ plex: "", local: "" }); plexRenderMap(); }
+
+function plexUseSuggestion(btn) {
+  plexMapRows.push({ plex: btn.dataset.plex, local: btn.dataset.local });
+  plexRenderMap();
+  plexSaveMap();
+}
+
+async function plexSaveMap() {
+  try { plexState = await api("/api/plex/paths", { method: "PUT", body: JSON.stringify({ map: plexMapRows }) }); }
+  catch (e) { toast("Could not save: " + e.message); return; }
+  toast("Path mapping saved");
+  loadLibrary._sig = null;
+  plexTest();
 }
 
 function ratingPill(r) {

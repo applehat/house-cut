@@ -366,17 +366,3 @@ def _write_jpeg_ffmpeg(video, t, dest, width, quality, tonemap) -> bool:
             return True
     return False
 
-
-def clip_args(video: str | Path, start: float, width: int) -> tuple[list[str], list[str], str]:
-    """For an ffmpeg command that encodes a clip from `start`: (args before -i, args after -i, -vf
-    chain). Seeks a pre-roll earlier on containers without an index and trims to `start` (output
-    -ss, which also trims the audio), and tone-maps HDR, so a clip neither opens on grey garbage
-    nor looks washed out. Falls back to a plain seek if probing fails."""
-    try:
-        info = probe(video)
-    except Exception:
-        return ["-ss", f"{start:.3f}"], [], f"scale='min({width},iw)':-2"
-    seek = max(0.0, start - info.preroll)
-    before = ["-ss", f"{seek:.3f}"] if seek > 0 else []
-    after = ["-ss", f"{start - seek:.3f}"] if start - seek > 1e-3 else []
-    return before, after, ",".join(output_filter(info, width, True))

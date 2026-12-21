@@ -16,12 +16,14 @@ services:
     volumes:
       - /path/to/Media:/data                        # same media root Plex mounts at /data
       - ./config-data:/config                       # wordlist (profanity.txt) + model cache
+      # - /path/to/Media/Cleaned:/clean               # a separate clean library (see CLEANFILTER_CLEAN_LIBRARY below)
     environment:
       - TZ=UTC
       - CLEANFILTER_CONFIG=/config
       - CLEANFILTER_LIBRARIES=/data/Movies,/data/TV Series
-      - CLEANFILTER_OUTPUT_MODE=same-folder         # same-folder (default) or separate-dir
+      - CLEANFILTER_OUTPUT_MODE=same-folder         # same-folder (default), separate-dir or clean-library
       # - CLEANFILTER_OUTPUT_DIR=/data/_clean       # used when CLEANFILTER_OUTPUT_MODE=separate-dir
+      # - CLEANFILTER_CLEAN_LIBRARY=/clean          # used when CLEANFILTER_OUTPUT_MODE=clean-library (mount it, and give Plex the same path)
       # - CLEANFILTER_WHISPER_MODEL=small
       # Optional: trigger a Plex library scan after each render
       # - PLEX_URL=http://plex-host:32400

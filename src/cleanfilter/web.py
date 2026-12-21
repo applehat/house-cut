@@ -19,9 +19,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, media, plex, ratings as ratings_mod, review, subclean, verify as verify_mod
+from . import __version__, autoanalyze, devices, encoders, media, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
+from . import render as render_mod
+from . import subtitles as subs_mod
 from .render import edition_output_path
 from .segments import read_json
 
@@ -56,9 +58,23 @@ class WebSettings:
     output_dir: Path | None = field(default_factory=lambda: (
         Path(os.environ["CLEANFILTER_OUTPUT_DIR"]) if os.environ.get("CLEANFILTER_OUTPUT_DIR") else None
     ))
+    # a separate library root for clean editions (mode "clean-library"): Title (Year)/Title (Year).mkv inside it
+    clean_library: Path | None = field(default_factory=lambda: (
+        Path(os.environ["CLEANFILTER_CLEAN_LIBRARY"]) if os.environ.get("CLEANFILTER_CLEAN_LIBRARY") else None
+    ))
     edition: str = field(default_factory=lambda: os.environ.get("CLEANFILTER_EDITION") or "Clean")
     whisper_model: str = field(default_factory=lambda: os.environ.get("CLEANFILTER_WHISPER_MODEL") or "small")
     preview_dir: Path = field(default_factory=lambda: Path(tempfile.gettempdir()) / "cleanfilter-previews")
+
+    def target_path(self, video: Path, override_mode: str | None = None, ext: str = ".mkv") -> tuple[Path, Path | None]:
+        """(expected output file, --out-dir for the render or None) for the given output mode."""
+        mode = (override_mode or self.output_mode or "same-folder").strip().lower()
+        if mode == "clean-library":
+            if not self.clean_library:
+                raise ValueError("no clean library folder is configured (CLEANFILTER_CLEAN_LIBRARY)")
+            return render_mod.clean_library_path(video, self.libraries, self.clean_library, ext), None
+        d = self.effective_output_dir(mode)
+        return edition_output_path(video, self.edition, d, ext), d
 
     def effective_output_dir(self, override_mode: str | None = None) -> Path | None:
         mode = (override_mode or self.output_mode or "same-folder").strip().lower()
@@ -69,6 +85,8 @@ class WebSettings:
 
 # ------------------------------------------------------------------ Browser playback helpers
 # Containers/codecs that mainstream browsers (Chrome, Firefox, Safari, Edge) play natively.
+CLIP_PREROLL = 12.0  # seconds decoded before a preview clip and trimmed off (open-GOP safe)
+
 _BROWSER_CONTAINERS = {
     ".mp4": {"video": {"h264", "av1", "vp9"}, "audio": {"aac", "mp3", "opus", "flac", None}},
     ".m4v": {"video": {"h264"}, "audio": {"aac", "mp3", None}},
@@ -192,13 +210,13 @@ class LibraryIndex:
             return True
         if "{edition-" in p.name.lower():
             return True
-        out_dir = self.settings.output_dir
-        if out_dir:
-            try:
-                p.resolve().relative_to(out_dir.resolve())
-                return True
-            except ValueError:
-                pass
+        for out_dir in (self.settings.output_dir, self.settings.clean_library):
+            if out_dir:
+                try:
+                    p.resolve().relative_to(out_dir.resolve())
+                    return True      # clean editions are never listed as source films
+                except ValueError:
+                    pass
         return False
 
     def scan(self) -> None:
@@ -277,6 +295,8 @@ class LibraryIndex:
             except Exception:
                 review_status = "error"
 
+        lib_clean = (render_mod.clean_library_path(video, self.settings.libraries, self.settings.clean_library)
+                     if self.settings.clean_library else None)
         same_clean = edition_output_path(video, self.settings.edition, None)
         sep_dir = self.settings.effective_output_dir("separate-dir")
         sep_clean = edition_output_path(video, self.settings.edition, sep_dir) if sep_dir else None
@@ -285,6 +305,8 @@ class LibraryIndex:
             clean_path = str(same_clean)
         elif sep_clean and sep_clean.exists():
             clean_path = str(sep_clean)
+        elif lib_clean and lib_clean.exists():
+            clean_path = str(lib_clean)
 
         return {
             "id": item["id"],
@@ -370,7 +392,8 @@ class RenderRequest(BaseModel):
     verify: bool = True  # listen to the clean audio afterwards and report words still recognisable
     verify_fix: bool = False  # repair the review first (widen / add mutes) instead of only reporting
     mute_mode: str | None = None  # None = the film's setting (review), else "all" / "centre"
-    output_mode: str | None = None  # "same-folder" | "separate-dir"
+    output_mode: str | None = None  # "same-folder" | "separate-dir" | "clean-library"
+    keep_other_audio: bool = False  # keep soundtrack tracks in other languages (default: main track + aligned same-language tracks)
     overwrite: bool = True
     plex_scan: bool = True
 
@@ -410,6 +433,11 @@ class ReviewUpdateRequest(BaseModel):
     audio: AudioOptions | None = None  # omitted = leave the film's setting unchanged
 
 
+class SubtitlePreviewRequest(BaseModel):
+    segments: list[SegmentModel] | None = None  # the review as it stands in the editor; omitted = the saved review
+    style: str | None = None
+
+
 class VerifyRequest(BaseModel):
     video_id: str
     fix: bool = False  # widen / add mutes in the review file (the review screen leaves this to the user)
@@ -442,6 +470,18 @@ class AutoSettingsPatch(BaseModel):
 class QueueExistingRequest(BaseModel):
     confirm: bool = False
     expected_count: int | None = None
+
+
+class PlexChooseRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    server_id: str
+    connection_index: int | None = None
+    url: str | None = None
+
+
+class PlexPathsRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    map: list[dict[str, str]]
 
 
 # ------------------------------------------------------------------ App factory
@@ -480,6 +520,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "libraries": [str(p) for p in cfg.libraries],
             "output_mode": cfg.output_mode,
             "output_dir": str(cfg.effective_output_dir("separate-dir")) if cfg.output_dir else None,
+            "clean_library": str(cfg.clean_library) if cfg.clean_library else None,
             "edition": cfg.edition,
             "whisper_model": cfg.whisper_model,
             "whisper": whisper_status(),
@@ -693,6 +734,60 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             out["seconds"] = res["stats"].get("total_s")
         return out
 
+    subtitle_cache: dict[tuple[str, int], tuple[list[dict], list[dict]]] = {}
+
+    @app.post("/api/media/{video_id}/subtitles/clean")
+    def api_media_clean_subtitles(video_id: str, body: SubtitlePreviewRequest | None = None) -> dict[str, Any]:
+        """The subtitle cues that will be written for the clean edition, on the original film timeline.
+
+        Same code path as the render: the film's text subtitle track in the analysed language is cleaned by
+        subclean with the film's subtitle style and the keep / mute choices (`segments` when the editor sends
+        its current, maybe unsaved, state), before any cut retiming. Each cue has `text` (clean) and `orig`."""
+        from .wordlist import WordList, DEFAULT_TIERS
+        item = _require_video(video_id)
+        p: Path = item["path"]
+        rp = review.review_path_for(p, cfg.review_dir)
+        doc = read_json(rp) if rp.exists() else None
+        key = (video_id, int(item["mtime"]))
+        if key not in subtitle_cache:
+            try:
+                subtitle_cache[key] = subs_mod.collect_sources(p)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Could not read the subtitles: {exc}")
+        sources, skipped = subtitle_cache[key]
+        if not sources:
+            return {"available": False, "reason": "no text subtitle track in the file or next to it",
+                    "skipped": skipped, "cues": []}
+        want = subclean.style_for(doc, body.style if body else None)
+        if body and body.style and body.style.strip().lower() not in subclean.STYLES:
+            raise HTTPException(status_code=400, detail=f"Invalid subtitle style: {body.style!r}")
+        lang = media.lang_code(((doc or {}).get("analysis") or {}).get("language")) or "en"
+
+        def rank(src: dict) -> tuple:
+            return (not src.get("forced"), media.lang_code(src.get("language")) == lang,
+                    media.lang_code(src.get("language")) in (None, lang), len(src["cues"]))
+        best = max(sources, key=rank)
+        segs = [s.model_dump() for s in body.segments] if body and body.segments is not None \
+            else ((doc or {}).get("segments") or [])
+        tiers = (((doc or {}).get("analysis") or {}).get("tiers") or DEFAULT_TIERS)
+        try:
+            wl = WordList.load(wordlist_path(None), tiers)
+        except (OSError, SystemExit):
+            wl = None
+        smap = subclean.SubstitutionMap.load(None) if want in ("clean", "playful") else None
+        cleaner = subclean.Cleaner(segs, wl, want, smap)
+        stats = {"masked_words": 0, "kept_words": 0, "unmatched_masked": 0, "sentences_replaced": 0,
+                 "cues_removed": 0, "style": want}
+        out = []
+        for c in best["cues"]:       # cue by cue (what Cleaner.clean does), so each keeps its source text
+            d = cleaner.clean_cue(dict(c), stats)
+            out.append({"start": round(float(c["start"]), 3), "end": round(float(c["end"]), 3),
+                        "text": d["text"] if d is not None else "", "orig": c["text"]})
+        return {"available": True, "style": want, "origin": best["origin"], "language": best.get("language"),
+                "title": best.get("title"), "cues": out, "stats": stats,
+                "tracks": [{"origin": x["origin"], "language": x.get("language"), "cues": len(x["cues"]),
+                            "forced": bool(x.get("forced"))} for x in sources]}
+
     @app.get("/api/subtitles/preview")
     def api_subtitle_preview(text: str = Query(..., max_length=200), style: str | None = None) -> dict[str, Any]:
         """What a muted word/phrase looks like in the clean subtitles with the given style."""
@@ -730,14 +825,32 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         mime, _ = mimetypes.guess_type(str(p))
         return FileResponse(p, media_type=mime or "application/octet-stream", filename=p.name)
 
+    def review_mute_mode(p: Path) -> str:
+        try:
+            doc = read_json(review.review_path_for(p, cfg.review_dir))
+            m = str((doc.get("audio") or {}).get("mute_mode") or "")
+            return m if m in ("all", "centre") else render_mod.DEFAULT_MUTE_MODE
+        except Exception:
+            return render_mod.DEFAULT_MUTE_MODE
+
     @app.get("/api/media/{video_id}/clip")
     def api_media_clip(
         video_id: str,
         start: float = Query(ge=0.0),
         end: float = Query(gt=0.0),
         pad: float = Query(default=3.0, ge=0.0, le=15.0),
+        clean: bool = Query(default=False),
+        mutes: str | None = Query(default=None, max_length=8000),
+        mode: str | None = Query(default=None),
     ) -> FileResponse:
-        """Generate (and cache) a short browser-playable H.264/AAC MP4 preview clip around a segment."""
+        """Generate (and cache) a short browser-playable H.264/AAC MP4 preview clip around a segment.
+
+        clean=1 returns the same clip with its audio run through the renderer's mute graph: `mutes` lists
+        the spans to silence ("start-end", comma separated, movie seconds, "-a" suffix = silence every
+        channel) exactly as currently set in the review (unsaved changes included), `mode` is the film's
+        mute mode (all | centre). The audio comes from the film's main track with its real channel layout
+        and is downmixed to stereo; the video is copied from the cached original clip, so only the audio
+        is re-encoded."""
         item = _require_video(video_id)
         p: Path = item["path"]
         clip_start = max(0.0, round(start - pad, 2))
@@ -751,20 +864,28 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             except Exception:
                 clip_audio[akey] = 0
         aidx = clip_audio[akey]
-        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}_v2.mp4"  # v2: pre-roll, tone-mapped
+        pre = min(clip_start, CLIP_PREROLL)
+        key = f"{video_id}_{item['mtime']}_a{aidx}_{clip_start:.2f}_{clip_dur:.2f}_v3.mp4"  # v3: pre-roll + HDR tone-map
         out = cfg.preview_dir / key
+        headers = {"X-Clip-Start": f"{clip_start:.3f}", "X-Clip-Duration": f"{clip_dur:.3f}",
+                   "X-Audio-Stream": str(aidx), "Cache-Control": "public, max-age=3600"}
         if not out.exists():
             with clip_lock:
                 if not out.exists():
                     tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{key}"
-                    # seek before the start on .m2ts (else the clip opens on grey garbage), tone-map HDR
+                    # HDR is tone-mapped so the clip is not washed out (frames.output_filter)
                     from . import frames as frames_mod
-                    ss_in, ss_out, clip_vf = frames_mod.clip_args(p, clip_start, 960)
+                    try:
+                        clip_vf = ",".join(frames_mod.output_filter(frames_mod.probe(p), 960, True))
+                    except Exception:
+                        clip_vf = "scale='min(960,iw)':-2"
                     cmd = [
                         "ffmpeg", "-hide_banner", "-v", "error", "-y",
-                        *ss_in,
+                        # decode from a little earlier and trim: a plain fast seek lands on a keyframe of
+                        # an open GOP (.m2ts, HEVC remuxes) and leaves broken leading frames
+                        "-ss", f"{clip_start - pre:.3f}",
                         "-i", str(p),
-                        *ss_out,
+                        "-ss", f"{pre:.3f}",
                         "-t", f"{clip_dur:.3f}",
                         "-map", "0:v:0",
                         "-map", f"0:a:{aidx}?",
@@ -784,15 +905,48 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                         )
                     tmp.replace(out)
 
-        return FileResponse(
-            out,
-            media_type="video/mp4",
-            headers={
-                "X-Clip-Start": f"{clip_start:.3f}",
-                "X-Clip-Duration": f"{clip_dur:.3f}",
-                "Cache-Control": "public, max-age=3600",
-            },
-        )
+        if not clean:
+            return FileResponse(out, media_type="video/mp4", headers=headers)
+
+        try:
+            spans = render_mod.parse_preview_mutes(mutes)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        mm = (mode or review_mute_mode(p)).lower()
+        if mm not in ("all", "centre"):
+            raise HTTPException(status_code=400, detail="mode must be 'all' or 'centre'")
+        inside = [s for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur]
+        sig = hashlib.sha1(json.dumps([mm, [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
+                                            for s in sorted(inside, key=lambda s: s["start"])]]).encode()).hexdigest()[:12]
+        cout = cfg.preview_dir / f"{key[:-4]}_clean_{sig}.mp4"
+        if not cout.exists():
+            with clip_lock:
+                if not cout.exists():
+                    try:
+                        graph, _notes = render_mod.preview_audio_filter(p, aidx, clip_start, clip_dur, inside, mm, pre=pre)
+                    except Exception as exc:
+                        raise HTTPException(status_code=500, detail=f"Preview audio failed: {exc}")
+                    tmp = cfg.preview_dir / f".tmp_{os.getpid()}_{cout.name}"
+                    cmd = [
+                        "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                        "-i", str(out),
+                        "-ss", f"{clip_start - pre:.3f}", "-i", str(p),
+                        "-filter_complex", graph,
+                        "-map", "0:v:0", "-map", "[a]",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-t", f"{clip_dur:.3f}",
+                        "-movflags", "+faststart", str(tmp),
+                    ]
+                    res = subprocess.run(cmd, capture_output=True, text=True)
+                    if res.returncode != 0 or not tmp.exists():
+                        tmp.unlink(missing_ok=True)
+                        raise HTTPException(
+                            status_code=500,
+                            detail=f"Clean preview failed: {(res.stderr or 'ffmpeg error').strip()[:300]}",
+                        )
+                    tmp.replace(cout)
+        headers["X-Clean"] = "1"
+        headers["X-Mute-Mode"] = mm
+        return FileResponse(cout, media_type="video/mp4", headers=headers)
 
     # ---------------------------------------------------------- Review UI support
     frame_dir = cfg.preview_dir / "frames"
@@ -848,6 +1002,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             media_info_cache[key] = _probe_streams(p)
         probe = media_info_cache[key]
         ok, why = _browser_playable(p, probe)
+        if ok:   # streaming plays the first audio track: only valid when that is the film's main soundtrack
+            akey = (video_id, item["mtime"])
+            if akey not in clip_audio:
+                try:
+                    clip_audio[akey] = media.pick_audio_stream(p)
+                except Exception:
+                    clip_audio[akey] = 0
+            if clip_audio[akey] != 0:
+                ok, why = False, "the main soundtrack is not the first audio track (previews are made from the right one)"
         mime, _ = mimetypes.guess_type(str(p))
         return {
             "filename": p.name,
@@ -1003,10 +1166,15 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if doc.get("status") != "approved":
             raise HTTPException(status_code=400, detail="Review file must be approved before rendering")
 
-        out_dir_path = cfg.effective_output_dir(body.output_mode)
+        omode = (body.output_mode or cfg.output_mode or "same-folder").strip().lower()
+        if omode not in ("same-folder", "separate-dir", "clean-library"):
+            raise HTTPException(status_code=400, detail=f"Invalid output mode: {omode!r}")
+        try:
+            expected, out_dir_path = cfg.target_path(video, omode)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         if out_dir_path:
             out_dir_path.mkdir(parents=True, exist_ok=True)
-        expected = edition_output_path(video, cfg.edition, out_dir_path)
 
         cmd = [
             sys.executable, "-m", "cleanfilter", "render", str(video),
@@ -1016,8 +1184,12 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "--codec", body.codec,
             "--blur-method", body.blur_method,
         ]
-        if out_dir_path:
+        if omode == "clean-library":
+            cmd += ["--output", str(expected)]   # the render creates the title folder; the original is never touched
+        elif out_dir_path:
             cmd += ["--out-dir", str(out_dir_path)]
+        if body.keep_other_audio:
+            cmd.append("--keep-other-audio")
         if body.bleep:
             cmd.append("--bleep")
         if body.overwrite:
@@ -1142,6 +1314,78 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     @app.post("/api/ratings/refresh")
     def api_ratings_refresh() -> dict[str, Any]:
         return rating_svc.refresh_plex(force=True)
+
+    # ---------------------------------------------------------- Sign in with Plex (separate block)
+    # Logic lives in plexauth.py, the only code that talks to plex.tv. No response below ever carries a token.
+    plex_auth = plexauth.PlexAuth(config_dir)
+    app.state.plexauth = plex_auth
+    rating_svc.path_map_fn = lambda: plexauth.load_path_map(config_dir())
+
+    def _plex_state() -> dict[str, Any]:
+        st = plex_auth.status()
+        st["servers"] = plex_auth.servers() if st["choosing_server"] else []
+        st["path_map"] = plexauth.load_path_map(config_dir())
+        return st
+
+    def _plex_changed() -> None:
+        rating_svc.reload_paths()
+        threading.Thread(target=lambda: rating_svc.refresh_plex(force=True), name="cleanfilter-ratings", daemon=True).start()
+
+    @app.get("/api/plex/auth")
+    def api_plex_auth() -> dict[str, Any]:
+        return _plex_state()
+
+    @app.post("/api/plex/auth/start")
+    def api_plex_auth_start() -> dict[str, Any]:
+        try:
+            return plex_auth.start()
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+
+    @app.get("/api/plex/auth/poll")
+    def api_plex_auth_poll() -> dict[str, Any]:
+        try:
+            res = plex_auth.poll()
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        return {**res, **_plex_state()} if res.get("state") == "signed_in" else {**res, "pin_pending": plex_auth.status()["pin_pending"]}
+
+    @app.post("/api/plex/auth/choose")
+    def api_plex_auth_choose(body: PlexChooseRequest) -> dict[str, Any]:
+        try:
+            plex_auth.choose(body.server_id, url=body.url, connection_index=body.connection_index)
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        _plex_changed()
+        return _plex_state()
+
+    @app.post("/api/plex/auth/sign-out")
+    def api_plex_auth_sign_out() -> dict[str, Any]:
+        plex_auth.sign_out()
+        return _plex_state()
+
+    @app.put("/api/plex/paths")
+    def api_plex_paths(body: PlexPathsRequest) -> dict[str, Any]:
+        plexauth.save_path_map(config_dir(), body.map)
+        rating_svc.reload_paths()
+        return _plex_state()
+
+    @app.get("/api/plex/test")
+    def api_plex_test() -> dict[str, Any]:
+        """Server name, library sections with their paths, and whether each maps onto this app's library roots."""
+        url, token, source = plexauth.effective_connection(config_dir())
+        if not (url and token):
+            raise HTTPException(status_code=400, detail="Plex is not connected")
+        index.ensure_scanned()
+        with index._lock:
+            sample = [str(v["path"]) for v in index._by_id.values()]
+        try:
+            res = plexauth.connection_test(
+                url, token, [str(p) for p in cfg.libraries], plexauth.load_path_map(config_dir()),
+                sample, plex_auth._http)
+        except plexauth.PlexAuthError as exc:
+            raise HTTPException(status_code=502, detail=str(exc))
+        return {**res, "source": source}
 
     # Branding assets (favicon, touch icon, header logo) from the static folder.
     def _static_asset(name: str, media_type: str):

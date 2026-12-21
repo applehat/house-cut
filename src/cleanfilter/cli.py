@@ -222,6 +222,9 @@ def analyze_one(video: Path, a) -> Path:
         "tiers": _tiers(a.tiers),
         "wordlist": wordlist_path(a.wordlist),
     }
+    analysis["language"] = None if a.language == "auto" else a.language
+    if prof and prof.get("audio"):
+        analysis["audio"] = prof["audio"]
     if prof and "whisper" in prof:
         w = prof["whisper"]
         d = doc_dur = float(prof.get("duration") or 0) or 1.0
@@ -417,7 +420,7 @@ def cmd_render(a) -> int:
                  tiers=None if (a.tiers or "default").strip().lower() == "default" else _tiers(a.tiers),
                  force_unapproved=a.force, subtitle_style=a.subtitle_style, substitutions=a.substitutions,
                  hard_cuts=a.hard_cuts, snap=not a.no_snap, mute_mode=a.mute_mode,
-                 centre_threshold_db=a.centre_threshold)
+                 centre_threshold_db=a.centre_threshold, keep_other_audio=a.keep_other_audio)
     if a.dry_run:
         print(res["command"])
         _print({k: v for k, v in res.items() if k != "command"})
@@ -522,6 +525,7 @@ def cmd_serve(a) -> int:
         work_dir=Path(a.work_dir) if a.work_dir else WebSettings().work_dir,
         output_mode=a.output_mode or WebSettings().output_mode,
         output_dir=Path(a.out_dir) if a.out_dir else WebSettings().output_dir,
+        clean_library=Path(a.clean_library) if a.clean_library else WebSettings().clean_library,
         edition=a.edition or WebSettings().edition,
     )
     app = create_app(settings)
@@ -728,6 +732,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "mutes for words nobody listed, up to --verify-rounds rounds; new segments are "
                         "marked source=verify")
     q.add_argument("--verify-rounds", type=int, default=3)
+    q.add_argument("--keep-other-audio", action="store_true",
+                   help="keep every audio track of the source. By default the clean edition keeps the main "
+                        "track (first, default) and tracks in the same language that line up with it, and drops "
+                        "other-language and commentary tracks, because the mutes are timed to the analysed dialogue")
     q.add_argument("--mute-mode", choices=["all", "centre"], default=None,
                    help="all: silence every channel over a mute. centre: on surround tracks silence the centre "
                         "(dialogue) channel, and the other channels only where they carry the word too, so music "
@@ -779,7 +787,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--library", action="append", help="library root path (repeatable; default: $CLEANFILTER_LIBRARIES or /data)")
     q.add_argument("--review-dir", help="directory for .cleanfilter.json review files")
     q.add_argument("--work-dir", help="directory for temporary/work files")
-    q.add_argument("--output-mode", choices=["same-folder", "separate-dir"], help="where Clean editions are written")
+    q.add_argument("--output-mode", choices=["same-folder", "separate-dir", "clean-library"], help="where Clean editions are written")
+    q.add_argument("--clean-library", help="root of a separate clean library (output mode clean-library): Title (Year)/Title (Year).mkv inside it; default $CLEANFILTER_CLEAN_LIBRARY")
     q.add_argument("--out-dir", help="output directory when --output-mode separate-dir is used")
     q.add_argument("--edition", help="Plex edition name (default: Clean)")
     q.set_defaults(func=cmd_serve)

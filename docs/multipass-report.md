@@ -138,3 +138,92 @@ Muting only the centre keeps the effects and music of the scene intact, which is
 * A Deadpool & Wolverine remux lists an unrelated low-bit-rate 5.1 track as audio stream 0; the real TrueHD 7.1
   English mix is stream 1. Analysis used stream 0 unconditionally; it now picks the main English
   track (`media.pick_audio_stream`).
+
+## What was built (follow-up, December 2026)
+
+The recommendations above were implemented. Numbers below were measured on the same RTX 3070 Ti, with
+whisper.cpp `large-v3-turbo`, on Deadpool (2016, 104 baseline mutes) and Deadpool & Wolverine (D&W, 2 h 8 min,
+TrueHD 7.1). **Nobody has listened to any of this audio**; everything is "what Whisper still recognises".
+"Leak" = a listed word Whisper still hears within 1.5 s of a mute; run-to-run noise is about 5.
+
+### Padding
+Leaks on Deadpool (2016) for different (before / after) paddings, whisper.cpp word times:
+
+| before / after (s) | leaks | | before / after (s) | leaks |
+|---|---|---|---|---|
+| 0.08 / 0.12 (old) | 44, 47 | | 0.25 / 0.25 | 36 |
+| 0.40 / 0.12 | 39 | | 0.30 / 0.70 | 15 |
+| 0.15 / 0.30 | 32 | | 0.40 / 0.40 | 22 |
+| 0.15 / 0.40 | 17 | | 0.50 / 0.50 | 15 |
+| 0.20 / 0.40 | 19 | | 0.20 / 0.50 | 15 |
+| **0.08 / 0.40 (chosen)** | **7** | | 0.08 / 0.60 | 19 |
+
+The end padding is the lever (0.4 s or more); start padding on its own gave nothing measurable. The cost:
+muted seconds 74 to 103 and touched neighbouring words 52 to 152. About 15 leaks is a floor made of new words found, not
+padding. Capping the end padding at the next word's start (`pad_end` experiment) made it *worse* (47 and 34
+leaks): the gain comes from covering the region after the word, so it was not kept. Whisper's two passes disagree about a word's
+start by 0.3 s (p75) and its end by 0.4 s (p75), 0.9 s (p90). **Caveat:** these timings are Whisper's; the
+owner found a D&W mute stored at 96.08 to 96.61 that falls after the word "hell", so absolute timing may be worse than the table says (subtitle-first timing is being built separately).
+
+### Thorough pass (second pass on the centre channel)
+Deadpool (2016): the centre pass found 111 listed words, 21 new. D&W: 187 words, **30 new** (about 2 to 2.5 minutes when the
+GPU is free; 408 s while it was shared). D&W's profanity segments: 241 (178 from the normal pass, 30
+from the centre pass, 33 subtitle-only, down from 54 subtitle-only before, so 21 earlier guesses are now heard),
+plus 24 + 22 + 4 nudity segments and 2 scene keeps, 293 in all. Default: automatic, on when the transcription
+runs on a GPU, off on the CPU. Demucs vocal separation was measured earlier and not added.
+
+### Mute check (`verify`) and repair
+| film | mutes checked | recognisable | after `--fix` |
+|---|---|---|---|
+| Deadpool (2016) | 157 segments | 19 (16 leaks, 3 misses), 331 s | 19, 12, 4 over three checks, 31 changes, 822 s |
+| D&W, stream 1, all-channel muting | 239 merged mutes | 15 (12 leaks, 3 misses), 449 s | 15, then 6 (5 leaks, 1 miss) after round 1's 15 fixes; round 3 crashed (see below), so no final number |
+
+Round times were 4 to 5 minutes per check on both films (a check is one full transcription of the clean audio, 2 hours on
+D&W; it was 21 minutes when the GPU was shared with another job). The first D&W repair run crashed in whisper.cpp
+in round 3 (exit code 0xC0000409, while two other GPU jobs were running), which is why
+`verify --fix` saves each round's fixes before the next check runs. Check results are stored in
+`<name>.cleanfilter.verify.json`; a render's own check is the same pass on the filters the render uses (it does not decode the
+finished file).
+
+A second D&W repair run on the final code was started and stopped after 17 minutes of its first transcription because three GPU jobs were sharing the card (it would have taken about 100 minutes); it is not part of these numbers.
+
+### Centre-aware muting against full muting (the decision)
+The question was whether silencing only the centre channel (plus other channels where they carry the word) leaves
+more recognisable words than silencing everything. On D&W (same review, same check, stream 1):
+
+| mode | recognisable after the check |
+|---|---|
+| all channels muted | 15 |
+| centre-aware, first plan (level test only, threshold -12 dB) | 26 (16 only in this mode, 5 only with full muting) |
+| centre-aware, improved plan (downmix weights, per-window level normalisation, plus the channel-group transcription) | 19 (16 leaks, 3 misses) |
+
+The improved plan marks 79 of 239 mutes (52 by level, 27 because the other channels are heard saying the word) to silence all
+channels as well. The level ratio of the leaking mutes ranged from -33 to -7 dB against the centre (median over
+all mutes -22.9 dB, 90th percentile -8.4, maximum +36), so no single threshold separates them: catching 13 of the 16 needed
+-30 dB, which would silence 174 of 234 mutes and give up most of the advantage. **Decision: the default stays full
+muting ("all"); centre-aware is opt-in** (`--mute-mode centre`, per film in the review, per render in the dialog) for owners who prefer to hear the
+scene's music and effects, with this measured cost: a few more recognisable words, which Check mutes and `--verify-fix` (it marks
+the segment *mute everything*) can find and close. The difference between 15 and 19 is within the run-to-run noise
+of the check, but it is not smaller than full muting, so full muting is the safe default.
+
+How much quieter or louder: over the 235 mutes of the clips in `cleanfilter-devlib/listen/`, the bed that centre-aware muting leaves playing is
+between -35.6 dB (10th percentile) and -6.2 dB (90th) relative to the original (median -16.8 dB), at -68 to -36 dBFS (median -49.7).
+Full muting is silence. 74 of the 235 mutes silence every channel in centre-aware mode, 160 leave the other channels playing. The stereo
+downmix of those is *louder* than silence by definition; it is never louder than the original, because only the original's own channels are
+kept. The ten ten-second clips (five moments, each muted both ways) are the thing to listen to.
+
+### Audio tracks
+D&W track 0 is an **untagged Russian dub** (AC3 5.1, 384 kb/s), track 1 the English TrueHD 7.1 and track 2 an English AC3 5.1
+(640 kb/s). Language detection on one mid-film sample called track 0 English once, so it votes over up to seven 30 s samples (ru in 5 of 7, en
+in 2 for track 0; en in 2 of 2 for tracks 1 and 2, which stop after two agree). Result: track 1 is the main track, track 2 is kept (it lines up
+with track 1), track 0 is dropped from the clean edition unless `--keep-other-audio` is given. The old preview played track 0, the Russian
+dub: that explains a reported 0.74 s offset between a preview and an English reference, since the dub's dialogue is cut differently.
+Clip audio and video were compared with a decode-from-earlier reference on D&W (starts at 90, 92 and 125 s): lag 0.000 s for the audio; the first frames of a
+plain fast-seek clip on this open-GOP remux are broken, so clips now decode from 12 s earlier and trim.
+
+### Not verified
+* Nobody has listened to the audio, the clips, or a rendered clean edition; every statement above is what Whisper recognises.
+* Centre-aware muting was checked on one 7.1 film. The preview of the centre mode skips the channel-group transcription.
+* The render's own check re-simulates the filters; it does not decode the output file. A full render of D&W with `--verify` was not run on the whole film in this work (a synthetic 5.1 file was).
+* Mute timing itself (Whisper's word times) is not trusted: see the caveat under *Padding*.
+* Language detection was run on three tracks of one film plus synthetic files.

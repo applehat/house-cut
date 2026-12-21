@@ -318,6 +318,23 @@ class ProgressReporter:
                   f" ({pos:.1f}/{self.duration:.1f}s)", file=self.log, flush=True)
 
 
+def detect_language(wav: Path, model: str = DEFAULT_MODEL, device: str = "auto", log=sys.stderr) -> tuple[str | None, float]:
+    """Whisper's language detection on a short WAV (`whisper-cli -dl`): (two-letter code, probability)."""
+    from . import devices
+    exe = binary()
+    if not exe:
+        raise RuntimeError("whisper-cli not found (set CLEANFILTER_WHISPERCPP_BIN)")
+    binfo = binary_info(exe)
+    model_path = ensure_model(model, log)
+    want_gpu = binfo["cuda_build"] and (device or "auto").lower() != "cpu" and devices.cuda_available()
+    cmd = [exe, "-m", str(model_path), "-f", str(wav), "-dl", "-l", "auto"] + ([] if want_gpu else ["-ng"])
+    r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600)
+    m = re.search(r"auto-detected language:\s*([a-z]{2,3})\s*\(p\s*=\s*([0-9.]+)\)", (r.stdout or "") + (r.stderr or ""))
+    if not m:
+        return None, 0.0
+    return m.group(1), float(m.group(2))
+
+
 # ------------------------------------------------------------------ run
 def transcribe(video: Path, model: str = DEFAULT_MODEL, language: str | None = "en",
                threads: int = 0, audio_stream: int | None = None, vad: bool | None = None,

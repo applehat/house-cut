@@ -75,7 +75,7 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 ### 2. Review UI redesign (done)
 - Built in `static/review.js` and `static/review.css` (no build step): big player with an overview timeline and a zoomed strip with draggable handles, review queue with M/B/C/K/Enter keys, bulk actions (mute all per tier, blur/cut all per visual category, accept all >= 90 %, reset to suggested), by-word grouping, live preview of mute/blur/cut, pending-reviews list on the Review tab, detection thumbnails with boxes and a full-screen detection viewer with decide-and-next, clip prefetch for the next segments, undo.
 - Language segments are mute/keep only; nudity and sex-scene segments are blur/cut/keep. The review screen shows the text a muted word gets in the subtitles; since step 3 the style is chosen per film and the text can be overridden per segment.
-- Unconfirmed detections (`confirmed: false`) are hidden behind a toggle; detector-specific segment fields survive a save from the UI.
+- Detections the analyzer could not confirm (`confirmed: false`) were first hidden behind a toggle; since the review-list rework below they are shown in place as *less certain*. Detector-specific segment fields survive a save from the UI.
 - Phone layout: card library, stacked review and jobs, bottom-sheet dialogs, deep links (`#review/<id>`, `#jobs`). `tests/test_static_ui.py` guards it.
 - New endpoints: `GET /api/reviews/pending`, `GET /api/media/{id}/info` (ffprobe codec check and whether the browser can play the original), `GET /api/media/{id}/frame` (JPEG at time `t`, optionally with a segment's boxes drawn), `GET /static/{name}`.
 - `scripts/dev_server.py` runs the app on a synthetic library under `.dev/` for UI work.
@@ -134,6 +134,15 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
   - Trim: cut only the explicit seconds and blur the lead-in and lead-out.
   - Obscure: full-frame heavy blur or dim, keeping the dialogue audio.
 
+### Review list rework (done)
+- Owner feedback on Deadpool & Wolverine: filter chips mixed kinds and word tiers ("Blasphemy" next to "Nudity", so most combinations were empty), "Sex scene 2" showed one row because the other was a hidden "unconfirmed" item, "confirmed / unconfirmed" read like a human check, and the full-screen detection viewer took over the page.
+- Filters are now kind first (Language, Nudity, Sex scenes, Crude sentences, Manual; only kinds present), with word tiers and By word only under Language, and *Likely / Less certain* chips only for a kind that has both. Chip counts are computed with the other active filters, so each equals the rows it shows (multi-tier words such as "blasphemy, strong" count under both tiers).
+- `confirmed: false` items are shown faded with a "less certain" tag and a plain "why it was flagged" line (from the `confirm` stats or the scene reason); no hidden toggle. The stored fields are unchanged.
+- Bulk actions follow the filters (per tier under Language, per kind otherwise, "likely" only when a kind has less certain items; scoped to the chosen kind).
+- Thumbnails open a popup of just that frame over the page (Esc / tap to close, page and scroll untouched); the full-screen viewer with its own decide buttons is gone.
+- Also: pending-review cards show kinds ("Language 239 · Nudity 50 · Sex scenes 2") instead of mixed tier keys; nudity labels read "Female breast exposed"; rows with a thumbnail no longer squeeze the label to a few letters on desktop; action buttons fill the row.
+- Checks: `tests/test_static_ui.py` (count = rows for every chip on a synthetic review, tiers only for Language, no "unconfirmed" text, no full-screen viewer) and `scripts/review_ui_check.js` (Playwright, 390x844 and 1440x900, on a real review).
+
 ### 5. README screenshots
 - Capture real screenshots from tower (library, jobs with progress, review screen) and add a short usage walkthrough to the README.
 
@@ -180,7 +189,16 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - `autoanalyze.py`: settings (`auto-analyze.json`, off by default), watcher thread (scan, stable-file check, skip rules, one auto job at a time, not during user jobs, quiet hours), confirmed "queue existing" action. Endpoints `GET/PUT /api/auto`, `POST /api/auto/queue-existing`, `POST /api/ratings/refresh`. Jobs carry `origin` and `reason`.
 - UI: **Auto** tab, rating pill and filter in the library, "auto" badge and reason in the jobs list.
 - Not yet verified against a real Plex server (all Plex responses are mocked in tests): the exact `contentRating` fields for episodes, and whether path matching holds for the owner's mounts.
+- Sign in with Plex (built, `plexauth.py`): plex.tv PIN link flow (`POST /api/v2/pins?strong=true`, poll `/api/v2/pins/{id}`, `/api/v2/user`, `/api/v2/resources`), server and connection picker, per-server access token stored in `plex-connection.json` (account token dropped after the pick), connection test with library paths and a user-editable Plex-to-app path prefix map (`plex-paths.json`, also used for ratings lookup and scan triggers). `PLEX_URL` / `PLEX_TOKEN` still win. Endpoints under `/api/plex/auth/*`, `/api/plex/test`, `/api/plex/paths`. All HTTP mocked in tests; the live flow against plex.tv is unverified.
 - Ideas: optional free metadata source (for example OMDb or TMDb with the owner's own key) as a third rating source; per-title rating override in the UI.
+
+### Audio tracks, preview and the clean library (built, December 2026)
+- **Main audio track by language.** `media.audio_languages` / `pick_audio_stream`: a track's language is its tag or, when missing and the file has several tracks, a weighted Whisper language vote over up to seven 30 s samples, cached in `audio-languages.json` in the config folder. A D&W remux: stream 0 untagged Russian dub, 1 English TrueHD 7.1 (main), 2 English AC3 5.1. Render keeps the main track first and default, plus same-language tracks that line up with it (`tracks_aligned`, 0.05 s); other languages are dropped unless `--keep-other-audio`. Output tracks carry language tags; verify checks every kept track.
+- **Preview sounds like the render.** `/api/media/{id}/clip?clean=1&mutes=...&mode=...` copies the original clip's video and re-encodes only the audio through the renderer's mute graph (main track, real layout, stereo). The review player has an Original / Clean switch and rebuilds the clip when a keep / mute choice changes (unsaved included). Limit: the centre-mode preview uses the level test but not the channel-group transcription (too slow for a clip).
+- **Clip sync.** Clips decode from 12 s earlier and trim; a plain fast seek leaves broken leading frames on open-GOP `.m2ts`/HEVC. No audio or video offset was measurable against a reference decode on D&W (`tests/test_preview_clip.py`).
+- **Subtitles over the player** from `POST /api/media/{id}/subtitles/clean` (same cleaning as the render, original film time), drawn from the player clock.
+- **Clean library output** (`CLEANFILTER_CLEAN_LIBRARY`, output mode `clean-library`, per-render override): Plex-named copy in a separate root, originals untouched.
+- **Open:** mute timing. The padding numbers were measured against Whisper word times, which are unreliable (a mute stored at 96.08 to 96.61 falls after the word "hell" in D&W); the subtitle-first detection work on `applehat/subs-first` owns timing from here. Preview of the centre mode is approximate. `verify` re-simulates the clean audio from the render's filters instead of decoding the rendered file.
 
 ## Later ideas
 - NudeNet threshold tuning (320n gives false positives); CLIP as a second opinion.

@@ -106,5 +106,83 @@ class TestStaticUI(unittest.TestCase):
         self.assertRegex(self.html, r"<video[^>]*\bplaysinline\b", "iOS needs playsinline to keep the player in the page")
 
 
+    def test_review_no_detector_jargon_or_takeover(self) -> None:
+        js = REVIEW_JS.read_text(encoding="utf-8")
+        css = REVIEW_CSS.read_text(encoding="utf-8")
+        # "confirmed / unconfirmed" is detector jargon; the stored field may be read, never shown
+        shown = re.findall(r'"[^"\n]*"', js) + re.findall(r"'[^'\n]*'", js) + re.findall(r">[^<>\n]+<", self.html)
+        self.assertFalse([s for s in shown if re.search(r"\bunconfirmed\b", s, re.I)], "UI text must not say 'unconfirmed'")
+        self.assertNotIn("rvUnconfChip", self.html)
+        # thumbnails open a popup over the page, not a full-screen mode that locks the page
+        self.assertNotRegex(css, r"\.rv-lb(?![a-z])", "the full-screen detection viewer is gone")
+        self.assertNotIn('document.body.style.overflow = "hidden"', js)
+        self.assertIn(".rv-pop {", css)
+
+    def test_review_filter_counts_match_rows(self) -> None:
+        """Every chip's count equals the rows its filter shows, and tiers exist only for Language."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        js = REVIEW_JS.read_text(encoding="utf-8")
+
+        def cut(a: str, b: str) -> str:
+            return js[js.index(a):js.index(b)]
+
+        helpers = "\n".join([
+            'const RV_CRUDE = "crude sentence";',
+            cut("function rvCap(", "function rvSnapT("),
+            cut("/* ---- kinds, tiers and strength", "function rvSnapshotNow("),
+            cut("function rvCounts(", "function rvRenderFilters("),
+        ])
+        harness = helpers + r"""
+const segs = [
+  {id: "a", category: "profanity", tier: "strong", action: "mute"},
+  {id: "b", category: "profanity", tier: "blasphemy, strong", action: "mute", reviewed: true},
+  {id: "c", category: "profanity", tier: "moderate", action: "keep"},
+  {id: "d", category: "nudity", action: "blur", confirmed: true},
+  {id: "e", category: "nudity", action: "keep", confirmed: false, confirm: {frames: 18, hit_frames: 2}},
+  {id: "e2", category: "nudity", action: "blur", confirmed: false},
+  {id: "f", category: "sex scene", action: "blur", confirmed: false},
+  {id: "g", category: "sex scene", action: "keep", confirmed: false},
+  {id: "h", category: "crude sentence", action: "keep", confirmed: false},
+];
+const rv = {fCat: "", fTier: "", fStr: "", unrev: false, view: "word"};
+function rvSegs() { return segs; }
+const rows = () => segs.filter(rvPass).length;
+const bad = [];
+for (const unrev of [false, true]) {
+  rv.unrev = unrev; rv.fCat = ""; rv.fTier = ""; rv.fStr = "";
+  const kinds = rvCounts("cat", {unrev: unrev});
+  let all = 0; for (const k in kinds) all += kinds[k];
+  if (all !== rows()) bad.push(["all", all, rows()]);
+  if (rvTierChoices()) bad.push("tier chips with no kind picked");
+  for (const k of Object.keys(kinds)) {
+    rv.fCat = k; rv.fTier = ""; rv.fStr = "";
+    if (kinds[k] !== rows()) bad.push([k, kinds[k], rows()]);
+    const tiers = rvTierChoices(), str = rvStrChoices();
+    if (k !== "profanity" && tiers) bad.push("tiers shown for " + k);
+    if (k !== "profanity" && rvViewNow() !== "time") bad.push("by-word view for " + k);
+    for (const t in (tiers || {})) { rv.fTier = t; if (tiers[t] !== rows()) bad.push([k, t, tiers[t], rows()]); }
+    rv.fTier = "";
+    for (const s in (str || {})) { rv.fStr = s; if (str[s] !== rows()) bad.push([k, s, str[s], rows()]); }
+    rv.fStr = "";
+    if (str && (!str.likely || !str.less)) bad.push("strength chips that cannot split " + k);
+  }
+}
+rv.unrev = false; rv.fCat = "profanity";
+if (rvTierChoices().strong !== 2) bad.push("a word in two tiers counts under both");
+rv.fCat = "sex scene";
+if (rows() !== 2) bad.push("sex scenes must show both rows, less certain ones included");
+if (rvStrChoices()) bad.push("sex scenes are all less certain: no strength split");
+if (rvWhy(segs[4]) !== "seen in 2 of 18 nearby frames") bad.push("why: " + rvWhy(segs[4]));
+console.log(JSON.stringify(bad));
+"""
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "filters.js"
+            f.write_text(harness, encoding="utf-8")
+            r = subprocess.run([node, str(f)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.strip(), "[]")
+
 if __name__ == "__main__":
     unittest.main()

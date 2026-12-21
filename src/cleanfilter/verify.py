@@ -127,7 +127,12 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
     """Widen the segments that leaked and add one for each miss. Returns what was changed."""
     changes = []
     by_id = {s.get("id"): s for s in doc["segments"]}
+    seen: list[dict] = []
     for it in items:
+        if any(o.get("matched") == it.get("matched") and abs(o["start"] - it["start"]) < 1.0 for o in seen):
+            continue  # the same word heard on two audio tracks: one fix
+        seen.append(it)
+    for it in seen:
         s = by_id.get(it["segment_id"]) if it["kind"] == "leak" else None
         a, b = it["start"] - PAD_BEFORE, it["end"] + PAD_AFTER
         if s is not None and s.get("action") == "mute":
@@ -159,29 +164,43 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
 
 
 def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds: int = 3, mute_mode: str | None = None,
-        stream: int | None = None, model: str | None = None, language: str = "en", device: str = "auto",
+        stream: int | None = None, model: str | None = None, language: str | None = None, device: str = "auto",
         backend: str | None = None, threshold_db: float = -12.0, tiers: list[str] | None = None,
         wordlist: str | None = None, log=sys.stderr) -> dict:
     from .wordlist import WordList
     video, review_path = Path(video), Path(review_path)
     doc = read_json(review_path)
     wl = WordList.load(wordlist, tiers)
-    stream = media.pick_audio_stream(video, log) if stream is None else stream
+    language = language or (doc.get("analysis") or {}).get("language") or "en"
+    # every audio track the clean edition would keep is checked (the main track and same-language
+    # tracks that line up with it); --audio-stream N checks just that one
+    tracks = [stream] if stream is not None else media.plan_audio_tracks(video, language, False, log)["keep"]
+    stream = tracks[0]
     mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or "all").lower()
     t0 = time.time()
-    rounds_out, changes_all, first, memo = [], [], None, {}
+    rounds_out, changes_all, first, memos = [], [], None, {t: {} for t in tracks}
     items: list[dict] = []
     unverified = 0
     for rn in range(1, (rounds if fix else 1) + 1):
         t1 = time.time()
-        with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
-            wav = Path(td) / "clean.wav"
-            print(f"[verify] round {rn}: building the clean audio of stream {stream} "
-                  f"({mute_mode} muting)", file=log, flush=True)
-            notes = clean_audio(video, doc, wav, stream=stream, mute_mode=mute_mode, threshold_db=threshold_db,
-                                memo=memo, log=log)
-            words, tinfo = _transcribe(wav, model, language, device, backend, log)
-        items = classify(words, doc, wl)
+        items, notes_all, tinfo_all = [], {}, {}
+        for tr in tracks:
+            with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
+                wav = Path(td) / "clean.wav"
+                print(f"[verify] round {rn}: building the clean audio of stream {tr} "
+                      f"({mute_mode} muting)", file=log, flush=True)
+                notes = clean_audio(video, doc, wav, stream=tr, mute_mode=mute_mode, threshold_db=threshold_db,
+                                    memo=memos[tr], log=log)
+                words, tinfo = _transcribe(wav, model, language, device, backend, log)
+            its = classify(words, doc, wl)
+            for it in its:
+                it["track"] = tr
+            items += its
+            notes_all[tr], tinfo_all = notes, tinfo
+        items.sort(key=lambda x: (x["start"], x["track"]))
+        notes = {"tracks": {str(t): n for t, n in notes_all.items()}, "mute_mode": notes_all[stream]["mute_mode"],
+                 "centre_plan": notes_all[stream].get("centre_plan")}
+        tinfo = tinfo_all
         leaks = sum(1 for i in items if i["kind"] == "leak")
         rounds_out.append({"round": rn, "recognisable": len(items), "leaks": leaks, "misses": len(items) - leaks,
                            "elapsed_s": round(time.time() - t1, 1), **notes, **tinfo})
@@ -199,7 +218,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
             unverified = len(ch)  # the last round's fixes are saved but not listened to again
             break
     result = {"schema": SCHEMA, "version": 1, "video": str(video), "review": str(review_path),
-              "created_at": review_mod.now(), "audio_stream": stream, "mute_mode": mute_mode, "fix": fix,
+              "created_at": review_mod.now(), "audio_stream": stream, "audio_streams": tracks, "mute_mode": mute_mode, "fix": fix,
               "initial_count": len(first or []), "remaining": len(items), "items": items, "initial_items": first or [],
               "changes": changes_all, "unverified_changes": unverified, "rounds": rounds_out, "elapsed_s": round(time.time() - t0, 1)}
     write_json(verify_path_for(review_path), result)

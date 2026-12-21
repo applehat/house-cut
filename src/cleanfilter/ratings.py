@@ -23,6 +23,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from . import plex
+
 # Ordered scales (mildest first). The shared ``level`` lets a TV rating be compared with a film
 # threshold and the other way round (TV-14 is treated like PG-13, TV-MA like R).
 MOVIE_SCALE = ["G", "PG", "PG-13", "R", "NC-17", "Unrated"]
@@ -239,16 +241,23 @@ def fetch_plex_index(fetch: PlexFetch) -> dict[str, Any]:
 class PlexIndex:
     """Path-matching over a fetched Plex index (Plex's paths differ from this app's mounts)."""
 
-    def __init__(self, data: dict[str, Any] | None = None) -> None:
+    def __init__(self, data: dict[str, Any] | None = None, path_map: list[dict[str, str]] | None = None) -> None:
         data = data or {}
+        self._map = path_map or []
         self.fetched_at: float = float(data.get("fetched_at") or 0)
         self.data = {"fetched_at": self.fetched_at, "files": data.get("files") or [], "shows": data.get("shows") or []}
         self._by_name: dict[str, list[tuple[list[str], dict[str, Any]]]] = {}
         for f in self.data["files"]:
-            parts = _norm_parts(f.get("file", ""))
+            parts = _norm_parts(self._local(f.get("file", "")))
             if parts:
                 self._by_name.setdefault(parts[-1], []).append((parts, f))
-        self._shows = [(_norm_parts(s.get("dir", "")), s) for s in self.data["shows"] if s.get("dir")]
+        self._shows = [(_norm_parts(self._local(s.get("dir", ""))), s) for s in self.data["shows"] if s.get("dir")]
+
+    def _local(self, path: str) -> str:
+        if not self._map or not path:
+            return path
+        from .plexauth import to_local
+        return to_local(path, self._map)
 
     def __bool__(self) -> bool:
         return bool(self.data["files"] or self.data["shows"])
@@ -313,6 +322,7 @@ class RatingService:
     def __init__(self, cache_path: Path | None = None, plex_fetch: PlexFetch | None = None) -> None:
         self.cache_path = cache_path
         self._fetch = plex_fetch
+        self.path_map_fn: Callable[[], list[dict[str, str]]] | None = None  # set by the app: the user's prefix map
         self._lock = threading.Lock()
         self._index = PlexIndex()
         self._nfo_cache: dict[str, tuple[float, str | None]] = {}
@@ -323,7 +333,6 @@ class RatingService:
     def _plex_fetch(self) -> PlexFetch | None:
         if self._fetch is not None:
             return self._fetch
-        from . import plex
         url, token = plex.plex_config()
         return default_plex_fetch(url, token) if url and token else None
 
@@ -335,9 +344,21 @@ class RatingService:
             return
         try:
             data = json.loads(self.cache_path.read_text(encoding="utf-8"))
-            self._index = PlexIndex(data.get("plex"))
+            self._index = PlexIndex(data.get("plex"), self._map())
         except Exception:
             pass
+
+    def _map(self) -> list[dict[str, str]]:
+        try:
+            return self.path_map_fn() if self.path_map_fn else []
+        except Exception:
+            return []
+
+    def reload_paths(self) -> None:
+        """The user changed the Plex-to-app path prefix map: rebuild the matcher from the cached data."""
+        with self._lock:
+            self._index = PlexIndex(self._index.data, self._map())
+            self._nfo_cache.clear()
 
     def _save(self) -> None:
         if not self.cache_path:
@@ -353,14 +374,14 @@ class RatingService:
     def refresh_plex(self, force: bool = False) -> dict[str, Any]:
         fetch = self._plex_fetch()
         if fetch is None:
-            return {"ok": False, "skipped": True, "reason": "PLEX_URL and PLEX_TOKEN not configured"}
+            return {"ok": False, "skipped": True, "reason": "Plex is not connected"}
         if not force and self._index and time.time() - self._index.fetched_at < self.PLEX_TTL:
             return {"ok": True, "cached": True, "files": len(self._index.data["files"])}
         try:
-            idx = PlexIndex(fetch_plex_index(fetch))
+            idx = PlexIndex(fetch_plex_index(fetch), self._map())
         except Exception as exc:  # never leak the token: only the exception type and message
             self.last_error = f"{type(exc).__name__}: {exc}"
-            token = os.environ.get("PLEX_TOKEN") or ""
+            token = plex.plex_config()[1]
             if token:
                 self.last_error = self.last_error.replace(token, "***")
             return {"ok": False, "error": self.last_error}

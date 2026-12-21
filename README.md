@@ -46,8 +46,21 @@ The Docker image starts the web UI by default.
 - **Review** each title on the Review tab (see [Reviewing a title](#reviewing-a-title)).
 - **Approve**, then **Render** with progress. If `PLEX_URL` and `PLEX_TOKEN` are set,
   a Plex library scan can be triggered after the render.
-- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original) or
-  `separate-dir` (into `CLEANFILTER_OUTPUT_DIR`).
+- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original),
+  `separate-dir` (into `CLEANFILTER_OUTPUT_DIR`) or `clean-library` (see below).
+
+**A separate clean library.** Set `CLEANFILTER_CLEAN_LIBRARY` (or `serve --clean-library`) to a folder and
+the Render dialog offers *Clean library*; set `CLEANFILTER_OUTPUT_MODE=clean-library` to make it the
+default (the dialog can still override it per render). The clean edition is written there with the title
+folders of your original library and Plex naming, with no edition tag and no release tags in the name:
+`Deadpool & Wolverine (2024)/Deadpool & Wolverine (2024).mkv` for a movie and
+`Show (2019)/Season 01/Show (2019) - S01E02 - Title.mkv` for an episode. A Plex library that points at that
+folder then needs nothing else. Mount the folder in Plex at the same path the app sees (the Plex scan
+trigger matches the section by path and then scans the clean library's section). The file is self-contained: the
+video, the main soundtrack first and flagged default (plus aligned same-language tracks), and the cleaned
+subtitles. Originals are never touched, moved or deleted by this or any other option, and the app does
+not offer to delete them; two versions of one title (a 2160p and a 1080p file) map to the same clean file name, so the second render
+asks before overwriting. Files in the clean library are not listed as source films.
 
 **Security note:** the web UI has no login. It is meant for your LAN or tailnet only;
 do not expose port 8787 to the internet.
@@ -71,9 +84,21 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   *Lead-in* (2, 3 or 5 s) sets how much plays before a segment. Previews are short
   browser-playable clips made on demand (the original is streamed with Range requests
   when your browser can play it); the clips for the next segments are fetched ahead of time.
-- **Preview filter.** With *Preview filter* on, the player applies the segment's action while
-  it plays: muted words are silenced, blurred regions are blurred and cuts are skipped, so
-  you see roughly what the clean edition will do.
+- **Original / Clean.** The switch above the player chooses what you hear and see.
+  *Original* is the film as it is (the main soundtrack, nothing muted, blurred or cut).
+  *Clean* is what the clean edition will be: the server makes each short clip with its audio run
+  through the same mute graph the render uses (the film's mute mode, the main audio track with its real
+  channel layout, then a stereo downmix), using your keep / mute choices as they are right now,
+  saved or not; change a segment and the clip is rebuilt. Blurred regions are blurred and cuts are
+  skipped on the picture. In *centre* mute mode the preview uses the level test but not the
+  channel-group transcription, so it can leave a word in the surround channels that the render
+  would silence; use *Check mutes* for the real answer. The original is streamed straight from the
+  file only in *Original* mode, and only when the browser can play the file and its main
+  soundtrack is the first audio track.
+- **Subtitles over the player.** The *Subtitles* menu shows the subtitles that will be written
+  into the clean edition (cleaned with the film's subtitle style and your current keep / mute
+  choices), *Original* shows the untouched text, *Off* hides them. They are drawn from the player's
+  film-time clock, on the original timeline, so they line up with every preview clip.
 - **Actions.** Language segments (profanity and crude sentences) can only be **mute** or
   **keep**. Picture segments (nudity and sex scenes) can be **blur**, **cut** or **keep**.
   *Keep* means "leave this alone".
@@ -91,23 +116,32 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   move to the next, **Left**/**Backspace** for the previous, **Right** to skip, **Space** to
   play or pause, **R** to replay and **Esc** to leave the queue. The same choices are buttons on
   touch screens. Progress ("12 / 40 reviewed") is shown in the queue bar.
-- **Bulk actions.** The *Bulk actions* panel can mute all words of a tier (strong, moderate,
-  blasphemy...), mute all crude sentences, blur or cut all of a visual category, *Accept all high-confidence (90%+)*
-  and *Reset to suggested*.
-- **List views and filters.** Switch the list between **By time** and **By word** (all
-  occurrences of a word together, with one-click mute or keep for the whole group). Chips filter
-  by category and tier, and *Unreviewed only* hides what you have already decided.
-- **Detection thumbnails and viewer.** Nudity and sex-scene segments show thumbnails (with the
-  detected boxes drawn on nudity detections). Thumbnails and preview clips are decoded from before
-  the requested time, so Blu-ray `.m2ts` files no longer show grey, blocky pictures, and HDR films
-  are tone-mapped so they do not look washed out. Tap a thumbnail to open the full-screen viewer: zoom, toggle
-  the boxes, step through detections (**Left**/**Right**, **Up**/**Down** to change segment)
-  and decide with **B**, **C** or **K**; deciding moves on to the next detection.
-- **Unconfirmed detections.** Nudity hits seen in too few neighbouring frames (see
-  [Nudity](#what-each-step-does)), weaker sex-scene blocks and low-scoring crude sentences
-  arrive as *unconfirmed* with the action *keep*. They are hidden by default; *Show unconfirmed detections (n)* reveals them so
-  you can promote any that are real. Nudity hits that the second opinion rejects (costumes, faces,
-  hands, objects) are not in the list at all; the nudity JSON keeps them under `rejected`.
+- **Filters.** The chips at the top of the list pick the kind of content: *Language*, *Nudity*,
+  *Sex scenes*, *Crude sentences* or *Manual* (only kinds this film has). Under *Language* you can
+  narrow to a word tier (*Strong*, *Moderate*, *Blasphemy*, *Mild*; a word in two tiers counts under
+  both) and switch between **By time** and **By word** (all occurrences of a word together, with
+  one-click mute or keep for the whole group). Every chip's number is the number of rows it shows.
+  *Unreviewed only* hides what you have already marked reviewed.
+- **Likely and less certain.** Everything in the list is a suggestion from a detector. When a
+  detector is unsure (a nudity hit seen in too few neighbouring frames, see
+  [Nudity](#what-each-step-does); a weak sex-scene block; a crude sentence below the mute
+  threshold) the item comes in as *keep* and is shown **faded, with a "less certain" tag**, in
+  its place in the list, together with why it was flagged ("seen in 2 of 18 nearby frames").
+  Nothing is hidden: pick blur, cut or mute on any of them that is real. When a kind has both,
+  *Likely* and *Less certain* chips split it. The review queue skips less certain items that are
+  still at *keep*. Nudity hits that the second opinion rejects (costumes, faces, hands, objects)
+  are not in the list at all; the nudity JSON keeps them under `rejected`.
+- **Bulk actions.** The *Bulk actions* panel follows the filters: per tier under Language
+  ("Mute all strong"), and per kind for the others ("Blur all likely nudity", "Cut all sex scenes";
+  "likely" leaves the less certain ones alone). With a kind picked it shows only that kind's
+  actions. *Accept everything scoring 90% or more* marks those items reviewed without changing
+  them; *Reset to suggested* puts back what the detector suggested.
+- **Detection thumbnails.** Nudity and sex-scene items show a thumbnail (with the detected boxes
+  drawn on nudity detections). Thumbnails and preview clips are decoded from before the requested
+  time, so Blu-ray `.m2ts` files do not show grey, blocky pictures, and HDR films are tone-mapped so
+  they do not look washed out. Tap it to see that frame larger in a popup over the page; tap
+  anywhere or press **Esc** to close it. The page stays where it was, and you decide on the row
+  itself.
 - **Check mutes.** Listens to the clean audio of the saved review and lists listed words that can still be
   recognised (see [What each step does](#what-each-step-does)). Each row jumps to that time; **Widen** and
   **Add mute** fix it in one click. *Muting on surround tracks* (under the title) chooses, per film, between
@@ -135,8 +169,8 @@ The **Auto** tab can analyse new files by itself, so they are already waiting in
 queue when their age rating is at or above a level you choose (for example "PG-13 and above").
 It only ever *analyses*: nothing is rendered until you review and approve the title.
 
-- **Ratings** come from your Plex server (`PLEX_URL` and `PLEX_TOKEN`, matched to the file by
-  path), then from `.nfo` files next to the media (`<mpaa>` / `<certification>`). No paid
+- **Ratings** come from your Plex server (see [Connecting Plex](#connecting-plex-optional),
+  matched to the file by path), then from `.nfo` files next to the media (`<mpaa>` / `<certification>`). No paid
   services. The rating is shown next to each title in the library, which can be filtered by it.
 - Only the US film scale (G, PG, PG-13, R, NC-17, Unrated) and US TV scale (TV-Y, TV-Y7, TV-G,
   TV-PG, TV-14, TV-MA) are understood; a TV rating is compared with a film threshold as
@@ -154,6 +188,37 @@ It only ever *analyses*: nothing is rendered until you review and approve the ti
 - Only media that appears after you switch it on is considered. **Queue existing media...**
   is a separate action that first tells you how many titles it would queue and asks you to
   confirm.
+
+### Connecting Plex (optional)
+
+Plex is only used to read age ratings and to ask your server to rescan after a render. You can
+connect it two ways; either way you never have to find a token by hand.
+
+- **Sign in with Plex** (Settings tab, *Plex connection*): press the button, approve the sign-in
+  in the Plex page that opens in a new tab, then pick your server and a connection (local
+  addresses are listed first; you can also type a URL). The app then shows a connection test:
+  the server name, each library with its folder, and whether that folder matches one of the
+  app's library folders.
+- **Environment variables** `PLEX_URL` and `PLEX_TOKEN` still work. When both are set they
+  take precedence over the signed-in connection, and the Settings tab says so.
+
+**Path mapping.** Plex and this app often see the same media at different paths (for example
+`/data/movies` in Plex and `/media/Movies` here). The connection test points out folders that
+do not match and, when it can, suggests the mapping; you can also type your own prefix
+mapping. It is used when looking up ratings and when asking Plex to rescan a folder.
+
+**What the app sends to plex.tv.** This is the only place the app talks to plex.tv, and only for
+signing in and finding your servers: the product name "Plex Clean Filter", a random client
+identifier (generated once and kept in the config folder as `plex-client-id`), the sign-in PIN
+and, to read your account name and server list, your account token. No titles, file names or
+library paths are ever sent. After you pick a server the app talks only to that server.
+
+**Which token is kept.** The account token is held in memory only while you choose a server and
+is then forgotten. What is saved (in the config folder, file `plex-connection.json`, readable by
+its owner only on Linux and macOS) is the chosen server's own access token as listed by
+plex.tv, which is limited to that server. It is never written to a log or returned by any
+page of the app: the app only shows "signed in as NAME, server NAME". **Sign out** deletes it.
+Path mappings are saved separately in `plex-paths.json`.
 
 ## Install on Unraid
 
@@ -181,7 +246,9 @@ The image is published at `ghcr.io/applehat/plex-clean-filter:latest` (NVIDIA/CU
 | Media (Path) | `/data` → `/mnt/user/Media`, read/write (same mount Plex uses) |
 | Appdata (Path) | `/config` → `/mnt/user/appdata/cleanfilter` |
 | Libraries | `CLEANFILTER_LIBRARIES=/data/Movies,/data/TV Series` |
-| Output Mode | `CLEANFILTER_OUTPUT_MODE=same-folder` |
+| Output Mode | `CLEANFILTER_OUTPUT_MODE=same-folder` (or `clean-library`) |
+| Clean Library (Path, optional) | `/clean` → e.g. `/mnt/user/Media/Cleaned Movies`, read/write; mount it in Plex at the same path |
+| Clean Library Path | `CLEANFILTER_CLEAN_LIBRARY=/clean` |
 | NVIDIA_VISIBLE_DEVICES | `all` |
 | NVIDIA_DRIVER_CAPABILITIES | `all` |
 | Plex URL / Plex Token (optional) | `PLEX_URL`, `PLEX_TOKEN` |
@@ -472,7 +539,9 @@ Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`, `mild` (op
 is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.40 s after
 (`--pad-before`, `--pad-after`). The long end padding is deliberate: whisper.cpp word ends come early,
 and with 0.12 s about 40% of mutes left a listed word that Whisper could still recognise; 0.4 s
-brings that to about 15 to 20% (`docs/multipass-report.md`).
+brings that to 7 to 19 of 104 mutes in repeated measurements on one film (`docs/multipass-report.md`).
+These numbers were measured against Whisper's own word times, which are only good to a few tenths of
+a second; the mute check below is the safety net.
 
 **Thorough analysis (second pass on the dialogue channel).** On a surround soundtrack the speech is in
 the front-centre channel and most of the music and effects are not, so a second transcription of the
@@ -497,7 +566,9 @@ and **Add mute** creates a segment for a miss (marked `source: check`). With `--
 itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are marked `source: verify`. After a
 render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
 pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
-*Repair mutes first* (`--verify-fix`) fixes the review before encoding. The check hears what Whisper hears: a word it cannot recognise may still be
+*Repair mutes first* (`--verify-fix`) fixes the review before encoding.
+The check re-creates the clean audio with the render's filters rather than decoding the finished file, and with several
+kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
 understood by a person, and it is only as good as the wordlist.
 
 **Muting on surround tracks.** Today's default silences every channel of every audio track. For surround
@@ -509,6 +580,19 @@ just those channels hears a listed word there, or when the segment is marked *mu
 does that when a word stays audible). Stereo and mono tracks, and surround layouts without a centre channel, are
 always muted fully, and so are the stereo downmix tracks in the same file.
 
+**Audio tracks.** A film can carry several soundtracks: a dub listed first, commentary, a stereo
+downmix. The analysis and the previews use the film's *main* track: commentary and audio-description tracks
+are skipped, then the track in the analysed language with the most channels, a lossless codec and the
+higher bit rate wins. A track's language is its tag; when the tag is missing and the file has several tracks,
+Whisper's language detection listens to up to seven 30-second samples of that track (it stops after two
+agree) and the result is cached in `audio-languages.json` in the config folder, so it happens once per
+file. A Deadpool & Wolverine remux lists an untagged Russian dub first (heard as Russian in 5 of 7 samples),
+an English TrueHD 7.1 second and an English AC3 5.1 third; the TrueHD track is the main one. The render keeps the main
+track first and flagged default, and the other tracks only when they are in the same language *and* line up
+with the main track within 0.05 s (cross-correlation), so a differently-cut version of the dialogue is not kept
+by mistake. Other-language tracks are dropped (the log says which and why); `--keep-other-audio` (the Render
+dialog's option) keeps them. Every kept track is muted, gets its language tag, and the mute check listens to each of them.
+
 **Nudity.** Frames sampled at 2 fps through NudeNet. Default classes:
 exposed genitalia, female breast, buttocks, anus. Hits are merged across gaps up to
 1.5 s and padded 0.5 s. Boxes are stored per sampled frame.
@@ -518,8 +602,8 @@ A single frame is weak evidence, so each hit is **confirmed** before it is trust
 moments around it are re-sampled densely (`--confirm-fps`, default 12 fps) and the hit counts
 only if the same class shows up in at least `--confirm-min-frames` (default 5) consecutive
 dense frames with a consistent box, tolerating `--confirm-max-gap` (default 2) misses.
-Hits that fail are not discarded: they stay in the review as *unconfirmed* with the action
-*keep*, hidden until you choose to show them. The confirmed blur boxes are grown by 25 %
+Hits that fail are not discarded: they stay in the review with the action *keep*
+(`"confirmed": false` in the review file) and the review screen shows them faded as *less certain*. The confirmed blur boxes are grown by 25 %
 on each side (`--box-margin`) so the blur covers the whole area. Per-class confirmation
 thresholds can be set with `--class-thresholds` (the default raises exposed male genitalia
 to 0.55 because that class produces the most false alarms; `none` removes the overrides).
@@ -639,8 +723,8 @@ line is scored by a local text model, Detoxify
 on first use). Before scoring, listed swear words are softened with the clean map
 ("ass" → "butt"), so a plain swear word does not count as sexual; "butt" alone is fine.
 Lines scoring 0.5 or more become `crude sentence` segments that mute the whole line; lines
-between 0.25 and 0.5 are added as review-only suggestions (hidden behind "Show unconfirmed
-detections"). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
+between 0.25 and 0.5 are added as review-only *keep* suggestions (shown as *less certain* on the
+review screen). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
 obvious lines well but misses euphemisms, so keep reviewing.
 
 ## Cuts and bridge cards
