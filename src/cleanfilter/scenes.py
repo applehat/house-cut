@@ -485,8 +485,10 @@ class Block:
     last: int
     start: float
     end: float
-    seeds: int = 0  # shots >= high
+    seeds: int = 0  # shots >= high (weak evidence: forms blocks for review)
     pos_frames: int = 0  # sampled frames >= high
+    strong: int = 0  # shots with a frame >= strong (counts toward a cut)
+    strong_frames: int = 0  # sampled frames >= strong
     frames: int = 0
     mean: float = 0.0
     peak: float = 0.0
@@ -534,7 +536,8 @@ def hysteresis_blocks(shots: list[tuple[float, float]], sscore: np.ndarray, high
     return [(a, b) for a, b in merged]
 
 
-def score_block(first: int, last: int, shots, sscore, times, scores, high: float) -> Block:
+def score_block(first: int, last: int, shots, sscore, times, scores, high: float,
+                strong: float = 0.8) -> Block:
     a, b = shots[first][0], shots[last][1]
     times = np.asarray(times)
     m = (times >= a) & (times < b)
@@ -544,28 +547,52 @@ def score_block(first: int, last: int, shots, sscore, times, scores, high: float
     blk.frames = int(m.sum())
     blk.pos_frames = int((fs >= high).sum())
     blk.seeds = int(np.nansum(ss >= high))
+    blk.strong = int(np.nansum(ss >= strong))
+    blk.strong_frames = int((fs >= strong).sum())
     blk.mean = float(fs.mean()) if len(fs) else 0.0
     blk.peak = float(fs.max()) if len(fs) else 0.0
     return blk
 
 
-def block_confidence(blk: Block, nudenet_hits: int = 0, sound_tags: int = 0) -> float:
+REVIEW_CAP = 0.55  # confidence ceiling for blocks without strong evidence (below cut_threshold)
+
+
+def cut_eligible(blk: Block, min_strong_shots: int = 2, min_peak: float = 0.9) -> bool:
+    """Strong evidence needed before a block may be suggested as a cut: at least
+    `min_strong_shots` distinct shots with a frame >= the strong bar (0.8) and a peak frame
+    >= `min_peak`.
+
+    Chosen on Deadpool. True scenes: montage 10 strong shots / peak 0.98, strip club 4 / 0.99.
+    Every false or merely suggestive block has at most 1 strong shot and peaks at <= 0.89. Frames
+    near 0.5 sit on the steep part of the softmax and moved by up to 0.15 between the laptop and
+    the server (different decode/tone-map pixels), while frames >= 0.8 moved by <= 0.02, so
+    weak frames are allowed to form a block for review but never to make it a cut."""
+    return blk.strong >= min_strong_shots and blk.peak >= min_peak
+
+
+def block_confidence(blk: Block, nudenet_hits: int = 0, sound_tags: int = 0,
+                     min_strong_shots: int = 2, min_peak: float = 0.9) -> float:
     """Combine evidence into 0..1.
 
-    Main signal is the number of distinct positive shots: real sex/strip scenes are edited
-    sequences (Deadpool: montage ~10 positive shots, strip club 5), while false alarms and
-    lingering intimate moments are one shot. A block with a single positive shot is capped
-    below the default cut threshold so it is offered for review instead of cut. Positive frame
-    count and peak add a little. Weak cues measured on Deadpool:
-    * NudeNet hits inside the block (2 in the strip club, 1 in the montage, 0 in false alarms)
+    * Cut-eligible blocks (see cut_eligible): 0.7 + 0.1 per strong shot, so 2 strong shots give
+      0.9 and 3 or more give 1.0.
+    * Other blocks get a review score from the weak evidence (distinct shots >= 0.5, frames
+      >= 0.5, peak), capped at REVIEW_CAP (below the default cut threshold) even after cues, so
+      jitter around 0.5 or a stray NudeNet hit can never turn them into cuts.
+    Weak cues measured on Deadpool, added in both cases:
+    * NudeNet hits inside the block (2 in the strip club, 1 in the montage, 1 in a false alarm)
     * SDH sound tags such as "(Moaning)" (only ever in the montage; only SDH tracks have them)
     """
-    seed_term = 1.0 - math.exp(-blk.seeds / 2.0)
-    frame_term = 1.0 - math.exp(-blk.pos_frames / 6.0)
-    conf = 0.55 * seed_term + 0.25 * frame_term + 0.2 * min(1.0, blk.peak)
-    if blk.seeds < 2:
-        conf = min(conf, 0.55)
-    conf += 0.05 * min(2, nudenet_hits) + 0.1 * min(2, sound_tags)
+    cues = 0.05 * min(2, nudenet_hits) + 0.1 * min(2, sound_tags)
+    if cut_eligible(blk, min_strong_shots, min_peak):
+        conf = 0.7 + 0.1 * blk.strong + cues
+    else:
+        seed_term = 1.0 - math.exp(-blk.seeds / 2.0)
+        frame_term = 1.0 - math.exp(-blk.pos_frames / 6.0)
+        weak = 0.55 * seed_term + 0.25 * frame_term + 0.2 * min(1.0, blk.peak)
+        if blk.seeds < 2:
+            weak = min(weak, REVIEW_CAP)
+        conf = min(REVIEW_CAP, weak + cues)
     return round(max(0.0, min(1.0, conf)), 3)
 
 
@@ -670,7 +697,10 @@ def frame_scores(img_emb: np.ndarray, txt_emb: np.ndarray, n_pos: int, scale: fl
 SOUND_TAG = re.compile(r"[\(\[][^\)\]]*\b(moan\w*|pant\w*|orgasm\w*)\b[^\)\]]*[\)\]]", re.I)
 
 DEFAULTS = {
-    "high": 0.5,  # frame/shot score that counts as positive
+    "high": 0.5,  # frame/shot score that counts as (weak) positive: forms blocks for review
+    "strong": 0.8,  # frame/shot score that counts as strong evidence
+    "min_strong_shots": 2,  # a cut needs this many strong shots ...
+    "min_peak": 0.9,  # ... and a frame at least this high
     "low": 0.15,  # neighbouring shots at or above this join a block
     "bridge": 20.0,  # join positive blocks separated by at most this many seconds
     "pad": 2.0,  # absorb short neighbouring shots within this many seconds
@@ -694,7 +724,7 @@ def find_blocks(times, scores, cuts, duration: float, speech=None, sound_cues=No
     ss = shot_scores(shots, times, scores)
     out = []
     for first, last in hysteresis_blocks(shots, ss, p["high"], p["low"], p["bridge"]):
-        blk = score_block(first, last, shots, ss, times, scores, p["high"])
+        blk = score_block(first, last, shots, ss, times, scores, p["high"], p["strong"])
         a, z = pad_edges(blk.start, blk.end, bounds, p["pad"])
         if speech:
             a = snap_time(a, bounds, speech, p["snap_window"], "earlier")
@@ -702,15 +732,22 @@ def find_blocks(times, scores, cuts, duration: float, speech=None, sound_cues=No
         near = [s for s in (nudity or []) if s["start"] < z and s["end"] > a]
         nn = [s for s in near if s.get("confirmed") is not False]  # unconfirmed hits: reason only
         tags = [txt for t, txt in (sound_cues or []) if a <= t <= z]
-        conf = block_confidence(blk, len(nn), len(tags))
+        conf = block_confidence(blk, len(nn), len(tags), int(p["min_strong_shots"]), p["min_peak"])
+        eligible = cut_eligible(blk, int(p["min_strong_shots"]), p["min_peak"])
         m = (times >= blk.start) & (times < blk.end)
         idx = np.where(m)[0]
         top = idx[np.argsort(-scores[idx])][:4] if len(idx) else []
         samples = sorted(({"t": float(times[i]), "score": float(scores[i])} for i in top), key=lambda d: d["t"])
-        why = [f"{blk.seeds} of {last - first + 1} shots look sexual/nude to the image model "
-               f"({blk.pos_frames}/{blk.frames} sampled frames >= {p['high']}, peak {blk.peak:.2f})"]
-        if blk.seeds < 2:
-            why.append("single shot only, so offered for review rather than cut")
+        why = [f"{blk.strong} of {last - first + 1} shots clearly look sexual/nude to the image model "
+               f"(frame >= {p['strong']}), {blk.seeds} at least weakly (>= {p['high']}); "
+               f"{blk.pos_frames}/{blk.frames} sampled frames >= {p['high']}, peak {blk.peak:.2f}"]
+        if not eligible:
+            need = []
+            if blk.strong < p["min_strong_shots"]:
+                need.append(f"{int(p['min_strong_shots'])} clear shots")
+            if blk.peak < p["min_peak"]:
+                need.append(f"a frame >= {p['min_peak']}")
+            why.append("weak evidence (a cut needs " + " and ".join(need) + "), so offered for review only")
         if near:
             why.append(f"{len(nn)} NudeNet hit(s)" + (f" (+{len(near) - len(nn)} unconfirmed)" if len(near) > len(nn) else "")
                        + ": " + ", ".join(sorted({str(s.get('label', '?')) for s in near})))
@@ -718,6 +755,7 @@ def find_blocks(times, scores, cuts, duration: float, speech=None, sound_cues=No
             why.append("subtitle sound cues: " + ", ".join(sorted(set(tags))))
         out.append({"start": round(a, 3), "end": round(z, 3), "confidence": conf, "reason": "; ".join(why),
                     "samples": samples, "shots": last - first + 1, "positive_shots": blk.seeds,
+                    "strong_shots": blk.strong, "cut_eligible": eligible,
                     "positive_frames": blk.pos_frames, "frames": blk.frames, "peak": round(blk.peak, 3),
                     "nudenet_hits": len(nn), "sound_cues": len(tags)})
     stats = {"shots": len(shots), "frames_scored": int(len(times)),

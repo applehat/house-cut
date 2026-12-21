@@ -71,9 +71,10 @@ class TestHysteresis(unittest.TestCase):
 
 
 class TestScoring(unittest.TestCase):
-    def _blk(self, seeds, pos, frames=60, peak=0.9):
+    def _blk(self, seeds, pos, frames=60, peak=0.9, strong=None):
         b = scenes.Block(0, 0, 0.0, 60.0)
         b.seeds, b.pos_frames, b.frames, b.peak = seeds, pos, frames, peak
+        b.strong = seeds if strong is None else strong
         return b
 
     def test_score_block_counts(self):
@@ -83,24 +84,44 @@ class TestScoring(unittest.TestCase):
         s[3:6] = 0.9
         s[40] = 0.7
         ss = scenes.shot_scores(shots, t, s)
-        b = scenes.score_block(0, 1, shots, ss, t, s, 0.5)
+        b = scenes.score_block(0, 1, shots, ss, t, s, 0.5, strong=0.8)
         self.assertEqual((b.seeds, b.pos_frames, b.frames), (2, 4, 60))
+        self.assertEqual((b.strong, b.strong_frames), (1, 3))
         self.assertAlmostEqual(b.peak, 0.9)
 
-    def test_confidence_grows_with_positive_shots(self):
-        c = [scenes.block_confidence(self._blk(n, 2 * n)) for n in (1, 2, 4, 10)]
-        self.assertEqual(c, sorted(c))
-        self.assertGreaterEqual(c[3], 0.9)
+    def test_cut_needs_two_strong_shots_and_high_peak(self):
+        cut = scenes.DEFAULTS["cut_threshold"]
+        # Deadpool true scenes (CPU and server): montage 10 strong shots / peak 0.98, strip 4 / 0.99
+        self.assertEqual(scenes.block_confidence(self._blk(14, 30, peak=0.98, strong=10)), 1.0)
+        self.assertEqual(scenes.block_confidence(self._blk(5, 9, peak=0.99, strong=4)), 1.0)
+        # even losing two strong shots to jitter the strip club stays a cut
+        self.assertGreaterEqual(scenes.block_confidence(self._blk(5, 9, peak=0.99, strong=2)), 0.9)
+        # server false cut at 67:23: 3 weak shots, peak 0.59, no strong shot -> review only
+        self.assertLess(scenes.block_confidence(self._blk(3, 3, frames=28, peak=0.59, strong=0)), cut)
+        # 25:58 on the server: 2 weak shots, peak 0.60
+        self.assertLess(scenes.block_confidence(self._blk(2, 3, frames=26, peak=0.60, strong=0)), cut)
+        # one strong shot with a high peak (couple in bed, 35:25): review only
+        self.assertLess(scenes.block_confidence(self._blk(1, 17, peak=0.89, strong=1)), cut)
+        # two strong shots but peak below 0.9: review only
+        self.assertLess(scenes.block_confidence(self._blk(2, 2, peak=0.85, strong=2)), cut)
+        self.assertFalse(scenes.cut_eligible(self._blk(2, 2, peak=0.85, strong=2)))
+        self.assertTrue(scenes.cut_eligible(self._blk(2, 2, peak=0.9, strong=2)))
 
-    def test_single_shot_capped_below_cut(self):
-        c = scenes.block_confidence(self._blk(1, 40, peak=1.0))
-        self.assertLessEqual(c, 0.55)
+    def test_cues_cannot_lift_weak_block_to_cut(self):
+        weak = self._blk(4, 6, peak=0.7, strong=0)
+        c = scenes.block_confidence(weak, nudenet_hits=2, sound_tags=2)
+        self.assertEqual(c, scenes.REVIEW_CAP)
         self.assertLess(c, scenes.DEFAULTS["cut_threshold"])
 
+    def test_review_score_grows_with_weak_evidence(self):
+        c = [scenes.block_confidence(self._blk(n, n, peak=0.6, strong=0)) for n in (1, 2, 3)]
+        self.assertEqual(c, sorted(c))
+        self.assertLessEqual(c[-1], scenes.REVIEW_CAP)
+
     def test_cues_add_but_bounded(self):
-        base = scenes.block_confidence(self._blk(2, 3))
-        more = scenes.block_confidence(self._blk(2, 3), nudenet_hits=1, sound_tags=1)
-        self.assertAlmostEqual(more - base, 0.15, places=3)
+        base = scenes.block_confidence(self._blk(2, 3, peak=0.95, strong=2))
+        more = scenes.block_confidence(self._blk(2, 3, peak=0.95, strong=2), nudenet_hits=1, sound_tags=1)
+        self.assertAlmostEqual(more - base, 0.1, places=3)  # 0.9 -> 1.0 (capped)
         self.assertLessEqual(scenes.block_confidence(self._blk(10, 50), nudenet_hits=9, sound_tags=9), 1.0)
 
     def test_pad_edges(self):
@@ -135,11 +156,13 @@ class TestFindBlocks(unittest.TestCase):
         # start moves out to the gap before the line (1.5 s); the end's gap is 2.5 s away, too far,
         # and snapping never shrinks the block, so the end stays on its shot boundary
         self.assertEqual((scene["start"], scene["end"]), (198.5, 260.0))
-        self.assertEqual(scene["positive_shots"], 15)
+        self.assertEqual((scene["positive_shots"], scene["strong_shots"], scene["cut_eligible"]), (15, 15, True))
         self.assertEqual((scene["nudenet_hits"], scene["sound_cues"]), (1, 1))
         self.assertIn("(Moaning)", scene["reason"])
         self.assertGreater(scene["confidence"], 0.9)
         self.assertLess(fluke["confidence"], 0.55)
+        self.assertFalse(fluke["cut_eligible"])
+        self.assertIn("offered for review only", fluke["reason"])
         self.assertEqual(fluke["nudenet_hits"], 0)
         self.assertIn("unconfirmed", fluke["reason"])
         segs = scenes.to_segments(blocks)
