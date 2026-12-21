@@ -61,6 +61,53 @@ def _video_info(video: Path, duration: float) -> dict:
             "size": st.st_size, "mtime": int(st.st_mtime)}
 
 
+# close-pass fields kept on language segments (see closepass.py): how the mute was timed, the word
+# itself, the subtitle line, and for joined segments and runs the individual words ("parts")
+CLOSE_KEYS = ("timing", "timing_note", "word_start", "word_end", "line_text", "line_mute", "run", "parts")
+
+
+def _quote(label) -> str:
+    t = str(label or "")
+    return t if t.startswith("\u201c") else f"\"{t}\""
+
+
+def split_run(doc: dict, seg_id: str) -> list[dict]:
+    """Replace a joined segment (a run of dense swearing, or overlapping word mutes) by one segment per
+    word, each with the run's action. Returns the new segments. Raises KeyError / ValueError."""
+    segs = doc.get("segments", [])
+    k = next((i for i, s in enumerate(segs) if s.get("id") == seg_id), None)
+    if k is None:
+        raise KeyError(seg_id)
+    run = segs[k]
+    parts = run.get("parts") or []
+    if len(parts) < 1:
+        raise ValueError(f"{seg_id} has no individual words to split into")
+    n = 0
+    for s in segs:
+        try:
+            n = max(n, int(str(s.get("id", "s0"))[1:]))
+        except ValueError:
+            pass
+    new = []
+    for p in parts:
+        n += 1
+        d = {"id": f"s{n:04d}", "start": round(float(p["start"]), 3), "end": round(float(p["end"]), 3),
+             "action": run.get("action", "mute"), "suggested_action": "mute", "category": run.get("category", "profanity"),
+             "confidence": p.get("confidence", run.get("confidence")),
+             "reason": f"{p.get('tier', '?')} language: \"{p.get('label', '')}\"; {p.get('timing_note') or p.get('timing') or ''}".rstrip("; "),
+             "label": p.get("label"), "tier": p.get("tier"), "source": p.get("source") or run.get("source"),
+             "split_from": seg_id, "reviewed": False}
+        for key in ("timing", "timing_note", "word_start", "word_end", "line_mute"):
+            if p.get(key) is not None:
+                d[key] = p[key]
+        if run.get("line_text"):
+            d["line_text"] = run["line_text"]
+        new.append(d)
+    segs[k:k + 1] = new
+    segs.sort(key=lambda s: (float(s["start"]), float(s["end"])))
+    return new
+
+
 def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | None = None) -> dict:
     segs: list[dict] = []
     duration = 0.0
@@ -79,13 +126,21 @@ def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | Non
             if s.get("source") == "centre":
                 reason = (f"{s.get('tier', '?')} language: \"{s.get('label', '')}\" (heard in the "
                           "centre-channel pass only)")
-            segs.append({
+            if s.get("timing"):  # close pass: say how the mute was timed
+                conf = s.get("confidence", conf)
+                reason = (f"{s.get('tier', '?')} language: {_quote(s.get('label'))}; "
+                          f"{s.get('timing_note') or s['timing']}")
+            d = {
                 "start": s["start"], "end": s["end"], "action": "mute", "category": "profanity",
                 "confidence": round(float(conf), 3),
                 "reason": reason,
                 "label": s.get("label"), "tier": s.get("tier"),
                 "source": s.get("source") or ("subtitles" if src == "subtitles" else "whisper"),
-            })
+            }
+            for k in CLOSE_KEYS:
+                if s.get(k) is not None:
+                    d[k] = s[k]
+            segs.append(d)
     if nud:
         duration = max(duration, float(nud.get("duration") or 0))
         for s in nud.get("segments", []):
@@ -123,7 +178,7 @@ def build(video: Path, prof: dict | None, nud: dict | None, analysis: dict | Non
         s["start"], s["end"] = round(float(s["start"]), 3), round(float(s["end"]), 3)
     # stable key order
     order = ["id", "start", "end", "action", "suggested_action", "category", "confidence", "reason",
-             "label", "tier", "source", "confirmed", "confirm", "samples"]
+             "label", "tier", "source", *CLOSE_KEYS, "confirmed", "confirm", "samples"]
     segs = [{k: s[k] for k in order if k in s} for s in segs]
     t = now()
     return {

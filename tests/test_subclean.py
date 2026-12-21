@@ -259,7 +259,8 @@ class TestProcessSources(unittest.TestCase):
 
 class TestAnalysisTrack(unittest.TestCase):
     def test_forced_track_not_used_for_cross_check(self):
-        """Deadpool's first English text track is FORCED (1 cue); analysis must read a full one."""
+        """Deadpool's first English text track is FORCED (1 cue); analysis must read a full one, and
+        prefers the SDH one (closest to verbatim)."""
         from cleanfilter import profanity
         streams = [{"index": 11, "codec_name": "subrip", "tags": {"language": "eng", "title": "FORCED"}},
                    {"index": 12, "codec_name": "subrip", "tags": {"language": "eng"}},
@@ -273,7 +274,7 @@ class TestAnalysisTrack(unittest.TestCase):
         with mock.patch.object(profanity.media, "streams", return_value=streams), \
                 mock.patch.object(profanity.subprocess, "run", side_effect=fake_run):
             profanity.extract_embedded(Path("x.mkv"))
-        self.assertEqual(used, ["0:12"])
+        self.assertEqual(used, ["0:13"])
         self.assertTrue(profanity.is_forced({"disposition": {"forced": 1}}))
 
 

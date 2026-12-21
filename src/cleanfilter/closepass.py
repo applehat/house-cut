@@ -1,0 +1,757 @@
+"""Close pass: find exactly where each listed word is, in a short window of audio around it.
+
+The long transcription of a whole film is good at *what* is said but its word times drift by up to
+seconds around shouting, music and action (Deadpool & Wolverine: "Motherfucker!" put 2.5 s early,
+"hell" 0.2 s late). Subtitles (SDH especially) are a near-verbatim record of what is said, timed to
+the sentence. The close pass combines them:
+
+* every listed word in the subtitles, and every listed word Whisper heard that the subtitles do not
+  have, becomes a *target* with an expected place (the subtitle cue corrected for the subtitle
+  file's clock offset, or Whisper's long-pass time);
+* the audio around each target is decoded sample-accurately (once, from the start of the film) and
+  looked at with independent methods:
+    1. Whisper on the window, twice: once on the dialogue (centre) channel with a wide margin and once
+       on the full mix with a narrower, offset-corrected window ("did the word get said here, and
+       roughly when");
+    2. CTC forced alignment of the known text (the cue, or what Whisper heard) with wav2vec2, on the
+       centre channel and on the full mix ("exactly where are its letters");
+    3. the energy envelope, to widen the aligned word to where its sound actually dies away;
+* a word is *pinned* when the aligner places it confidently and a Whisper window heard the same word
+  at the same place; the mute is the word (edges refined on the energy envelope) plus padding;
+* the aligner's score for the listed word itself is often low (the model learnt on audiobooks, which
+  have little swearing), but the ordinary words around it align with near certainty; a word that sits
+  between two such *anchors* is *bracketed*: the whole gap between them is muted;
+* otherwise the word is not guessed at: the whole span where it could be (the cue's span with a
+  margin, joined with every place any method put it, trimmed only at anchors every channel agrees
+  on) is muted and marked, so the reviewer sees "could not pin down the word; muting the line".
+
+Every subtitle target ends up with a mute by construction (`reconcile` checks it).
+"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import align
+from .wordlist import WordList, normalize
+
+SR = 16000
+
+# ---- tunables (chosen from the truth set, see docs/multipass-report.md "Close pass")
+CTC_OK = 0.50          # aligner score (mean per-letter probability) to trust an alignment with Whisper's support
+ANCHOR = 0.70          # a neighbouring word aligned at least this well bounds the listed word
+MAX_ANCHOR_GAP = 1.5   # ... when it is at most this far from it (s)
+MAX_BRACKET = 2.5      # longest gap between two anchors muted as "bracketed" (s)
+BRACKET_PAD = 0.04     # padding into the anchor words (s)
+AGREE_TOL = 0.40       # a Whisper window word this close to the aligned word supports it (s)
+PAD_BEFORE = 0.10      # padding around a pinned word (s), on top of the energy-refined edges
+PAD_AFTER = 0.15
+LINE_MARGIN = 0.50     # margin around a cue span for a whole-line mute (s)
+WIN_MARGIN_A = 4.0     # Whisper window A (centre channel): cue +- this much
+WIN_MARGIN_B = (1.5, 1.0)  # Whisper window B (full mix): cue - [0], cue + [1], offset-corrected
+CTC_MARGIN = 1.5       # aligner window: cue +- this much
+MAX_GROUP = 24.0       # targets closer than this are looked at in one window (s)
+GROUP_GAP = 3.0
+RUN_MIN_WORDS = 3      # this many listed words ...
+RUN_GAP = 2.0          # ... each starting within this long after the previous mute ends make a run
+RUN_LINE_FRAC = 0.5    # or a line with 2+ listed words whose mutes cover this share of its time
+
+
+# ------------------------------------------------------------------ audio
+def _read_wav(path: Path) -> np.ndarray:
+    """Memory-map the samples of a 16 kHz mono 16-bit WAV (a 2 h film is 230 MB per channel)."""
+    import struct
+    with open(path, "rb") as f:
+        head = f.read(12)
+        if head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            raise ValueError(f"{path}: not a WAV file")
+        fmt = None
+        while True:
+            ch = f.read(8)
+            if len(ch) < 8:
+                raise ValueError(f"{path}: no data chunk")
+            cid, size = ch[:4], struct.unpack("<I", ch[4:])[0]
+            if cid == b"fmt ":
+                fmt = struct.unpack("<HHIIHH", f.read(16))
+                f.seek(size - 16 + (size & 1), 1)
+            elif cid == b"data":
+                offset = f.tell()
+                break
+            else:
+                f.seek(size + (size & 1), 1)
+    if not fmt or fmt[1] != 1 or fmt[2] != SR or fmt[5] != 16:
+        raise ValueError(f"{path}: expected 16 kHz mono 16-bit WAV")
+    n = (Path(path).stat().st_size - offset) // 2
+    return np.memmap(str(path), dtype=np.int16, mode="r", offset=offset, shape=(n,))
+
+
+class FilmAudio:
+    """The film's main audio track decoded once from the start (sample-accurate), as 16 kHz mono:
+    the full mix and, when the track has one, the front-centre (dialogue) channel."""
+
+    def __init__(self, mix: Path, fc: Path | None = None):
+        self.mix_path, self.fc_path = Path(mix), (Path(fc) if fc else None)
+        self._mix = _read_wav(self.mix_path)
+        self._fc = _read_wav(self.fc_path) if self.fc_path else None
+
+    @classmethod
+    def decode(cls, video: Path, stream: int, centre: int | None, workdir: Path, log=sys.stderr) -> "FilmAudio":
+        mix, fc = Path(workdir) / "mix.wav", Path(workdir) / "fc.wav"
+        t0 = time.time()
+        if centre is not None:
+            fcg = (f"[0:a:{stream}]asplit=2[a][b];[a]pan=mono|c0=c{int(centre)},aresample=16000[fc];"
+                   f"[b]aresample=16000,aformat=channel_layouts=mono[mx]")
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video), "-filter_complex", fcg,
+                   "-map", "[mx]", "-c:a", "pcm_s16le", "-bitexact", str(mix),
+                   "-map", "[fc]", "-c:a", "pcm_s16le", "-bitexact", str(fc)]
+        else:
+            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{stream}", "-vn", "-ac", "1",
+                   "-ar", "16000", "-c:a", "pcm_s16le", "-bitexact", str(mix)]
+        print(f"[closepass] decoding audio stream {stream} ({'mix + centre' if centre is not None else 'mix'})",
+              file=log, flush=True)
+        subprocess.run(cmd, check=True)
+        print(f"[closepass] decoded in {time.time() - t0:.0f}s", file=log, flush=True)
+        return cls(mix, fc if centre is not None else None)
+
+    @property
+    def has_centre(self) -> bool:
+        return self._fc is not None
+
+    @property
+    def duration(self) -> float:
+        return len(self._mix) / SR
+
+    def window(self, a: float, b: float, channel: str = "mix") -> np.ndarray:
+        src = self._fc if (channel == "fc" and self._fc is not None) else self._mix
+        i0, i1 = max(0, int(round(a * SR))), min(len(src), int(round(b * SR)))
+        if i1 <= i0:
+            return np.zeros(0, dtype=np.float32)
+        return np.asarray(src[i0:i1], dtype=np.float32) / 32768.0
+
+
+# ------------------------------------------------------------------ targets
+@dataclass
+class Target:
+    id: int
+    entry: str                 # wordlist entry matched ("fuck*", "oh my god")
+    tier: str
+    label: str                 # the words as written / heard
+    origin: str                # "subtitles", "whisper", "centre"
+    expect: tuple[float, float]  # where it should be, film time
+    n_words: int = 1           # words in the listed phrase
+    cue: dict | None = None    # subtitle cue {"start","end","text"} (file clock) and "shift"
+    cue_word: int | None = None  # index of the first listed word among the cue's words
+    heard: tuple[float, float] | None = None   # long-pass Whisper interval for this word, if any
+    heard_conf: float | None = None
+    # results
+    evidence: dict = field(default_factory=dict)
+    start: float | None = None
+    end: float | None = None
+    timing: str = ""
+    reason: str = ""
+    word: tuple[float, float] | None = None    # best estimate of the word itself (before padding)
+
+
+def related(a: str, b: str) -> bool:
+    """Same listed word in a different form ('fuckin' / 'fucking', 'Motherfucker' / 'fucker')."""
+    na, nb = normalize(a.replace(" ", "")), normalize(b.replace(" ", ""))
+    if not na or not nb:
+        return False
+    if na == nb or na in nb or nb in na:
+        return True
+    k = min(len(na), len(nb), 4)
+    return k >= 4 and na[:k] == nb[:k]
+
+
+def _cue_words(text: str) -> list[str]:
+    return [t for t in text.split() if normalize(t)]
+
+
+def subtitle_targets(cues: list[tuple[float, float, str]], wl: WordList, offsets=None) -> list[Target]:
+    """One Target per listed word/phrase occurrence in the subtitles."""
+    out: list[Target] = []
+    for a, b, body in cues:
+        toks = _cue_words(body)
+        norm = [normalize(t) for t in toks]
+        shift = offsets(a) if offsets is not None else 0.0
+        i = 0
+        while i < len(norm):
+            m = wl.match_at(norm, i)
+            if not m:
+                i += 1
+                continue
+            n, e = m
+            out.append(Target(len(out), e.text, e.tier, " ".join(toks[i:i + n]), "subtitles",
+                              (a + shift, b + shift), n, {"start": a, "end": b, "text": body, "shift": shift}, i))
+            i += n
+    return out
+
+
+def whisper_targets(hits: list[dict], start_id: int = 0) -> list[Target]:
+    """Targets for listed words heard in a long Whisper pass (hits from profanity.match_words with
+    zero padding; source in h['source'])."""
+    out = []
+    for h in hits:
+        a, b = float(h.get("word_start", h["start"])), float(h.get("word_end", h["end"]))
+        out.append(Target(start_id + len(out), h.get("matched") or "", h.get("tier") or "", h.get("label") or "",
+                          h.get("source") or "whisper", (a, b), max(1, len(str(h.get("label") or "").split())),
+                          heard=(a, b), heard_conf=h.get("confidence")))
+    return out
+
+
+def attach_heard(targets: list[Target], hits: list[dict], tol: float = 1.5) -> list[dict]:
+    """Pair long-pass Whisper hits with subtitle targets of the same word near the cue; return the
+    hits left over (words the subtitles do not have)."""
+    used = set()
+    for t in targets:
+        lo, hi = t.expect[0] - tol, t.expect[1] + tol
+        best, bd = None, None
+        for k, h in enumerate(hits):
+            if k in used:
+                continue
+            a, b = float(h.get("word_start", h["start"])), float(h.get("word_end", h["end"]))
+            if b < lo or a > hi:
+                continue
+            if not (h.get("matched") == t.entry or related(str(h.get("label")), t.label)):
+                continue
+            d = abs((a + b) / 2 - (t.expect[0] + t.expect[1]) / 2)
+            if bd is None or d < bd:
+                best, bd = k, d
+        if best is not None:
+            used.add(best)
+            h = hits[best]
+            t.heard = (float(h.get("word_start", h["start"])), float(h.get("word_end", h["end"])))
+            t.heard_conf = h.get("confidence")
+    return [h for k, h in enumerate(hits) if k not in used]
+
+
+# ------------------------------------------------------------------ grouping
+@dataclass
+class Group:
+    targets: list[Target]
+    a: float
+    b: float
+
+
+def group_targets(targets: list[Target], gap: float = GROUP_GAP, max_len: float = MAX_GROUP) -> list[Group]:
+    ts = sorted(targets, key=lambda t: t.expect[0])
+    groups: list[Group] = []
+    for t in ts:
+        a, b = t.expect
+        if t.heard:
+            a, b = min(a, t.heard[0]), max(b, t.heard[1])
+        if groups and a - groups[-1].b <= gap and max(b, groups[-1].b) - groups[-1].a <= max_len:
+            g = groups[-1]
+            g.targets.append(t)
+            g.b = max(g.b, b)
+        else:
+            groups.append(Group([t], a, b))
+    return groups
+
+
+# ------------------------------------------------------------------ whisper on windows
+def whisper_windows(audio: FilmAudio, windows: list[tuple[float, float, str]], *, backend: str, model: str,
+                    language: str = "en", device: str = "auto", log=sys.stderr) -> list[list]:
+    """Transcribe each (start, end, channel) window; returns per window a list of profanity.Word
+    with film times. whisper.cpp: one whisper-cli run over all windows (the model loads once)."""
+    from .profanity import Word
+    out: list[list] = [[] for _ in windows]
+    if not windows:
+        return out
+    if backend == "whispercpp":
+        from . import devices, whispercpp
+        exe = whispercpp.binary()
+        if not exe:
+            raise RuntimeError("whisper-cli not found")
+        binfo = whispercpp.binary_info(exe)
+        mpath = whispercpp.ensure_model(model, log)
+        want_gpu = binfo["cuda_build"] and (device or "auto") != "cpu" and devices.cuda_available()
+        with tempfile.TemporaryDirectory(prefix="cleanfilter-close-") as td:
+            paths = []
+            for k, (a, b, ch) in enumerate(windows):
+                p = Path(td) / f"w{k:05d}.wav"
+                x = np.clip(audio.window(a, b, ch) * 32768.0, -32768, 32767).astype(np.int16)
+                with wave.open(str(p), "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(SR)
+                    w.writeframes(x.tobytes())
+                paths.append(p)
+            batch = 60  # command-line length on Windows
+            for i in range(0, len(paths), batch):
+                cmd = [exe, "-m", str(mpath), "-l", language or "en", "-ojf", "-np", "-ml", "1", "-sow",
+                       "-bs", "5"]
+                if not want_gpu:
+                    cmd.append("-ng")
+                for p in paths[i:i + batch]:
+                    cmd += ["-f", str(p)]
+                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+                if r.returncode != 0:
+                    raise RuntimeError(f"whisper-cli failed on close-pass windows: {r.stderr[-800:]}")
+            for k, p in enumerate(paths):
+                jp = Path(str(p) + ".json")
+                if not jp.exists():
+                    continue
+                doc = json.loads(jp.read_text(encoding="utf-8"))
+                tuples, _tr, _m = whispercpp.words_from_json(doc, vad=True)
+                a0 = windows[k][0]
+                out[k] = [Word(a0 + s, a0 + e, n, raw, p_) for s, e, n, raw, p_ in tuples]
+        return out
+    # faster-whisper: keep the model loaded, transcribe each window array
+    from faster_whisper import WhisperModel
+    from .devices import pick
+    dev = pick(device, "whisper")
+    ct = "int8_float16" if dev == "cuda" else "int8"
+    m = WhisperModel(model, device=dev, compute_type=ct)
+    for k, (a, b, ch) in enumerate(windows):
+        segs, _info = m.transcribe(audio.window(a, b, ch), language=language, beam_size=5, word_timestamps=True,
+                                   vad_filter=False, condition_on_previous_text=False)
+        ws = []
+        for s in segs:
+            for w in s.words or []:
+                n = normalize(w.word)
+                if n:
+                    ws.append(Word(a + w.start, a + w.end, n, w.word.strip(), float(w.probability)))
+        out[k] = ws
+    return out
+
+
+# ------------------------------------------------------------------ evidence
+def _listed_in(words: list, wl: WordList) -> list[dict]:
+    from .profanity import match_words
+    return match_words(words, wl, 0.0, 0.0)
+
+
+def _ctc(audio: FilmAudio, a: float, b: float, words: list[str], channel: str, log) -> list[align.AlignedWord]:
+    x = audio.window(a, b, channel)
+    if len(x) < SR // 4 or not words:
+        return []
+    em = align.emissions(x, log=log)
+    res = align.align(em, words)
+    for w in res:
+        w.start += a
+        w.end += a
+    return res
+
+
+@dataclass
+class Alignment:
+    """Where one channel's alignment put a target, and the confidently aligned words around it."""
+    channel: str
+    start: float
+    end: float
+    score: float                     # the listed word's own score (often low: the model learnt on audiobooks)
+    prev: tuple[float, float] | None  # (end, score) of the nearest confident word before
+    next: tuple[float, float] | None  # (start, score) of the nearest confident word after
+
+    def bracket(self) -> tuple[float, float] | None:
+        if self.prev and self.next:
+            return self.prev[0], self.next[0]
+        return None
+
+    def as_list(self) -> list:
+        return [round(self.start, 3), round(self.end, 3), round(self.score, 3),
+                [round(self.prev[0], 3), round(self.prev[1], 2)] if self.prev else None,
+                [round(self.next[0], 3), round(self.next[1], 2)] if self.next else None]
+
+
+def _alignment(res: list[align.AlignedWord], i: int, n: int, channel: str) -> Alignment | None:
+    ws = [w for w in res if i <= w.index < i + n]
+    if len(ws) < n:
+        return None
+    a, b, sc = min(w.start for w in ws), max(w.end for w in ws), min(w.score for w in ws)
+    prev = nxt = None
+    for w in res:
+        if w.index < i and w.score >= ANCHOR and (prev is None or w.end > prev[0]):
+            prev = (w.end, w.score)
+        if w.index >= i + n and w.score >= ANCHOR and (nxt is None or w.start < nxt[0]):
+            nxt = (w.start, w.score)
+    # an anchor far away does not bound the word usefully
+    if prev and a - prev[0] > MAX_ANCHOR_GAP:
+        prev = None
+    if nxt and nxt[0] - b > MAX_ANCHOR_GAP:
+        nxt = None
+    return Alignment(channel, a, b, sc, prev, nxt)
+
+
+def locate(targets: list[Target], audio: FilmAudio, wl: WordList, *, backend: str | None, model: str | None,
+           language: str = "en", device: str = "auto", long_words: list | None = None, cues=None,
+           offsets=None, prior_words: list | None = None, log=sys.stderr) -> dict:
+    """Run the close pass over `targets` (modified in place). Returns run information.
+
+    long_words: words of a long Whisper pass (the aligner text for targets the subtitles do not have).
+    prior_words: words already transcribed around the targets on the centre channel (guided mode's
+    first pass); when given, window A is not transcribed again.
+    backend/model None: no Whisper windows (aligner and fallback only)."""
+    t0 = time.time()
+    groups = group_targets(targets)
+    info: dict = {"targets": len(targets), "groups": len(groups)}
+    # ---- Whisper windows: A (centre channel, wide), B (full mix, narrower)
+    win_a, win_b = [], []
+    for g in groups:
+        win_a.append((max(0.0, g.a - WIN_MARGIN_A), min(audio.duration, g.b + WIN_MARGIN_A), "fc"))
+        win_b.append((max(0.0, g.a - WIN_MARGIN_B[0]), min(audio.duration, g.b + WIN_MARGIN_B[1]), "mix"))
+    heard_a: list[list] = [[] for _ in groups]
+    heard_b: list[list] = [[] for _ in groups]
+    if prior_words is not None:
+        heard_a = [[w for w in prior_words if wa <= w.start <= wb] for wa, wb, _c in win_a]
+    if backend and model:
+        t1 = time.time()
+        todo = (win_b if prior_words is not None else win_a + win_b)
+        res = whisper_windows(audio, todo, backend=backend, model=model, language=language, device=device, log=log)
+        if prior_words is not None:
+            heard_b = res
+        else:
+            heard_a, heard_b = res[:len(groups)], res[len(groups):]
+        info["whisper_windows"] = len(todo)
+        info["whisper_s"] = round(time.time() - t1, 1)
+        print(f"[closepass] Whisper on {len(todo)} windows in {info['whisper_s']}s", file=log, flush=True)
+    t2 = time.time()
+    for gi, g in enumerate(groups):
+        ca, cb = max(0.0, g.a - CTC_MARGIN), min(audio.duration, g.b + CTC_MARGIN)
+        hits_a = _listed_in(heard_a[gi], wl)
+        hits_b = _listed_in(heard_b[gi], wl)
+        # aligner text: the subtitle cues overlapping the window (the window grows to hold them
+        # whole: text cut off at the window's end would be crammed into its last frames)
+        sub_ts = [t for t in g.targets if t.cue is not None]
+        text_words: list[str] = []
+        base: dict[int, int] = {}
+        if cues is not None and sub_ts:
+            shift = sub_ts[0].cue["shift"]
+            seen = [(a, b, body) for (a, b, body) in cues if b + shift > ca + 0.3 and a + shift < cb - 0.3]
+            for (a, b, body) in seen:
+                for t in sub_ts:
+                    if t.cue["start"] == a and t.cue["end"] == b and t.cue["text"] == body:
+                        base[t.id] = len(text_words) + (t.cue_word or 0)
+                text_words += _cue_words(body)
+            if seen:
+                ca = max(0.0, min(ca, seen[0][0] + shift - 0.5))
+                cb = min(audio.duration, max(cb, seen[-1][1] + shift + 0.5))
+        ctc = {}
+        if text_words:
+            ctc["mix"] = _ctc(audio, ca, cb, text_words, "mix", log)
+            if audio.has_centre:
+                ctc["fc"] = _ctc(audio, ca, cb, text_words, "fc", log)
+        alt_src = heard_a[gi] or heard_b[gi] or [w for w in (long_words or []) if ca <= w.start <= cb]
+        alt_words = [w for w in alt_src if ca - 0.5 <= w.start <= cb + 0.5]
+        alt_ctc = None
+        for t in g.targets:
+            ev: dict = {}
+            als: list[Alignment] = []
+            if t.id in base:
+                for ch, res in ctc.items():
+                    al = _alignment(res, base[t.id], t.n_words, ch)
+                    if al:
+                        als.append(al)
+            elif alt_words:
+                # no subtitle text: align what Whisper heard in the window and find this word in it
+                if alt_ctc is None:
+                    txt = [w.raw for w in alt_words]
+                    alt_ctc = {"mix": _ctc(audio, ca, cb, txt, "mix", log)}
+                    if audio.has_centre:
+                        alt_ctc["fc"] = _ctc(audio, ca, cb, txt, "fc", log)
+                ref = t.heard or t.expect
+                first = (t.label.split() or [t.entry])[0]
+                cands = [k for k, w in enumerate(alt_words) if related(w.text, first)]
+                if cands:
+                    k = min(cands, key=lambda k: abs(alt_words[k].start - ref[0]))
+                    for ch, res in alt_ctc.items():
+                        al = _alignment(res, k, t.n_words, ch)
+                        if al:
+                            als.append(al)
+            for al in als:
+                ev["ctc_" + ("centre" if al.channel == "fc" else "mix")] = al.as_list()
+            # Whisper window support for this target
+            region = (t.expect[0] - 1.5, t.expect[1] + 1.5)
+            if t.heard:
+                region = (min(region[0], t.heard[0] - 1.0), max(region[1], t.heard[1] + 1.0))
+            wins = []
+            for name, hits in (("whisper_centre", hits_a), ("whisper_mix", hits_b)):
+                ok = [h for h in hits if h["end"] >= region[0] and h["start"] <= region[1]
+                      and (h.get("matched") == t.entry or related(str(h.get("label")), t.label))]
+                if ok:
+                    ev[name] = [[round(h["start"], 3), round(h["end"], 3), h.get("label")] for h in ok]
+                    wins += [(h["start"], h["end"]) for h in ok]
+            if t.heard:
+                ev["whisper_long"] = [round(t.heard[0], 3), round(t.heard[1], 3)]
+            t.evidence = ev
+            _decide(t, als, wins, audio)
+    info["align_s"] = round(time.time() - t2, 1)
+    info["elapsed_s"] = round(time.time() - t0, 1)
+    return info
+
+
+def _refine(audio: FilmAudio, a: float, b: float, lo: float, hi: float) -> tuple[float, float]:
+    """Widen [a, b] to where the word's sound dies away (centre channel when there is one), never
+    past [lo, hi]."""
+    env_a, env_b = max(lo, a - 0.6), min(hi, b + 0.8)
+    if env_b - env_a < 0.05:
+        return a, b
+    x = audio.window(env_a, env_b, "fc" if audio.has_centre else "mix")
+    env = align.envelope(x)
+    ra, rb = align.refine_edges(env, a - env_a, b - env_a, lo - env_a, hi - env_a)
+    return env_a + ra, env_a + rb
+
+
+def _decide(t: Target, als: list[Alignment], wins: list[tuple[float, float]], audio: FilmAudio) -> None:
+    """Pin the word, or bound it between confidently aligned neighbours, or fall back to the line.
+    Sets t.start/end/timing/reason/word."""
+    supported = [al for al in als if any(wa - AGREE_TOL <= al.end and al.start <= wb + AGREE_TOL for wa, wb in wins)]
+    # 1. the aligner placed the word itself confidently, and a Whisper window heard it there
+    good = sorted([al for al in supported if al.score >= CTC_OK], key=lambda al: -al.score)
+    if good:
+        al = good[0]
+        lo = al.prev[0] if al.prev else al.start - 1.0
+        hi = al.next[0] if al.next else al.end + 1.0
+        wa, wb = _refine(audio, al.start, al.end, lo, hi)
+        t.word = (round(wa, 3), round(wb, 3))
+        t.start, t.end = round(max(0.0, wa - PAD_BEFORE), 3), round(wb + PAD_AFTER, 3)
+        t.timing = "pinned"
+        t.reason = f"word timed by the close pass (aligner score {al.score:.2f}, heard by Whisper in a close window)"
+        return
+    # 2. the word lies between two confidently aligned neighbouring words (all channels that
+    #    bracket it agree): mute everything between them
+    brs = [(al, al.bracket()) for al in als if al.bracket()]
+    brs = [(al, br) for al, br in brs if br[1] - br[0] <= MAX_BRACKET and br[1] > br[0]]
+    if brs and (supported or len(brs) >= 2 or not wins):
+        lo = min(br[0] for _al, br in brs)
+        hi = max(br[1] for _al, br in brs)
+        al = brs[0][0]
+        lo, hi = min(lo, al.start), max(hi, al.end)
+        t.word = (round(lo, 3), round(hi, 3))
+        t.start, t.end = round(max(0.0, lo - BRACKET_PAD), 3), round(hi + BRACKET_PAD, 3)
+        t.timing = "bracketed"
+        t.reason = "word bounded by the words around it (close pass); muting the gap between them"
+        return
+    # 3. fail safe: everywhere the word could be
+    lo = hi = None
+
+    def add(a, b):
+        nonlocal lo, hi
+        lo = a if lo is None else min(lo, a)
+        hi = b if hi is None else max(hi, b)
+    if t.cue is not None:
+        add(t.expect[0] - LINE_MARGIN, t.expect[1] + LINE_MARGIN)
+    for al in als:
+        add(al.start - 0.3, al.end + 0.3)
+    for a, b in wins:
+        add(a - 0.3, b + 0.3)
+    if t.heard:
+        add(t.heard[0] - 0.5, t.heard[1] + 0.5)
+    if lo is None:
+        add(t.expect[0] - LINE_MARGIN, t.expect[1] + LINE_MARGIN)
+    # a confident word on both channels before / after the target is not part of it: trim the line
+    # to the nearest such anchors (only when every channel agrees on them)
+    if len(als) >= 1 and t.cue is not None:
+        prevs = [al.prev for al in als]
+        nexts = [al.next for al in als]
+        if all(p and p[1] >= 0.9 for p in prevs):
+            lo = max(lo, min(p[0] for p in prevs) - BRACKET_PAD)
+        if all(n and n[1] >= 0.9 for n in nexts):
+            hi = min(hi, max(n[0] for n in nexts) + BRACKET_PAD)
+        for a, b in wins:  # never trim away where Whisper heard it
+            lo, hi = min(lo, a - 0.3), max(hi, b + 0.3)
+    t.start, t.end = round(max(0.0, lo), 3), round(hi, 3)
+    t.word = None
+    if t.cue is not None:
+        t.timing = "line"
+        t.reason = "could not pin down the word; muting the line"
+    elif wins or als:
+        t.timing = "approximate"
+        t.reason = "heard by Whisper but not pinned down by the close pass; muting around it"
+    else:
+        t.timing = "unconfirmed"
+        t.reason = "heard once by the long Whisper pass, not again in the close pass; muting around it"
+
+
+# ------------------------------------------------------------------ output
+def segments(targets: list[Target], dur: float | None = None) -> list[dict]:
+    """Profanity segments (one per target, not merged) in the detector's format."""
+    out = []
+    for t in targets:
+        if t.start is None:
+            continue
+        end = min(t.end, dur) if dur else t.end
+        conf = {"pinned": 0.95, "bracketed": 0.9}.get(t.timing, 0.6)
+        if t.timing == "unconfirmed":
+            conf = 0.4
+        s = {"start": t.start, "end": round(end, 3), "action": "mute", "reason": "profanity",
+             "label": t.label, "tier": t.tier, "matched": t.entry, "confidence": conf,
+             "source": t.origin, "timing": t.timing, "timing_note": t.reason, "target": t.id}
+        if t.word:
+            s["word_start"], s["word_end"] = t.word
+        if t.cue is not None:
+            s["line_text"] = t.cue["text"]
+            s["cue_span"] = [round(t.expect[0], 3), round(t.expect[1], 3)]
+        if t.timing == "line":
+            s["line_mute"] = True
+        out.append(s)
+    return out
+
+
+def reconcile(targets: list[Target], segs: list[dict]) -> dict:
+    """Per subtitle target: which final segment covers it and how it was timed; and the list of
+    subtitle targets left without a mute (must be empty)."""
+    rows, missing = [], []
+    for t in targets:
+        if t.cue is None:
+            continue
+        a, b = (t.word if t.word else (t.start, t.end)) if t.start is not None else (None, None)
+        cover = None
+        if a is not None:
+            for s in segs:
+                if s.get("action") in ("mute", "cut", "skip") and float(s["start"]) <= a + 1e-6 \
+                        and float(s["end"]) >= b - 1e-6:
+                    cover = s
+                    break
+        row = {"target": t.id, "label": t.label, "matched": t.entry, "cue": t.cue["text"] if t.cue else None,
+               "cue_span": [round(t.expect[0], 3), round(t.expect[1], 3)], "timing": t.timing,
+               "word": list(t.word) if t.word else None,
+               "muted": [float(cover["start"]), float(cover["end"])] if cover else None}
+        rows.append(row)
+        if cover is None:
+            missing.append(row)
+    return {"subtitle_words": len(rows), "unmuted": missing,
+            "pinned": sum(1 for r in rows if r["word"]), "line": sum(1 for r in rows if r["timing"] == "line"),
+            "words": rows}
+
+
+# ------------------------------------------------------------------ runs and merging
+def _cue_of(s: dict) -> tuple[float, float] | None:
+    c = s.get("cue_span")
+    return (float(c[0]), float(c[1])) if c else None
+
+
+def find_runs(segs: list[dict], cues=None, offsets=None, min_words: int = RUN_MIN_WORDS, gap: float = RUN_GAP,
+              line_frac: float = RUN_LINE_FRAC) -> tuple[list[dict], dict]:
+    """Dense swearing becomes one segment covering the whole line(s): the mute would leave only
+    fragments of speech anyway, and the clean edition shows the line as (cleaned) forced subtitles.
+
+    A run is (a) `min_words` or more listed words from the subtitles, each mute starting within `gap`
+    seconds of the previous one's end, or (b) one subtitle line with two or more listed words whose
+    mutes cover at least `line_frac` of the line's time. Overlapping runs join. The run covers its
+    words and the (clock-corrected) spans of their lines. Returns (segments, info)."""
+    segs = sorted(segs, key=lambda s: (s["start"], s["end"]))
+    subs = [k for k, s in enumerate(segs) if _cue_of(s) and s.get("action", "mute") == "mute"]
+    member: set[int] = set()
+    # (a) chains of close listed words
+    chain: list[int] = []
+    for k in subs + [None]:
+        if k is not None and chain and segs[k]["start"] - segs[chain[-1]]["end"] <= gap:
+            chain.append(k)
+            continue
+        if len(chain) >= min_words:
+            member.update(chain)
+        chain = [k] if k is not None else []
+    # (b) lines mostly muted
+    by_cue: dict[tuple[float, float], list[int]] = {}
+    for k in subs:
+        by_cue.setdefault(_cue_of(segs[k]), []).append(k)
+    for (ca, cb), ks in by_cue.items():
+        if len(ks) < 2 or cb <= ca:
+            continue
+        iv = sorted((max(ca, segs[k]["start"]), min(cb, segs[k]["end"])) for k in ks)
+        covered, cur_a, cur_b = 0.0, None, None
+        for a, b in iv:
+            if b <= a:
+                continue
+            if cur_b is None or a > cur_b:
+                covered += (cur_b - cur_a) if cur_b is not None else 0.0
+                cur_a, cur_b = a, b
+            else:
+                cur_b = max(cur_b, b)
+        covered += (cur_b - cur_a) if cur_b is not None else 0.0
+        if covered >= line_frac * (cb - ca):
+            member.update(ks)
+    if not member:
+        return segs, {"runs": 0, "words": 0, "seconds": 0.0}
+    # whole lines: every listed word of a line in a run belongs to the run
+    lines = {_cue_of(segs[k]) for k in member}
+    member.update(k for k in subs if _cue_of(segs[k]) in lines)
+    # group members into runs: overlapping spans (word mutes plus their lines) join
+    spans = []
+    for k in sorted(member, key=lambda k: segs[k]["start"]):
+        ca, cb = _cue_of(segs[k])
+        a, b = min(segs[k]["start"], ca), max(segs[k]["end"], cb)
+        if spans and a <= spans[-1][1] + 0.3:
+            spans[-1][1] = max(spans[-1][1], b)
+            spans[-1][2].append(k)
+        else:
+            spans.append([a, b, [k]])
+    out = [s for k, s in enumerate(segs) if k not in member]
+    tier_rank = {"strong": 0, "moderate": 1, "blasphemy": 2, "mild": 3}
+    for a, b, ks in spans:
+        parts = [segs[k] for k in ks]
+        texts = []
+        for p in parts:
+            if p.get("line_text") and p["line_text"] not in texts:
+                texts.append(p["line_text"])
+        line = " / ".join(" ".join(t.split()) for t in texts)
+        tiers = sorted({p.get("tier") or "" for p in parts}, key=lambda t: tier_rank.get(t, 9))
+        out.append({"start": round(a, 3), "end": round(b, 3), "action": "mute", "reason": "profanity",
+                    "label": f"\u201c{line}\u201d", "tier": tiers[0] if tiers else None,
+                    "matched": ", ".join(dict.fromkeys(str(p.get("matched")) for p in parts)),
+                    "confidence": min(float(p.get("confidence", 0.6)) for p in parts),
+                    "source": parts[0].get("source"), "timing": "run", "run": True,
+                    "timing_note": f"{len(parts)} listed words close together; muting the whole line "
+                                   "(the clean edition shows it as subtitles)",
+                    "line_text": "\n".join(texts), "cue_span": [round(a, 3), round(b, 3)],
+                    "parts": [{k: p.get(k) for k in ("start", "end", "label", "tier", "matched", "timing", "word_start",
+                                                    "word_end", "source", "confidence", "line_mute", "timing_note")
+                               if p.get(k) is not None} for p in parts]})
+    out.sort(key=lambda s: (s["start"], s["end"]))
+    return out, {"runs": len(spans), "words": len(member),
+                 "seconds": round(sum(b - a for a, b, _k in spans), 1)}
+
+
+def merge_segments(segs: list[dict], gap: float = 0.05) -> list[dict]:
+    """Join overlapping mutes. The joined segment keeps its pieces in `parts` (each listed word with
+    its own timing), so the review can show and split them."""
+    order = sorted(segs, key=lambda s: (s["start"], s["end"]))
+    out: list[dict] = []
+    rank = {"run": 0, "line": 1, "unconfirmed": 2, "approximate": 3, "bracketed": 4, "pinned": 5}
+    for s in order:
+        if out and s.get("action") == out[-1].get("action") and s["start"] <= out[-1]["end"] + gap:
+            m = out[-1]
+            if "_pieces" not in m:
+                m["_pieces"] = [dict(m)]
+            m["_pieces"].append(dict(s))
+            m["end"] = max(m["end"], s["end"])
+            continue
+        out.append(dict(s))
+    res = []
+    for m in out:
+        pieces = m.pop("_pieces", None)
+        if not pieces:
+            res.append(m)
+            continue
+        flat = []
+        for p in pieces:
+            flat += p.get("parts") or [{k: p.get(k) for k in ("start", "end", "label", "tier", "matched", "timing",
+                                                              "word_start", "word_end", "source", "confidence",
+                                                              "line_mute", "timing_note") if p.get(k) is not None}]
+        labels = list(dict.fromkeys(str(p.get("label")) for p in pieces if p.get("label")))
+        worst = min(pieces, key=lambda p: rank.get(p.get("timing", ""), 9))
+        texts = list(dict.fromkeys(p["line_text"] for p in pieces if p.get("line_text")))
+        m.update({"label": ", ".join(labels), "confidence": min(float(p.get("confidence", 0.6)) for p in pieces),
+                  "timing": worst.get("timing"), "timing_note": worst.get("timing_note"), "parts": flat,
+                  "matched": ", ".join(dict.fromkeys(str(p.get("matched")) for p in pieces))})
+        if any(p.get("run") for p in pieces):
+            m["run"] = True
+        if any(p.get("line_mute") for p in pieces):
+            m["line_mute"] = True
+        if texts:
+            m["line_text"] = "\n".join(texts)
+        for k in ("word_start", "word_end", "target"):
+            m.pop(k, None)
+        res.append(m)
+    return res

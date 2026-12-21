@@ -59,18 +59,36 @@ def parse_srt(text: str) -> list[tuple[float, float, str]]:
     return cues
 
 
+SDH_TAGS = ("sdh", "hi", "cc", "hoh")
+
+
 def find_sidecar(video: Path) -> Path | None:
-    """Look for <stem>.srt, <stem>.en.srt, <stem>.eng.srt ... next to the video."""
+    """Look for <stem>.srt, <stem>.en.srt, <stem>.eng.srt ... next to the video. English beats other
+    languages, and an SDH / hearing-impaired file (<stem>.en.sdh.srt, <stem>.en.hi.srt) beats a plain
+    one: SDH subtitles are the closest to verbatim. Forced-only files are last."""
     stem = video.stem
     cands = []
     for p in sorted(video.parent.glob("*.srt")) + sorted(video.parent.glob("*.vtt")):
         if p.stem == stem:
-            cands.insert(0, p)
+            cands.append((1, p))
         elif p.stem.startswith(stem + "."):
-            lang = p.stem[len(stem) + 1:].lower()
-            english = lang.split(".")[0] in ("en", "eng", "english") and "forced" not in lang.split(".")
-            (cands.insert(0, p) if english else cands.append(p))
-    return cands[0] if cands else None
+            tags = p.stem[len(stem) + 1:].lower().split(".")
+            english = tags[0] in ("en", "eng", "english")
+            if "forced" in tags:
+                rank = 4
+            elif english:
+                rank = 0 if any(t in SDH_TAGS for t in tags[1:]) else 1
+            else:
+                rank = 3
+            cands.append((rank, p))
+    cands.sort(key=lambda c: c[0])
+    return cands[0][1] if cands else None
+
+
+def is_sdh(stream: dict) -> bool:
+    title = str((stream.get("tags") or {}).get("title") or "").lower()
+    return bool((stream.get("disposition") or {}).get("hearing_impaired")) or \
+        any(k in title for k in ("sdh", "hearing", "deaf", "cc"))
 
 
 def is_forced(stream: dict) -> bool:
@@ -87,9 +105,11 @@ def extract_embedded(video: Path, index: int | None = None) -> str | None:
     if index is None:
         eng = [s for s in text_subs if s.get("tags", {}).get("language", "").lower() in ("eng", "en")]
         pool = eng or text_subs
-        # a FORCED track only has the foreign-language lines (Deadpool: 1 cue); prefer a full one
+        # a FORCED track only has the foreign-language lines (Deadpool: 1 cue); prefer a full one,
+        # and an SDH one among those (closest to verbatim)
         full = [s for s in pool if not is_forced(s)]
-        chosen = (full or pool)[0]
+        sdh = [s for s in full if is_sdh(s)]
+        chosen = (sdh or full or pool)[0]
     else:
         chosen = next((s for s in subs if s["index"] == index), None)
         if chosen is None:
@@ -221,7 +241,7 @@ def words_from_whisper(video: Path, model_name: str = "small", compute_type: str
                        audio_stream: int | None = None, vad: bool = True,
                        model_dir: str | None = None, device: str = "auto",
                        duration: float | None = None, log=sys.stderr,
-                       channel: int | None = None) -> tuple[list[Word], dict]:
+                       channel: int | None = None, wav: Path | None = None) -> tuple[list[Word], dict]:
     from faster_whisper import WhisperModel
     from .whispercpp import ProgressReporter
 
@@ -242,8 +262,9 @@ def words_from_whisper(video: Path, model_name: str = "small", compute_type: str
                              cpu_threads=threads, download_root=model_dir)
     t_load = time.time() - t0
     with tempfile.TemporaryDirectory() as td:
-        wav = Path(td) / "a.wav"
-        extract_audio(video, wav, audio_stream, log, channel)
+        if wav is None:
+            wav = Path(td) / "a.wav"
+            extract_audio(video, wav, audio_stream, log, channel)
         t1 = time.time()
         # pass samples directly: avoids faster-whisper's PyAV decode path, which breaks
         # with PyAV >= 17 (metadata_errors argument removed)
@@ -405,7 +426,7 @@ def union_centre_hits(primary: list[dict], centre: list[dict], tol: float = 1.0)
 
 def thorough_pass(video: Path, stream: int, model: str, language: str | None, threads: int,
                   vad: bool, device: str, backend: str, wl, pad_before: float, pad_after: float,
-                  dur: float, log) -> tuple[list[Word] | None, dict]:
+                  dur: float, log, wav: Path | None = None) -> tuple[list[Word] | None, dict]:
     """Second transcription of the front-centre channel alone (dialogue is mixed there, music and
     effects mostly are not). Returns (words, info); words is None when the track has no centre."""
     lay = media.audio_layout(video, stream)
@@ -423,11 +444,11 @@ def thorough_pass(video: Path, stream: int, model: str, language: str | None, th
         from . import whispercpp
         words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
                                             audio_stream=stream, vad=vad, device=device,
-                                            duration=dur, log=log, channel=lay["centre"])
+                                            duration=dur, log=log, channel=lay["centre"], wav=wav)
     else:
         words, meta = words_from_whisper(video, model, "int8", threads, language, audio_stream=stream,
                                          vad=vad, device=device, duration=dur, log=log,
-                                         channel=lay["centre"])
+                                         channel=lay["centre"], wav=wav)
     info["elapsed_s"] = round(time.time() - t0, 1)
     info["words"] = len(words)
     return words, info
@@ -439,9 +460,14 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
            tiers: list[str] | None = None, pad_before: float = 0.08, pad_after: float = 0.40,
            audio_stream: int | None = None, vad: bool = True, log=sys.stderr, device: str = "auto",
            cross_check_subs: bool = True, backend: str | None = None,
-           thorough: bool | None = None) -> dict:
+           thorough: bool | None = None, mode: str | None = None, close_pass: bool | None = None) -> dict:
     """thorough: also transcribe the centre channel alone (surround tracks) and union the hits.
-    None = automatic: on when transcription runs on a GPU, off on CPU (it would double the time)."""
+    None = automatic: on when transcription runs on a GPU, off on CPU (it would double the time).
+
+    close_pass (default on): subtitles first, every listed word timed by a close look at the audio
+    around it (closepass.py); mode "full" (default) adds a whole-film Whisper pass for words the
+    subtitles omit, "guided" transcribes only around the subtitle cues. close_pass=False is the
+    earlier behaviour (Whisper word times, subtitle-only words as estimated suggestions)."""
     video = Path(video)
     dur = media.duration(video)
     wl = WordList.load(wordlist, tiers)
@@ -467,6 +493,21 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
 
     if source == "subs" and sub_text is None:
         raise SystemExit("No sidecar or embedded text subtitles found; use --source whisper.")
+
+    if close_pass is None:
+        close_pass = os.environ.get("CLEANFILTER_CLOSE_PASS", "1").strip().lower() not in ("0", "false", "no", "off")
+    mode = (mode or default_mode()).strip().lower()
+    if mode not in MODES:
+        raise SystemExit(f"Unknown mode {mode!r}; choose from {', '.join(MODES)}")
+    if close_pass and source in ("whisper", "auto", "both"):
+        try:
+            return detect_close(video, sub_text=sub_text, sub_origin=sub_origin, mode=mode, wl=wl,
+                                backend=backend, model=model, language=language, threads=threads, vad=vad,
+                                device=device, audio_stream=audio_stream, thorough=thorough, dur=dur,
+                                tiers=tiers, log=log)
+        except subprocess.CalledProcessError as e:
+            print(f"warning: the close pass could not decode the audio ({e}); using Whisper word times",
+                  file=log, flush=True)
 
     if source == "whisper" or (source == "auto" and sub_text is None) or source == "both":
         choice = choose_backend(backend)
@@ -581,4 +622,158 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
         for s in sp:
             s.pop("cue_span", None)
         result["subtitle_pass"] = {"subtitles": sub_origin, "segments": sp}
+    return result
+
+
+# ---------------------------------------------------------------- close pass (subtitles first)
+MODES = ("full", "guided")
+
+
+def default_mode() -> str:
+    m = (os.environ.get("CLEANFILTER_PROFANITY_MODE") or "full").strip().lower()
+    return m if m in MODES else "full"
+
+
+def _guided_offsets(audio, cues, wl, backend: str, model: str, language, device, log):
+    """Guided mode has no whole-film transcription to estimate the subtitle clock from: transcribe
+    the centre channel around every cue with a listed word (+-4 s, before any clock correction) and
+    estimate the offset from those words. Returns (offset function, words)."""
+    from . import closepass
+    raw = closepass.subtitle_targets(cues, wl, None)
+    groups = closepass.group_targets(raw)
+    wins = [(max(0.0, g.a - closepass.WIN_MARGIN_A - 2.0), min(audio.duration, g.b + closepass.WIN_MARGIN_A + 2.0),
+             "fc") for g in groups]
+    res = closepass.whisper_windows(audio, wins, backend=backend, model=model, language=language or "en",
+                                    device=device, log=log)
+    words = sorted((w for ws in res for w in ws), key=lambda w: w.start)
+    # windows cover a fraction of the film: fewer votes per block than a whole transcription
+    return estimate_sub_offsets(cues, words, min_votes=4), words
+
+
+def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, mode: str, wl: WordList,
+                 backend: str | None, model: str | None, language: str | None, threads: int, vad: bool,
+                 device: str, audio_stream: int | None, thorough: bool | None, dur: float, tiers,
+                 log=sys.stderr) -> dict:
+    """Subtitles-first detection with close-pass timing (see closepass.py).
+
+    mode "full": a whole-film Whisper pass (and the centre-channel pass) finds listed words the
+    subtitles do not have; "guided": only the windows around subtitle cues with listed words are
+    transcribed (faster; misses words the subtitles omit). Without subtitles the mode is always full."""
+    from . import closepass
+    t0 = time.time()
+    choice = choose_backend(backend)
+    be = choice["backend"]
+    if not model or model == "auto":
+        model = default_model(be)
+    if audio_stream is None:
+        audio_stream = media.pick_audio_stream(video, log)
+    lay = media.audio_layout(video, audio_stream)
+    cues = parse_srt(sub_text) if sub_text else None
+    if cues is not None and not cues:
+        cues = None
+    if cues is None:
+        mode = "full"
+    print(f"[profanity] subtitles-first analysis, mode={mode}, subtitles={sub_origin or 'none'}, "
+          f"backend={be} model={model} ({choice['reason']})", file=log, flush=True)
+    timings: dict = {}
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-prof-") as td:
+        t1 = time.time()
+        audio = closepass.FilmAudio.decode(video, audio_stream, lay["centre"], Path(td), log)
+        timings["decode_s"] = round(time.time() - t1, 1)
+        words: list[Word] = []
+        meta: dict = {}
+        hits: list[dict] = []
+        thorough_info = None
+        if mode == "full":
+            t1 = time.time()
+            if be == "whispercpp":
+                from . import whispercpp
+                words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
+                                                    audio_stream=audio_stream, vad=vad, device=device,
+                                                    duration=dur, log=log, wav=audio.mix_path)
+            else:
+                words, meta = words_from_whisper(video, model, "int8", threads, language, audio_stream=audio_stream,
+                                                 vad=vad, device=device, duration=dur, log=log, wav=audio.mix_path)
+            timings["long_pass_s"] = round(time.time() - t1, 1)
+            hits = match_words(words, wl, 0.0, 0.0)
+            for h in hits:
+                h["source"] = "whisper"
+            if thorough is None:
+                thorough = str(meta.get("device", "")).lower() in ("cuda", "gpu")
+            if thorough:
+                t1 = time.time()
+                cw, thorough_info = thorough_pass(video, audio_stream, model, language, threads, vad, device, be,
+                                                  wl, 0.0, 0.0, dur, log, wav=audio.fc_path)
+                if cw is not None:
+                    chits = match_words(cw, wl, 0.0, 0.0)
+                    new = union_centre_hits(hits, chits)
+                    thorough_info.update({"centre_hits": len(chits), "added": len(new)})
+                    hits = sorted(hits + new, key=lambda h: h["start"])
+                timings["centre_pass_s"] = round(time.time() - t1, 1)
+        # subtitle targets, corrected for the subtitle file's clock
+        offsets, prior = None, None
+        targets: list = []
+        if cues is not None:
+            t1 = time.time()
+            if mode == "full":
+                offsets = estimate_sub_offsets(cues, words)
+            else:
+                offsets, prior = _guided_offsets(audio, cues, wl, be, model, language, device, log)
+            timings["clock_s"] = round(time.time() - t1, 1)
+            targets = closepass.subtitle_targets(cues, wl, offsets)
+        rest = closepass.attach_heard(targets, hits)
+        targets += closepass.whisper_targets(rest, len(targets))
+        print(f"[closepass] {sum(1 for t in targets if t.origin == 'subtitles')} listed words in the subtitles, "
+              f"{len(rest)} more heard only by Whisper", file=log, flush=True)
+        info = closepass.locate(targets, audio, wl, backend=be, model=model, language=language or "en",
+                                device=device, long_words=words or None, cues=cues, offsets=offsets,
+                                prior_words=prior, log=log)
+        timings["close_pass_s"] = info.get("elapsed_s")
+    for t in targets:
+        if t.origin == "subtitles" and t.heard is not None:
+            t.origin = "whisper"  # heard by the long pass and in the subtitles: the usual case
+    segs = closepass.segments(targets, dur)
+    runs_info = None
+    if cues is not None:
+        segs, runs_info = closepass.find_runs(segs, cues, offsets)
+    merged = closepass.merge_segments(segs)
+    merged = clamp(merged, dur)
+    rec = closepass.reconcile(targets, merged)
+    elapsed = time.time() - t0
+    from collections import Counter
+    result = {
+        "type": "profanity", "video": str(video), "duration": round(dur, 3),
+        "source": "whisper" if mode == "full" else "subtitles+close-pass",
+        "mode": mode, "tiers": tiers or "default(strong,moderate,blasphemy)",
+        "padding": {"before": closepass.PAD_BEFORE, "after": closepass.PAD_AFTER, "note": "pinned words; "
+                    "bracketed words are muted between their neighbours, unpinned ones over the line"},
+        "elapsed_s": round(elapsed, 2), "segments": merged,
+        "close_pass": {"mode": mode, "subtitles": sub_origin, "audio_stream": audio_stream,
+                       "layout": lay.get("layout"), "timings": timings, **info,
+                       "timing_counts": dict(Counter(t.timing for t in targets)),
+                       "clock_offsets_s": {str(k): v for k, v in sorted((getattr(offsets, "estimates", None) or {}).items())},
+                       "runs": runs_info, "reconcile": rec,
+                       "targets": [{"id": t.id, "label": t.label, "matched": t.entry, "origin": t.origin,
+                                    "expect": [round(t.expect[0], 3), round(t.expect[1], 3)],
+                                    "timing": t.timing, "word": list(t.word) if t.word else None,
+                                    "mute": [t.start, t.end], "evidence": t.evidence} for t in targets]},
+    }
+    if mode == "full":
+        result["whisper"] = {k: v for k, v in meta.items() if k != "transcript"}
+        result["whisper"].update({"backend_requested": choice["requested"], "backend_reason": choice["reason"],
+                                  "elapsed_s": round(elapsed, 2)})
+        if dur:
+            result["whisper"]["transcribe_s_per_min"] = round(float(meta.get("transcribe_s") or 0) / dur * 60, 2)
+            result["whisper"]["elapsed_s_per_min"] = round(elapsed / dur * 60, 2)
+        result["backend"], result["model"], result["device"] = meta.get("backend"), meta.get("model"), meta.get("device")
+        result["transcript"] = meta.get("transcript", [])
+        result["words"] = [{"start": round(w.start, 3), "end": round(w.end, 3), "word": w.raw} for w in words]
+        if thorough_info is not None:
+            result["thorough"] = thorough_info
+    else:
+        result["backend"], result["model"] = be, model
+    if rec["unmuted"]:
+        print(f"[closepass] WARNING: {len(rec['unmuted'])} subtitle words have no mute", file=log, flush=True)
+    print(f"[closepass] {rec['subtitle_words']} subtitle words: {rec['pinned']} timed to the word, "
+          f"{rec['line']} muted over the line; {len(merged)} segments in {elapsed:.0f}s", file=log, flush=True)
     return result
