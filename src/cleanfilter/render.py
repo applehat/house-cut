@@ -669,6 +669,13 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                 main_a = media.pick_audio_stream(tmp_video)
                 for k in range(len(out_auds)):
                     mcmd += [f"-disposition:a:{k}", "default" if k == main_a else "0"]
+            # the audio tracks' language tags (the main pass drops them): from the source, track for track
+            src_auds = [x for x in media.probe(video).get("streams", []) if x.get("codec_type") == "audio"]
+            if len(src_auds) == len(out_auds):
+                for k, x in enumerate(src_auds):
+                    lang = (x.get("tags") or {}).get("language")
+                    if lang and not (out_auds[k].get("tags") or {}).get("language"):
+                        mcmd += [f"-metadata:s:a:{k}", f"language={lang}"]
             for i, (_, src) in enumerate(sub_files):
                 if src.get("language"):
                     mcmd += [f"-metadata:s:s:{i}", f"language={src['language']}"]

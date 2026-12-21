@@ -503,6 +503,25 @@ class TestRenderSynthetic(unittest.TestCase):
             self.assertRegex(srt, re.escape(stamp) + r" --> [0-9:,]+\n" + re.escape(text) + "\n")
         self.assertNotIn("fuck", srt)
 
+    def test_stream_flags(self):
+        # one MKV: the main audio is the default audio track; the full clean subtitles are tagged and
+        # not default; a generated forced track (lines long mutes silence) is forced + default
+        st = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type:stream_disposition=default,forced:stream_tags=language,title", "-of", "json",
+             str(self.out)], capture_output=True, text=True, check=True).stdout)["streams"]
+        auds = [x for x in st if x["codec_type"] == "audio"]
+        self.assertEqual(sum(x["disposition"]["default"] for x in auds), 1)
+        subs = [x for x in st if x["codec_type"] == "subtitle"]
+        self.assertTrue(subs)
+        full = subs[0]
+        self.assertEqual(full["disposition"]["default"], 0)
+        self.assertEqual(full["disposition"]["forced"], 0)
+        self.assertEqual((full.get("tags") or {}).get("title"), "Clean")  # synth.srt: no language to tag
+        for x in subs[1:]:
+            if (x.get("tags") or {}).get("title") == "English (muted lines)":
+                self.assertEqual((x["disposition"]["default"], x["disposition"]["forced"]), (1, 1))
+
 
 
 def _x265_ok() -> bool:
