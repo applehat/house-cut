@@ -56,6 +56,17 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - **Not verified:** nobody has listened to the audio. The ten clips in `cleanfilter-devlib/listen/` exist so the owner can; the verification pass only knows what Whisper can recognise, not what a person can understand.
 - **Later options:** Demucs vocal separation as an optional third pass for the highest recall (about +12 min a film, about 2.5 GB of dependencies, one false-positive cluster in 126 hits; measured in the report, deliberately not added); keeping the AAC/AC3 re-encode of a TrueHD track at higher quality or in the source codec; a Jobs-list link from a render's check result to the review's Check mutes list.
 
+### Subtitles-first profanity with a close pass (built, December 2026, branch `applehat/subs-first`)
+Numbers in `docs/multipass-report.md` ("Close pass").
+- **Subtitles are the main record** when a full subtitle track exists (SDH preferred, forced tracks never), Whisper the second source. Every listed subtitle word gets a mute unless kept; `close_pass.reconcile` lists any subtitle word without one (zero on both test films).
+- **Close pass** (`closepass.py`, `align.py`): the main audio decoded once from the start (mix + centre, 16 kHz); per word Whisper on short windows, wav2vec2 CTC alignment of the line (`facebook/wav2vec2-large-960h-lv60-self`, Apache-2.0, 1.26 GB ONNX, sha256-checked download, CPU), energy edges. Timing rungs `pinned` / `bracketed` / `steady` / `line` (fail safe: "could not pin down the word; muting the line"); padding 0.20 / 0.20 chosen from the truth set.
+- **Truth set** `tests/fixtures/truth_words.json` (49 D&W + 25 DP words, each interval mute-tested with Whisper).
+- **Runs** of dense cursing become one segment over the line(s), with *Split into words* in the review; mutes of 1.5 s or more get a **forced subtitle track** (embedded, forced + default; sidecar `name.en.forced.srt` with `--sidecar-subs`). The clean and forced cues for the preview overlay: `GET /api/review/{id}/subtitles/clean`.
+- **Modes**: `full` (default, adds a whole-film transcription: found 11 real extra words on DP, 6 on D&W) and `guided` (only around subtitle lines; 1.5x faster on D&W, 1.6x on DP). `--no-close-pass` keeps the old path.
+- **Output**: one MKV with the main audio as default, the full clean track (language-tagged, not default) and the forced track. Verified with ffprobe; Plex behaviour taken from Plex's documentation only.
+- **Open**: line fallbacks are still long (median ~5 s around the word, 15-20% of subtitle words); the aligner runs on the CPU (~10 min a film); the run rule was not tuned on more than two films; nobody has listened to the clips in `cleanfilter-devlib/listen/subs-first/`; image subtitles (below).
+- **Image subtitles (PGS/VobSub)**: not read yet. Evaluated with RapidOCR (Apache-2.0, ONNX, CPU) and a small `.sup` parser (`scripts/experiments/pgs_ocr.py`): 93% of words and 38 of 41 listed words read right on Deadpool (2016), about 1.3 s per image on the CPU. To build: extract the PGS stream with `ffmpeg -c copy`, OCR it once per film into a cached `.srt`, lowercase SDH tags, and keep the full-mode Whisper pass on for these films. VobSub (DVD) needs its own bitmap parser.
+
 ## Unfinished code
 - None. The browser-playback helpers that were on `wip/review-ui-playback` were reused for the review redesign (`_probe_streams` / `_browser_playable` in `web.py`, `/api/media/{id}/info`).
 
@@ -168,12 +179,12 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 
 ## Known limitations
 - NudeNet 320n false positives (robots and props in Tears of Steel). Review-first absorbs this. `--threshold` or `--min-hits 2` reduce it.
-- Whisper can miss shouted lines over music. The subtitle cross-check adds them back at confidence 0.4.
-- Timing from subtitles alone is estimated.
+- Whisper can miss shouted lines over music. With subtitles the close pass still mutes them (by the line when the word cannot be pinned down); without subtitles they can be missed.
+- Timing from subtitles alone (`--source subs`) is estimated; the default path times every subtitle word with the close pass, and falls back to muting the whole line when it cannot.
 - Cuts drop chapters, and image-based subtitles can't be retimed.
 - Cut and blur renders re-encode the whole video and drop Dolby Vision layers and HDR10+ metadata (the HDR10 base and mastering metadata are kept). A Dolby Vision profile 5 file has no HDR10 base and would render with wrong colours.
 - Bridge-card summaries are drafts from a 4B model; names and details can be wrong.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
 - By default a mute covers every channel of every audio track; `--mute-mode centre` is the channel-aware option for surround tracks (stereo downmix tracks in the same file are always muted fully).
-- Word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate. With the old 0.12 s end padding about 40% of mutes left a listed word recognisable by Whisper; with 0.4 s a verification pass still finds a few (see `docs/multipass-report.md`), which is what Check mutes and `--verify-fix` are for.
+- Without the close pass (`--no-close-pass`, or words only Whisper heard and the close pass could not confirm), word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate. With the old 0.12 s end padding about 40% of mutes left a listed word recognisable by Whisper; with 0.4 s a verification pass still finds a few (see `docs/multipass-report.md`), which is what Check mutes and `--verify-fix` are for.
 - The mute check uses the same speech model as the analysis, so it cannot find a word that model cannot recognise, and it cannot tell whether a person could still understand a half-muted word.

@@ -280,6 +280,9 @@ $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)
 $CF detect-profanity "$V" [--source whisper|subs|auto|both] [--backend auto|whispercpp|faster-whisper] [--model large-v3-turbo|small|...] [--tiers strong,blasphemy|all]
+$CF detect-profanity "$V" --mode guided    # only listen around subtitle lines with listed words (faster)
+$CF detect-profanity "$V" --no-close-pass  # previous behaviour: Whisper word times, no close pass
+$CF render "$V" --sidecar-subs             # also write .srt sidecars (subtitles are embedded in the MKV by default)
 $CF compare-reviews A.cleanfilter.json B.cleanfilter.json   # diff two analyses of the same title
 $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
 $CF detect-crude "$V" | movie.srt [--subs movie.srt] [--mute-threshold 0.5]   # crude-sentence scores
@@ -308,7 +311,9 @@ Environment variables: `CLEANFILTER_CONFIG` (folder holding `profanity.txt`, def
 (never download the crude-sentence model),
 `CLEANFILTER_SUMMARY_MODEL` (bridge-card summary model: `qwen3-4b` default, `phi4-mini`,
 `qwen2.5-1.5b`), `CLEANFILTER_SUMMARY_DOWNLOAD=0` (never download the summary model),
-`CLEANFILTER_CARD_FONT` (TrueType font for bridge cards).
+`CLEANFILTER_CARD_FONT` (TrueType font for bridge cards),
+`CLEANFILTER_PROFANITY_MODE` (`full` default, or `guided`), `CLEANFILTER_CLOSE_PASS=0` (no close pass),
+`CLEANFILTER_ALIGN_MODEL` (path to the wav2vec2 ONNX aligner instead of downloading it).
 
 In Docker, CLI commands work too, e.g.
 `docker exec plex-clean-filter python3 -m cleanfilter info`.
@@ -441,6 +446,13 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
   (how many dense frames were checked and how many hit). Crude-sentence segments quote the line
   in `label`; `confirmed: false` marks low-score, review-only suggestions (action `keep`).
   Unknown extra fields on a segment are preserved when the review is saved from the web UI.
+* Profanity segments from the close pass also carry `timing` (`pinned`, `bracketed`, `steady`, `line`,
+  `run`, `approximate`, `unconfirmed`), `timing_note` (the sentence shown in the panel), `word_start` /
+  `word_end` (the word itself, before padding, when it was pinned down), `line_text` and `cue_span` (the
+  subtitle line), `line_mute: true` for a whole-line mute, and for a run `run: true` with `parts` (one entry
+  per word, used by *Split into words* and by the subtitle cleaner). `source` is `subtitles` (the word is in
+  the subtitles and the close pass timed it), `whisper` (also heard by Whisper), `centre` (heard on the
+  centre channel only), `check` / `verify` (added by the mute check).
 * `subtitles` (optional, top level): `{"style": "stars" | "clean" | "playful" | "remove"}`,
   how muted words look in this film's subtitles. Missing = the global default.
 * `subtitle_text` (optional, per segment): replacement text for this segment's word in the
@@ -453,16 +465,50 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 
 ## What each step does
 
-**Profanity.** Uses faster-whisper or whisper.cpp (see
-[Transcription backends](#transcription-backends)) with word-level timestamps. `--source subs` is a fast pass from sidecar/embedded
-subtitles, with word times estimated inside each cue. When Whisper is used and subtitles
-exist, subtitle hits that Whisper missed nearby are added as low-confidence suggestions.
-Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`, `mild` (opt-in),
-`blasphemy` (phrases like "oh my god", "jesus christ", "for god's sake"). Bare "God"
-is not listed. `word*` is a prefix wildcard. Padding defaults: 0.08 s before, 0.40 s after
-(`--pad-before`, `--pad-after`). The long end padding is deliberate: whisper.cpp word ends come early,
-and with 0.12 s about 40% of mutes left a listed word that Whisper could still recognise; 0.4 s
-brings that to about 15 to 20% (`docs/multipass-report.md`).
+**Profanity.** When the film has a full subtitle track, the subtitles are the main record of what is said
+(SDH / hearing-impaired tracks are preferred: they are the most complete), and Whisper is the second source.
+Every listed word in the subtitles gets a mute unless you set it to keep; listed words Whisper hears that the
+subtitles do not have are added too. Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`,
+`mild` (opt-in), `blasphemy` (phrases like "oh my god", "jesus christ", "for god's sake"). Bare "God" is not
+listed. `word*` is a prefix wildcard.
+
+Subtitles say *what* is said but are timed to the sentence, and a long transcription of a whole film
+drifts by up to a few seconds around shouting and music. So each word is timed by a **close pass** over
+the few seconds around it, decoded sample-accurately once from the start of the film (main audio track,
+full mix and the centre channel): Whisper on short windows ("was the word said here"), forced alignment of
+the line's text with a wav2vec2 model ("exactly where are its letters"), and the sound's energy (where
+the word dies away). Each mute says how it was timed (`timing` in the review, shown in the segment panel):
+
+| Timing | When | Mute |
+| --- | --- | --- |
+| `pinned` | the aligner places the word confidently and a Whisper window heard it there | the word, edges refined on the sound, plus 0.2 s each side |
+| `bracketed` | the word sits between two neighbouring words the aligner is sure of | everything between those words, plus 0.1 s |
+| `steady` | the aligner puts the word in the same spot (within 60 ms) however the window around its line is cut, on both channels | that spot plus 0.25 s each side |
+| `line` | none of the above | the whole line with a 0.5 s margin, joined with every place any method put the word, marked "could not pin down the word; muting the line" |
+| `approximate` / `unconfirmed` | a word only Whisper heard (no subtitle) | around where Whisper heard it |
+
+The padding was chosen from a hand-checked truth set (see `docs/multipass-report.md`, "Close pass").
+Every subtitle word ends up covered by a mute; the analysis records a per-word reconciliation and the number of
+subtitle words left without a mute (`close_pass.reconcile.unmuted`, always empty).
+
+**Runs of cursing.** Three or more listed words with gaps of 2 s or less, or a line with two or more listed
+words whose mutes cover at least half of it, become one *run* segment over the line(s): it quotes the line,
+is muted or kept as a whole, and the review panel's **Split into words** turns it back into one segment
+per word. Mutes of 1.5 s or longer (runs and line mutes) are written to a forced subtitle track (see
+Subtitles) so a viewer still knows what was said.
+
+**Modes.** `--mode full` (default) also transcribes the whole film with Whisper, which finds listed words
+the subtitles leave out; `--mode guided` only listens around the subtitle lines with listed words (faster;
+see the report for what it misses). A film without subtitles always uses the full transcription, and its
+words get the same close-pass timing (aligned against what Whisper heard). `--no-close-pass` (or
+`CLEANFILTER_CLOSE_PASS=0`) goes back to the previous behaviour: Whisper word times with 0.08 s / 0.40 s
+padding (`--pad-before`, `--pad-after`), subtitles as a cross-check. `CLEANFILTER_PROFANITY_MODE` sets the
+default mode. `--source subs` is still the fast subtitle-only pass (word times estimated inside each cue).
+
+The aligner model is [`facebook/wav2vec2-large-960h-lv60-self`](https://huggingface.co/facebook/wav2vec2-large-960h-lv60-self)
+(Apache-2.0), an ONNX export of 1.26 GB downloaded into the models folder on first use and checked against a
+sha256; `CLEANFILTER_ALIGN_MODEL` points to a local copy instead. It runs on the CPU (onnxruntime) and
+needs about 2.5 GB of memory while aligning.
 
 **Thorough analysis (second pass on the dialogue channel).** On a surround soundtrack the speech is in
 the front-centre channel and most of the music and effects are not, so a second transcription of the
@@ -571,9 +617,27 @@ experimental and always check its segments in review.
 collected (sidecars duplicating an embedded track are skipped). Cues inside cuts are
 dropped, cues partly overlapping a cut are clipped, the rest are shifted earlier by
 the cut time before them (minus the time of any bridge cards before them). Cleaning
-happens on the original timeline, before this shift, so it matches the review's segment times. Results are embedded in the MKV and written as
-`<name> {edition-Clean}.srt` (or `.{lang}.srt` when there are several tracks).
-Image-based subtitles (PGS/VobSub) are skipped.
+happens on the original timeline, before this shift, so it matches the review's segment times.
+
+The clean edition is **one MKV**: the main audio (the default audio track; other audio tracks are kept and
+not default), the full clean subtitle track (tagged with its language, titled "Clean", not default, so
+subtitles stay off unless chosen), and, when any mute is 1.5 s or longer, a **forced track** "English (muted
+lines)" holding just the lines those mutes silence, cleaned the same way and retimed for cuts and bridge
+cards, flagged *forced* and *default*. `render --sidecar-subs` (or a non-MKV output) also writes sidecars:
+`<name> {edition-Clean}.en.srt` and `<name> {edition-Clean}.en.forced.srt`.
+
+How Plex picks a forced track (from Plex's own documentation; not tested against a Plex server here): with the
+account's subtitle mode *Shown with foreign audio* and *Auto-select audio and subtitle tracks* on, Plex shows a
+forced subtitle track in the preferred subtitle language **even when the audio is in the preferred language**,
+and otherwise shows no subtitles. A sidecar is recognised as forced by `.forced` in its name
+(`Movie.en.forced.srt`); an embedded track by its forced flag. Forum reports on embedded forced tracks are
+mixed (some clients need the forced flag *and* the default flag, which is why both are set), so if a client
+ignores it, use `--sidecar-subs`. With *Always enabled* Plex shows a subtitle track in the preferred language
+whenever there is one (which of the two it prefers is not documented); with *Manually selected* nothing is
+shown unless you pick a track.
+
+Image-based subtitles (PGS/VobSub) are not read yet: they cannot be cleaned, so they are not carried into the
+clean edition, and they are not used for detection. See the ROADMAP for the OCR evaluation.
 
 Subtitle text follows your review, so what you read matches what you hear:
 
