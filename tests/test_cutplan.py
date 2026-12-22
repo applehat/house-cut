@@ -492,7 +492,9 @@ class TestRenderSynthetic(unittest.TestCase):
             self.assertTrue(any(abs(e - t) < 0.025 for t in clicks), f"no click near {e:.3f}: {clicks}")
 
     def test_subtitles_after_card(self):
-        srt = self.out.with_suffix(".srt").read_text(encoding="utf-8")
+        # subtitles are embedded (no sidecar by default): read the full clean track back
+        srt = subprocess.run(["ffmpeg", "-v", "error", "-i", str(self.out), "-map", "0:s:0", "-f", "srt", "-"],
+                             capture_output=True, text=True, check=True).stdout.replace("\r", "")
         cuts = self.res["cuts"]
         shift = (cuts[0]["end"] - cuts[0]["start"]) - cuts[0]["card_s"] + (cuts[1]["end"] - cuts[1]["start"])
         for orig, text in ((21.0, "after"), (23.0, "What the *****?"), (25.0, "[...]")):
@@ -500,6 +502,25 @@ class TestRenderSynthetic(unittest.TestCase):
             stamp = f"{int(t // 60):02d}:{t % 60:06.3f}".replace(".", ",")
             self.assertRegex(srt, re.escape(stamp) + r" --> [0-9:,]+\n" + re.escape(text) + "\n")
         self.assertNotIn("fuck", srt)
+
+    def test_stream_flags(self):
+        # one MKV: the main audio is the default audio track; the full clean subtitles are tagged and
+        # not default; a generated forced track (lines long mutes silence) is forced + default
+        st = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries",
+             "stream=codec_type:stream_disposition=default,forced:stream_tags=language,title", "-of", "json",
+             str(self.out)], capture_output=True, text=True, check=True).stdout)["streams"]
+        auds = [x for x in st if x["codec_type"] == "audio"]
+        self.assertEqual(sum(x["disposition"]["default"] for x in auds), 1)
+        subs = [x for x in st if x["codec_type"] == "subtitle"]
+        self.assertTrue(subs)
+        full = subs[0]
+        self.assertEqual(full["disposition"]["default"], 0)
+        self.assertEqual(full["disposition"]["forced"], 0)
+        self.assertEqual((full.get("tags") or {}).get("title"), "Clean")  # synth.srt: no language to tag
+        for x in subs[1:]:
+            if (x.get("tags") or {}).get("title") == "English (muted lines)":
+                self.assertEqual((x["disposition"]["default"], x["disposition"]["forced"]), (1, 1))
 
 
 

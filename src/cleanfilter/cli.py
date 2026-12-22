@@ -83,7 +83,8 @@ def cmd_detect_profanity(a) -> int:
                  threads=a.threads, language=None if a.language == "auto" else a.language,
                  wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                  pad_before=a.pad_before, pad_after=a.pad_after, audio_stream=a.audio_stream,
-                 device=a.device, backend=a.backend, vad=a.vad, thorough=a.thorough)
+                 device=a.device, backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
+                 close_pass=a.close_pass)
     out = Path(a.output) if a.output else work_dir(video, a.work_dir) / f"{video.stem}.profanity.json"
     write_json(out, res)
     dur = res["duration"] or 1
@@ -195,7 +196,8 @@ def analyze_one(video: Path, a) -> Path:
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
-                                backend=a.backend, vad=a.vad, thorough=a.thorough)
+                                backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
+                                close_pass=a.close_pass)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
@@ -417,6 +419,7 @@ def cmd_render(a) -> int:
                  force=a.overwrite, dry_run=a.dry_run, encoder=a.encoder, out_codec=a.codec,
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
                  blur_margin=a.blur_margin, subtitles=not a.no_subtitles, mask_subs=not a.no_mask_subs,
+                 sidecar=True if a.sidecar_subs else None,
                  wordlist=wordlist_path(a.wordlist),
                  tiers=None if (a.tiers or "default").strip().lower() == "default" else _tiers(a.tiers),
                  force_unapproved=a.force, subtitle_style=a.subtitle_style, substitutions=a.substitutions,
@@ -564,6 +567,13 @@ def build_parser() -> argparse.ArgumentParser:
                        help="also transcribe the centre channel alone (surround tracks only) and add the "
                             "words the main pass missed. Default: on when transcription runs on a GPU "
                             "(about 2 minutes extra per film), off on CPU. --no-thorough turns it off")
+        q.add_argument("--mode", choices=["full", "guided"], default=None,
+                       help="with subtitles: full (default) = whole-film Whisper pass plus a close look at every "
+                            "listed word; guided = only look around the subtitle lines with listed words (faster, "
+                            "misses words the subtitles leave out). $CLEANFILTER_PROFANITY_MODE sets the default")
+        q.add_argument("--close-pass", action=argparse.BooleanOptionalAction, default=None,
+                       help="time every listed word with a close look at the audio around it (default: on); "
+                            "--no-close-pass uses Whisper's own word times as before")
         q.add_argument("--compute-type", default="int8")
         q.add_argument("--threads", type=int, default=int(os.environ.get("CLEANFILTER_THREADS", "0")))
         q.add_argument("--language", default="en")
@@ -714,6 +724,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--blur-boxes", choices=["interpolate", "hold"], default="interpolate")
     q.add_argument("--blur-margin", type=float, default=0.15)
     q.add_argument("--no-subtitles", action="store_true")
+    q.add_argument("--sidecar-subs", action="store_true",
+                   help="also write the clean subtitles next to the output (name.en.srt, name.en.forced.srt); "
+                        "by default they are only embedded in the MKV")
     q.add_argument("--no-mask-subs", action="store_true")
     q.add_argument("--tiers", default="default",
                    help="wordlist tiers for subtitle cleaning (default: the tiers the film was analysed with)")

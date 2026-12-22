@@ -309,6 +309,23 @@ def _decide(claims: list[_Claim]) -> dict:
     return (mute or near)[0].seg
 
 
+def expand_parts(segments: list[dict]) -> list[dict]:
+    """A joined language segment (overlapping word mutes, or a run of dense swearing, see closepass)
+    lists its words in "parts"; match subtitle words against each part (its own label and time),
+    with the segment's action. A reviewer's custom subtitle text stays on the segment itself."""
+    out = []
+    for s in segments:
+        parts = s.get("parts")
+        if not parts or segment_kind(s) != "word" or s.get("subtitle_text") is not None:
+            out.append(s)
+            continue
+        for p in parts:
+            d = {k: v for k, v in p.items() if k in ("start", "end", "label", "tier", "matched")}
+            d.update({"action": s.get("action"), "category": s.get("category", "profanity"), "id": s.get("id")})
+            out.append(d)
+    return out
+
+
 # ------------------------------------------------------------------ cleaning
 @dataclass
 class Cleaner:
@@ -322,7 +339,7 @@ class Cleaner:
     def __post_init__(self):
         if self.style not in STYLES:
             raise ValueError(f"unknown subtitle style {self.style!r}; choose from {', '.join(STYLES)}")
-        segs = [s for s in self.segments if s.get("action") in ("mute", "keep") and segment_kind(s)]
+        segs = [s for s in expand_parts(self.segments) if s.get("action") in ("mute", "keep") and segment_kind(s)]
         self._words = sorted((s for s in segs if segment_kind(s) in ("word", "manual")), key=lambda s: s["start"])
         self._sents = [s for s in segs if segment_kind(s) == "sentence" and s.get("action") == "mute"]
         self._starts = [float(s["start"]) for s in self._words]

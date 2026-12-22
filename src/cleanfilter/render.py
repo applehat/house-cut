@@ -599,7 +599,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            out_dir: str | None = None, bleep: bool = False, ext: str = ".mkv", force: bool = False,
            dry_run: bool = False, encoder: str = "auto", out_codec: str = "auto",
            blur_method: str = "gaussian", blur_strength: float = 1.0, blur_boxes: str = "interpolate",
-           blur_margin: float = 0.15, subtitles: bool = True, sidecar: bool = True,
+           blur_margin: float = 0.15, subtitles: bool = True, sidecar: bool | None = None,
            mask_subs: bool = True, wordlist: str | None = None, tiers: list[str] | None = None, force_unapproved: bool = False,
            hard_cuts: bool = False, snap: bool = True,
            subtitle_style: str | None = None, substitutions: str | None = None,
@@ -757,37 +757,59 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                 sub_files.append((p, src))
                 sub_report.append({"origin": src["origin"], "language": src.get("language"), **src["stats"]})
 
-        # ---- sidecars
+        # ---- sidecars: only when asked, or when the container cannot carry the tracks (embedded is
+        # the default: one MKV holds audio, the full clean track and the forced track)
         sidecar_paths = []
+        if sidecar is None:
+            sidecar = ext != ".mkv"
         if subtitles and sidecar and sub_files:
             base = out.with_suffix("")
             used: set[str] = set()
             for i, (p, src) in enumerate(sub_files):
-                lang = (src.get("language") or "").lower()
-                if len(sub_files) == 1 or not lang or lang == "und":
-                    sp = base.parent / f"{base.name}.srt"
+                lang = subs_mod.lang2(src.get("language"))
+                tag = ".forced" if src.get("forced") else ""
+                if not lang or lang == "und":
+                    sp = base.parent / f"{base.name}{tag}.srt"
                 else:
-                    sp = base.parent / f"{base.name}.{lang}.srt"
+                    sp = base.parent / f"{base.name}.{lang}{tag}.srt"
                 if str(sp) in used:  # two tracks with the same language
-                    sp = base.parent / f"{base.name}.{lang or 'und'}{i + 1}.srt"
+                    sp = base.parent / f"{base.name}.{lang or 'und'}{i + 1}{tag}.srt"
                 used.add(str(sp))
                 sp.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
                 sidecar_paths.append(str(sp))
 
-        # ---- mux subtitles into the container
+        # ---- mux subtitles into the container, with language, title and default/forced flags:
+        # the full clean track is not default (subtitles stay off unless chosen); the generated
+        # forced track is forced + default so players show it when subtitles are off (Plex: "Shown
+        # with foreign audio" picks a forced track even when the audio is in the preferred language).
+        # The main audio track is the default audio track.
         if sub_files and ext == ".mkv":
             mcmd = ["ffmpeg", "-hide_banner", "-v", "error", "-y", "-i", str(tmp_video)]
             for p, _ in sub_files:
                 mcmd += ["-i", str(p)]
-            mcmd += ["-map", "0", "-map_metadata", "0", "-map_chapters", "0"]
+            mcmd += ["-map", "0", "-map", "-0:s?", "-map_metadata", "0", "-map_chapters", "0"]
             for i in range(len(sub_files)):
                 mcmd += ["-map", f"{i + 1}:0"]
             mcmd += ["-c", "copy", "-c:s", "srt"]
+            out_auds = [x for x in media.probe(tmp_video).get("streams", []) if x.get("codec_type") == "audio"]
+            if len(out_auds) > 1:
+                main_a = media.pick_audio_stream(tmp_video)
+                for k in range(len(out_auds)):
+                    mcmd += [f"-disposition:a:{k}", "default" if k == main_a else "0"]
+            # the audio tracks' language tags (the main pass drops them): from the source, track for track
+            src_auds = [x for x in media.probe(video).get("streams", []) if x.get("codec_type") == "audio"]
+            if len(src_auds) == len(out_auds):
+                for k, x in enumerate(src_auds):
+                    lang = (x.get("tags") or {}).get("language")
+                    if lang and not (out_auds[k].get("tags") or {}).get("language"):
+                        mcmd += [f"-metadata:s:a:{k}", f"language={lang}"]
             for i, (_, src) in enumerate(sub_files):
                 if src.get("language"):
                     mcmd += [f"-metadata:s:s:{i}", f"language={src['language']}"]
                 title = src.get("title") or "Clean"
                 mcmd += [f"-metadata:s:s:{i}", f"title={title}"]
+                disp = "forced+default" if src.get("generated") else ("forced" if src.get("forced") else "0")
+                mcmd += [f"-disposition:s:{i}", disp]
             mcmd.append(str(out))
             subprocess.run(mcmd, check=True)
         else:

@@ -1,102 +1,111 @@
-"""Listening clips: the same muted moments with full muting and with centre-aware muting.
+"""Before/after listening clips for muted moments: 10 s stereo AAC, the muted moment in the middle.
 
-    python listen_clips.py VIDEO REVIEW.json OUTDIR [--stream N] [--count 5]
+Each clip is decoded from 20 s before its start and trimmed (never a bare fast seek), then checked
+against a from-the-start 16 kHz mono decode of the same track by cross-correlation; the lag is
+reported (it must be 0). "after" silences every channel over the segments of the given profanity
+JSON that overlap the clip (as the renderer does with the default all-channel muting); forced cues
+for runs are written next to the clip as .srt.
 
-Plans centre-aware muting for the review's mutes (as `render --mute-mode centre` does), picks `count`
-moments spread over the film, mostly where the music/effects bed is loud and is left alone by the
-centre-aware plan (one where the plan silences every channel), and writes a 10 s stereo AAC clip of each
-moment twice: <n>-full-mute.m4a and <n>-centre-aware.m4a. README.txt lists the times and words.
+    python listen_clips.py --video FILM --stream 1 --ref-mix mix.wav --segments new.json \
+        --times 96,129,... --out DIR [--forced-srt forced.srt]
 """
 from __future__ import annotations
 
 import argparse
 import json
 import subprocess
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "src"))
-from cleanfilter import centre, media, render  # noqa: E402
-from cleanfilter.segments import merge, read_json  # noqa: E402
+import numpy as np
 
-LEN = 10.0
-
-
-def clip(video, stream, start, mutes, others, lay, mode, out):
-    sh = lambda ranges: [{"start": max(0.0, r["start"] - start), "end": min(LEN, r["end"] - start)}  # noqa: E731
-                         for r in ranges if r["end"] > start and r["start"] < start + LEN]
-    m, o = sh(mutes), sh(others)
-    names = media.CHANNELS[lay["ffmpeg_layout"]].split()
-    k = {n: i for i, n in enumerate(names)}
-    left = "+".join(["c%d" % k["FL"], "0.7071*c%d" % k["FC"]] + [f"0.5*c{k[n]}" for n in ("BL", "SL") if n in k])
-    right = "+".join(["c%d" % k["FR"], "0.7071*c%d" % k["FC"]] + [f"0.5*c{k[n]}" for n in ("BR", "SR") if n in k])
-    stmts = [f"[0:a:{stream}]asetpts=PTS-STARTPTS[in]"]
-    stmts += render.mute_graph("[in]", "[m]", render._mute_expr(m), lay if mode == "centre" else None,
-                               render._mute_expr(o) if o and mode == "centre" else None, "g")
-    stmts.append(f"[m]pan=stereo|c0={left}|c1={right},alimiter=limit=0.95[o]")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{LEN}", "-i", str(video),
-                    "-filter_complex", ";".join(stmts), "-map", "[o]", "-c:a", "aac", "-b:a", "192k", str(out)],
-                   check=True)
+from cleanfilter.closepass import FilmAudio
+from cleanfilter.wordlist import WordList, normalize
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("video")
-    ap.add_argument("review")
-    ap.add_argument("outdir")
-    ap.add_argument("--stream", type=int, default=None)
-    ap.add_argument("--count", type=int, default=5)
-    a = ap.parse_args()
-    video, out = Path(a.video), Path(a.outdir)
-    out.mkdir(parents=True, exist_ok=True)
-    doc = read_json(a.review)
-    stream = media.pick_audio_stream(video) if a.stream is None else a.stream
-    lay = media.audio_layout(video, stream)
-    segs = [s for s in doc["segments"] if s["action"] == "mute"]
-    mutes = merge([{"start": float(s["start"]), "end": float(s["end"]), "action": "mute"} for s in segs], gap=0.0)
-    pl = centre.plan(video, stream, mutes, lay=lay)
-    others = pl["others"]
-    print({k: v for k, v in pl.items() if k not in ("others", "windows")})
-    import numpy as np
-    allw = [w for w in pl["windows"] if w["mix_db"] > -60]
-    drop = lambda ws: [w["bed_db"] - w["mix_db"] for w in ws]  # noqa: E731  (dB relative to the original downmix)
-    keep = [w for w in allw if not w["others"]]
-    stats = {"mutes": len(pl["windows"]), "audible_spans": len(allw), "silenced_on_all_channels": len(allw) - len(keep),
-             "left_playing": len(keep),
-             "bed_vs_original_db_percentiles_10_50_90": [round(float(x), 1) for x in np.percentile(drop(keep), [10, 50, 90])],
-             "bed_level_dbfs_percentiles_10_50_90": [round(float(x), 1) for x in np.percentile([w["bed_db"] for w in keep], [10, 50, 90])],
-             "full_mute_level_dbfs": "silence (-inf)", "plan": {k: v for k, v in pl.items() if k not in ("others", "windows")}}
-    (out / "levels.json").write_text(json.dumps(stats, indent=1), encoding="utf-8")
-    print(json.dumps(stats))
-    wins = [w for w in pl["windows"] if w["end"] - w["start"] <= 2.0 and w["start"] > 5]
-    dur = float(doc["video"]["duration"])
-    picks = []
-    for i in range(a.count):
-        lo, hi = dur * i / a.count, dur * (i + 1) / a.count
-        cand = [w for w in wins if lo <= w["start"] < hi]
-        if i == a.count - 1:  # the last moment shows a mute that silences every channel
-            cand = [w for w in cand if w["others"]] or cand
+def stars(text: str, wl: WordList) -> str:
+    """The forced cue as the default subtitle style shows it: listed words as *****."""
+    toks = text.split()
+    norm = [normalize(t) for t in toks]
+    i = 0
+    while i < len(toks):
+        m = wl.match_at(norm, i)
+        if m:
+            for k in range(i, i + m[0]):
+                core = normalize(toks[k])
+                lead = toks[k][:len(toks[k]) - len(toks[k].lstrip("-\"'(\u266a"))]
+                tail = toks[k][len(toks[k].rstrip("!?.,;:\"')")):]
+                toks[k] = lead + "*****" + tail if core else toks[k]
+            i += m[0]
         else:
-            cand = [w for w in cand if not w["others"] and w["mix_db"] > -45]
-        if cand:
-            picks.append(max(cand, key=lambda w: w["bed_db"]))
-    lines = []
-    for n, w in enumerate(picks, 1):
-        mid = (w["start"] + w["end"]) / 2
-        start = max(0.0, mid - LEN / 2)
-        word = next((s.get("label") for s in segs if abs(float(s["start"]) - w["start"]) < 0.5), "?")
-        for mode, name in (("all", "full-mute"), ("centre", "centre-aware")):
-            clip(video, stream, start, mutes, others, lay, mode, out / f"{n}-{name}.m4a")
-        lines.append(f"{n}: film time {start:7.1f}-{start + LEN:7.1f} s ({int(start // 60)}:{int(start % 60):02d}), muted word "
-                     f"\"{word}\" at +{w['start'] - start:.1f} s; centre channel {w['centre_db']} dB, other channels "
-                     f"{w['others_db']} dB, bed left by centre-aware muting {w['bed_db']} dB (downmix before: {w['mix_db']} dB); "
-                     + ("centre-aware plan silences every channel here" if w["others"] else "centre-aware plan leaves the other channels playing"))
-    (out / "README.txt").write_text(
-        "Muted moments of Deadpool & Wolverine, 10 s each, stereo downmix, AAC.\n"
-        "N-full-mute: every channel silenced over the mute (what the renderer does today).\n"
-        "N-centre-aware: only the centre (dialogue) channel silenced, the other channels play on, except where the plan\n"
-        "silences them too.\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
-    print("\n".join(lines))
+            i += 1
+    return " ".join(toks)
+
+
+def fmt(t: float) -> str:
+    m, s = divmod(t, 60)
+    return f"{int(m)}m{s:05.2f}s".replace(".", "_")
+
+
+def decode_clip(video: str, stream: int, a: float, dur: float, out: Path, mutes: list[tuple[float, float]]) -> None:
+    pre = min(20.0, a)
+    af = ["aformat=channel_layouts=stereo"]  # downmix (keeps the centre in both sides)
+    if mutes:
+        expr = "+".join(f"between(t,{ma - a:.3f},{mb - a:.3f})" for ma, mb in mutes)
+        af.append(f"volume=enable='{expr}':volume=0")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{a - pre:.3f}", "-i", video, "-map", f"0:a:{stream}",
+           "-ss", f"{pre:.3f}", "-t", f"{dur:.3f}", "-af", ",".join(af), "-c:a", "aac", "-b:a", "192k", str(out)]
+    subprocess.run(cmd, check=True)
+
+
+def lag(clip: Path, ref: FilmAudio, a: float) -> float:
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                         capture_output=True, check=True).stdout
+    x = np.frombuffer(raw, np.int16).astype(np.float32)[: 16000 * 4]
+    r = ref.window(a - 0.5, a + 4.5, "mix") * 32768
+    c = np.correlate(r, x, "valid")
+    return round(int(np.argmax(c)) / 16000 - 0.5, 4)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--video", required=True)
+    p.add_argument("--stream", type=int, required=True)
+    p.add_argument("--ref-mix", required=True)
+    p.add_argument("--segments", required=True)
+    p.add_argument("--times", required=True, help="comma list of film times (s) to centre clips on")
+    p.add_argument("--names", help="comma list of short names, same order")
+    p.add_argument("--out", required=True)
+    p.add_argument("--prefix", default="")
+    a = p.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    doc = json.loads(Path(a.segments).read_text(encoding="utf-8"))
+    segs = [s for s in doc["segments"] if s.get("action", "mute") == "mute"]
+    ref = FilmAudio(Path(a.ref_mix))
+    wl = WordList.load(None, None)
+    names = a.names.split(",") if a.names else None
+    rows = []
+    for k, t in enumerate(float(x) for x in a.times.split(",")):
+        s0 = t - 5.0
+        mutes = [(float(s["start"]), float(s["end"])) for s in segs if float(s["end"]) > s0 and float(s["start"]) < s0 + 10]
+        tag = f"{a.prefix}{k + 1:02d}_{fmt(t)}" + (f"_{names[k]}" if names else "")
+        before, after = out / f"{tag}_before.m4a", out / f"{tag}_after.m4a"
+        decode_clip(a.video, a.stream, s0, 10.0, before, [])
+        decode_clip(a.video, a.stream, s0, 10.0, after, mutes)
+        lg = lag(before, ref, s0)
+        rel = [(round(ma - s0, 2), round(mb - s0, 2)) for ma, mb in mutes]
+        notes = [s.get("timing_note") or s.get("timing") or "" for s in segs if float(s["end"]) > s0 and float(s["start"]) < s0 + 10]
+        texts = [stars(s.get("line_text") or "", wl) for s in segs if s.get("run") and float(s["end"]) > s0 and float(s["start"]) < s0 + 10]
+        if texts:
+            srt = "".join(f"{i + 1}\n00:00:{max(0, ma - s0):06.3f} --> 00:00:{min(10, mb - s0):06.3f}\n{tx}\n\n".replace(".", ",")
+                          for i, ((ma, mb), tx) in enumerate(zip([(float(s['start']), float(s['end'])) for s in segs
+                                                                   if s.get('run') and float(s['end']) > s0 and float(s['start']) < s0 + 10], texts)))
+            (out / f"{tag}_forced.srt").write_text(srt, encoding="utf-8")
+        rows.append({"clip": tag, "film_start": round(s0, 3), "lag_s": lg, "mutes_in_clip_s": rel,
+                     "labels": [s.get("label") for s in segs if float(s["end"]) > s0 and float(s["start"]) < s0 + 10],
+                     "timing": notes, "forced_text": texts})
+        print(json.dumps(rows[-1], ensure_ascii=False))
+    (out / f"{a.prefix}clips.json").write_text(json.dumps(rows, indent=1, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

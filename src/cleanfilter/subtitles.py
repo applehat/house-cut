@@ -80,6 +80,17 @@ def _lang3(lang: str | None) -> str | None:
     return two2three.get(lang, lang)
 
 
+def lang2(lang: str | None) -> str | None:
+    """Two-letter code for sidecar names (Plex reads name.en.srt / name.en.forced.srt)."""
+    if not lang:
+        return None
+    lang = lang.lower()
+    three2two = {"eng": "en", "spa": "es", "fre": "fr", "fra": "fr", "ger": "de", "deu": "de", "ita": "it",
+                 "por": "pt", "dut": "nl", "nld": "nl", "jpn": "ja", "chi": "zh", "zho": "zh", "kor": "ko",
+                 "rus": "ru", "swe": "sv", "nor": "no", "dan": "da", "fin": "fi", "pol": "pl"}
+    return three2two.get(lang, lang)
+
+
 def collect_sources(video: Path) -> tuple[list[dict], list[dict]]:
     """Return (text subtitle sources, skipped bitmap/unsupported streams)."""
     sources, skipped = [], []
@@ -213,18 +224,24 @@ def retime_cues(cues: list[dict], cuts: list[dict], min_dur: float = 0.3) -> tup
 
 def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bool = True,
                     segments: list[dict] | None = None, style: str = "stars",
-                    subs_map=None, sources: tuple | None = None) -> tuple[list[dict], list[dict]]:
+                    subs_map=None, sources: tuple | None = None, forced: bool = True
+                    ) -> tuple[list[dict], list[dict]]:
     """Collect text subtitle tracks, clean them as the review says (see subclean), then retime.
 
     segments are the review segments (including "keep" ones) on the original timeline; cleaning
     happens before retiming so subtitle and segment times are comparable. cuts may carry an
     "insert" (bridge-card seconds added back at that cut, see cutplan.retime_cuts).
     sources: (sources, skipped) from an earlier collect_sources() call, to avoid reading again.
+    forced: also add a generated forced track with the cleaned lines that long mutes (runs of
+    swearing, whole-line mutes) silence, so the dialogue is still there as text (add_forced_track).
     """
     from .subclean import Cleaner
     sources, skipped = sources if sources and sources[0] is not None else collect_sources(video)
     cleaner = Cleaner(segments or [], wl, style, subs_map) if mask else None
+    sources = [s for s in sources if not s.get("generated")]
     for src in sources:
+        src.setdefault("raw_cues", src["cues"])
+        src["cues"] = src["raw_cues"]
         n_in = len(src["cues"])
         clean_stats: dict = {}
         cues = src["cues"]
@@ -234,4 +251,64 @@ def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bo
         src["cues"] = cues
         src["stats"] = {"input_cues": n_in, **st, "masked_words": clean_stats.get("masked_words", 0),
                         **{k: v for k, v in clean_stats.items() if k != "masked_words"}}
+    if forced and mask:
+        add_forced_track(sources, segments, cleaner, cuts)
     return sources, skipped
+
+
+# ---------------------------------------------------------------- forced track for long mutes
+FORCED_MIN_MUTE = 1.5   # a language mute at least this long (a run, a whole-line mute) hides real dialogue
+FORCED_TITLE = "English (muted lines)"
+
+
+def long_mutes(segments: list[dict] | None, min_len: float = FORCED_MIN_MUTE) -> list[dict]:
+    """Language mutes long enough that the viewer loses dialogue, not only a word."""
+    from .subclean import segment_kind
+    out = []
+    for s in segments or []:
+        if s.get("action") != "mute" or segment_kind(s) not in ("word", "manual", "sentence"):
+            continue
+        if float(s["end"]) - float(s["start"]) >= min_len:
+            out.append(s)
+    return out
+
+
+def forced_cues(cues: list[dict], segments: list[dict] | None, min_len: float = FORCED_MIN_MUTE) -> list[dict]:
+    """The (already cleaned) cues that a long mute silences: a cue belongs when the mute covers at
+    least 0.3 s of it, or half of a shorter cue. Times stay on the timeline the cues are on."""
+    mutes = long_mutes(segments, min_len)
+    if not mutes:
+        return []
+    out = []
+    for c in cues:
+        a, b = float(c["start"]), float(c["end"])
+        need = min(0.3, 0.5 * max(0.0, b - a))
+        if any(min(b, float(m["end"])) - max(a, float(m["start"])) >= need for m in mutes):
+            out.append(dict(c))
+    return out
+
+
+def add_forced_track(sources: list[dict], segments: list[dict] | None, cleaner, cuts: list[dict],
+                     language: str | None = "eng", min_len: float = FORCED_MIN_MUTE) -> dict | None:
+    """Build the forced track from the main full subtitle source (first non-forced one in `language`,
+    else the first non-forced one): its cues cleaned like the full track, kept where a long mute
+    hides the dialogue, retimed with the same cuts. Appends it to `sources` and returns it."""
+    full = [s for s in sources if not s.get("forced") and s.get("raw_cues")]
+    if not full:
+        return None
+    lang3 = _lang3(language) if language else None
+    main = next((s for s in full if (s.get("language") or "").lower() in (lang3 or "", language or "")), full[0])
+    cues = main["raw_cues"]
+    if cleaner is not None:
+        cues, _st = cleaner.clean(cues)
+    picked = forced_cues(cues, segments, min_len)
+    if not picked:
+        return None
+    picked, st = retime_cues(picked, cuts)
+    if not picked:
+        return None
+    src = {"origin": f"forced:{main['origin']}", "language": main.get("language") or lang3 or "eng",
+           "title": FORCED_TITLE, "cues": picked, "forced": True, "default": True, "generated": True,
+           "stats": {"input_cues": len(cues), "forced_cues": len(picked), **st}}
+    sources.append(src)
+    return src
