@@ -156,7 +156,7 @@ function rvWhy(s) {
     const m = r.match(/(\d+) of (\d+) shots clearly look/), p = r.match(/peak ([01](?:\.\d+)?)/);
     if (m) return m[1] + " of " + m[2] + " shots clearly look sexual or nude to the image model" + (p ? ", strongest frame " + Math.round(Number(p[1]) * 100) + "%" : "");
   }
-  if (s.category === RV_CRUDE && s.crude && s.crude.score != null) return "crude-language score " + Math.round(Number(s.crude.score) * 100) + "%" + (rvLessCertain(s) ? ", below the mute threshold" : "");
+  if (s.category === RV_CRUDE && s.crude && s.crude.score != null) return (s.crude.why ? String(s.crude.why) + (s.crude.category && s.crude.category !== s.crude.why ? " (" + s.crude.category + ")" : "") + ", " : "") + "crude-language score " + Math.round(Number(s.crude.score) * 100) + "%" + (rvLessCertain(s) ? ", below the mute threshold" : "");
   return "";
 }
 function rvPretty(label) {

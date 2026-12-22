@@ -6,3 +6,6 @@ tests
 **/__pycache__
 NOTES.md
 unraid
+config/llm.json*
+config/llm-usage.jsonl
+config/plex-connection.json*

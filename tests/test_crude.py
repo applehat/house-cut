@@ -67,25 +67,6 @@ class TestLines(unittest.TestCase):
         self.assertEqual(crude.lines_from_cues(cues), [{"start": 3.0, "end": 4.0, "text": "Hi", "source": "subtitles"}])
 
 
-class FakeModel:
-    """Stands in for linejudge.LineModel: 'crude' when the text holds the word NAUGHTY after the last 'line:'."""
-    device = "cpu"
-
-    def __init__(self):
-        self.asked = []
-
-    def ids(self, text):
-        return {"Yes": [0], "yes": [1], "No": [2], "no": [3], "A": [4], "B": [5], "C": [6], "D": [7],
-                "E": [8]}.get(text, [text])
-
-    def feed(self, ids, at):
-        text = str(ids[0])
-        self.asked.append(text)
-        line = text.rsplit("Marked line:\n", 1)[-1] if "Marked line:" in text else text.split("Line:\n", 1)[-1]
-        bad = "NAUGHTY" in line.split("\n\n", 1)[0]
-        return np.array([14.0 if (k in (0, 1, 5, 6, 7, 8)) == bad else -14.0 for k in range(9)])
-
-
 class TestTerms(unittest.TestCase):
     def setUp(self):
         self.t = crude.Terms(ROOT / "config" / "crude-terms.txt")
@@ -102,41 +83,14 @@ class TestTerms(unittest.TestCase):
 
 
 class TestCombine(unittest.TestCase):
-    def test_signals(self):
-        j = {q: np.array([28.0, -20.0, -20.0, np.nan]) for q in crude.W_JUDGE}
-        s = crude.combine(j, np.array([0.0, 0.0, 0.0, 0.8]), [None, None, "mute", None])
-        self.assertGreater(s[0], crude.MUTE_THRESHOLD)       # the model alone mutes
-        self.assertLess(s[1], crude.REVIEW_THRESHOLD)
-        self.assertGreater(s[2], crude.MUTE_THRESHOLD)       # a listed term, whatever the model says
-        self.assertAlmostEqual(s[3], 0.8)                    # the classifier; an unanswered question is "no"
-        # without the model: classifier and terms only; an ambiguous term is review-only
-        s = crude.combine(None, np.array([0.0, 0.6]), ["review", None])
-        self.assertTrue(crude.REVIEW_THRESHOLD <= s[0] < crude.MUTE_THRESHOLD)
-        self.assertAlmostEqual(s[1], 0.6)
+    def test_terms_raise_the_score(self):
+        s = crude.combine(np.array([0.0, 0.0, 0.6, 0.95]), ["mute", "review", None, "mute"])
+        self.assertEqual(list(s), [0.9, 0.3, 0.6, 0.95])
 
-
-class TestJudge(unittest.TestCase):
-    def test_ask_and_dedupe(self):
-        from cleanfilter.linejudge import QUESTIONS, LineJudge
-        m = FakeModel()
-        texts = ["Hello.", "A NAUGHTY line.", "Bye.", "la la", "la la", "la la", "la la", "la la", "la la", "la la"]
-        out = crude.judge_lines(texts, LineJudge(model=m), np.zeros(len(texts), bool), io.StringIO())
-        self.assertEqual(set(out), set(QUESTIONS))
-        self.assertEqual([v[1] > 0 for v in out.values()], [True] * 3)
-        self.assertEqual([v[2] > 0 for v in out.values()], [False] * 3)   # a crude neighbour is not this line
-        self.assertEqual(out["rubric"][9], out["rubric"][8])
-        self.assertLess(sum("Marked line:\nla la\n\nDialogue after" in a for a in m.asked), 7 * 2)
-
-    def test_context(self):
-        from cleanfilter.linejudge import context
-        self.assertEqual(context(["a", "", "b", "c", "d", "e"], 3), (["a", "b"], ["d"]))
-        self.assertEqual(context(["a"], 0), ([], []))
-
-    def test_download_log(self):
-        from cleanfilter.linejudge import _DownloadLog
-        buf = io.StringIO()
-        print("[nudity-download] summary model_q4f16.onnx_data: 40% (1/2 MB, 9 MB/s)", file=_DownloadLog(buf), flush=True)
-        self.assertEqual(buf.getvalue(), "[crude] downloading model model_q4f16.onnx_data: 40% (1/2 MB, 9 MB/s)\n")
+    def test_only_listed(self):
+        self.assertTrue(crude.only_listed("Shit! Fuck.", WL))
+        self.assertFalse(crude.only_listed("Shit, look at that.", WL))
+        self.assertFalse(crude.only_listed("...", WL))
 
 
 class TestSegments(unittest.TestCase):
@@ -188,38 +142,6 @@ class TestSegments(unittest.TestCase):
         crude.merge_into_review(doc, segs)
         self.assertEqual([(s["category"], s["action"]) for s in doc["segments"]],
                          [("crude sentence", "keep"), ("profanity", "mute")])
-
-    def test_detect_with_fakes(self):
-        from cleanfilter.linejudge import LineJudge
-        cues = [{"start": 1, "end": 2, "text": "Took his ass out!"}, {"start": 3, "end": 4, "text": "Blow job, please."},
-                {"start": 5, "end": 6, "text": "Hello."}, {"start": 7, "end": 8, "text": "Something NAUGHTY."}]
-        sc = FakeScorer()
-        kw = dict(cues=cues, wordlist=str(ROOT / "config" / "profanity.txt"), scorer=sc, duration=10.0,
-                  substitutions=str(ROOT / "config" / "subtitle-substitutions.txt"), log=io.StringIO(),
-                  terms=crude.Terms(ROOT / "config" / "crude-terms.txt"))
-        res = crude.detect(None, judge=LineJudge(model=FakeModel()), **kw)
-        # the softened line ("butt") is what the classifier sees
-        self.assertEqual(sc.seen[0][0], "Took his butt out!")
-        self.assertEqual([s["label"] for s in res["segments"]], ["Blow job, please.", "Something NAUGHTY."])
-        self.assertEqual(res["info"]["lines"], {"transcript": 0, "subtitles": 4})
-        self.assertEqual(res["info"]["muted"], 2)
-        # without the language model the word list and the classifier still work
-        res = crude.detect(None, use_model=False, **kw)
-        self.assertEqual([s["label"] for s in res["segments"]], ["Blow job, please."])
-
-    def test_model_failure_is_not_fatal(self):
-        class Broken:
-            device = "cpu"
-
-            def ask(self, *a, **k):
-                raise RuntimeError("no memory")
-        log = io.StringIO()
-        res = crude.detect(None, cues=[{"start": 1, "end": 2, "text": "Blow job."}], scorer=FakeScorer(), judge=Broken(),
-                           terms=crude.Terms(ROOT / "config" / "crude-terms.txt"),
-                           wordlist=str(ROOT / "config" / "profanity.txt"), log=log)
-        self.assertEqual(res["info"]["muted"], 1)
-        self.assertIn("unavailable", res["info"]["model"])
-        self.assertIn("WARNING", log.getvalue())
 
 
 class TestSubtitles(unittest.TestCase):
@@ -344,7 +266,7 @@ class TestJobsAndCli(unittest.TestCase):
         self.assertEqual(job.stage, "crude sentences (downloading model 40%)")
         q._crude_progress(job, "[crude] scoring 1548 lines")
         self.assertEqual(job.stage, "crude sentences (scoring 1548 lines)")
-        q._crude_progress(job, "[crude] judging lines (sort): 40% (800/2000)")
+        q._crude_progress(job, "[crude] judging lines: 40% (800/2000)")
         self.assertEqual(job.stage, "crude sentences (judging lines 40%)")
         q._crude_progress(job, "[crude] x.mkv: 3 crude-sentence segments (2 muted, rest review-only)")
         self.assertEqual(job.stage, "crude sentences done")
@@ -353,7 +275,7 @@ class TestJobsAndCli(unittest.TestCase):
         from cleanfilter.cli import build_parser
         a = build_parser().parse_args(["analyze", "x.mkv"])
         self.assertTrue(a.crude)  # on by default
-        self.assertIsNone(a.crude_model)
+        self.assertTrue(a.llm)
         self.assertFalse(build_parser().parse_args(["analyze", "x.mkv", "--no-crude"]).crude)
         a = build_parser().parse_args(["render", "x.mkv", "--subtitle-style", "playful"])
         self.assertEqual((a.subtitle_style, a.tiers), ("playful", "default"))

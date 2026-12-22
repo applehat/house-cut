@@ -7,20 +7,18 @@ Pipeline:
 
 1. Lines: the cues of the fullest English text subtitle track (speaker labels and [sound tags]
    stripped). Without usable subtitles, the sentences of the Whisper transcript.
-2. Each line gets a score from 0 to 1 made of independent signals (`combine`):
-     * a local language model (Qwen3-4B, linejudge.py) asked three different questions about it;
-     * an editable list of crude terms and slang (config/crude-terms.txt);
-     * the older classifier (Detoxify ``unbiased-toxic-roberta``, head ``sexual_explicit``), scored
-       with listed swear words softened ("ass" -> "butt"), so swearing alone is not "sexual".
-   Without the language model (not downloaded, offline) the other two still work.
+2. Judge: the language model set up in Settings (llm.py, crude_llm.py; DeepSeek by default) reads the
+   whole script and names the lines, with a confidence and a reason. Without one, a weaker local filter
+   scores each line: Detoxify ``unbiased-toxic-roberta``, head ``sexual_explicit``, with listed swear words
+   softened ("ass" -> "butt") so that swearing alone is not "sexual". Nothing leaves the machine then.
+   Either way, a term from the editable list config/crude-terms.txt flags its line.
 3. Lines at or above ``MUTE_THRESHOLD`` become "crude sentence" segments that mute the whole line
    (its subtitle becomes ``[...]``). Lines between ``REVIEW_THRESHOLD`` and it are added review-only:
    ``keep`` with ``confirmed: false``.
 4. Timing: flagged lines are found in the film's audio with the close pass's aligner
    (closepass.locate_lines), corrected for the subtitle file's clock. One line is one segment.
 
-Measurements on two hand-labelled films: docs/crude-report.md. Weights download on first use into the
-models dir with sha256 checks.
+The local model downloads on first use into the models dir with sha256 checks.
 """
 from __future__ import annotations
 
@@ -45,12 +43,7 @@ MODEL_FILES = {  # local name -> (path in the repo, sha256)
 LABEL = "sexual_explicit"
 MUTE_THRESHOLD = 0.5
 REVIEW_THRESHOLD = 0.25
-# how the signals are combined (see combine() and docs/crude-report.md)
-W_BIAS = -4.25          # the fitted -5.25, moved by 1 to favour muting: a missed line is worse than an extra mute
-W_JUDGE = {"rubric": 0.0614, "sort": 0.0619, "slang": 0.0859}
-W_REVIEW_TERM = 3.27
 TERM_FLOOR = {"mute": 0.9, "review": 0.3}   # a line with a listed crude term scores at least this
-SKIP_BELOW = -12.0      # first answer below which the other two (at most about +28 and +24) cannot reach review
 MAX_TOKENS = 128
 DOWNLOAD_ENV = "CLEANFILTER_CRUDE_DOWNLOAD"  # 0/false/no/off: never download (offline setups)
 
@@ -262,29 +255,31 @@ class Terms:
         return None, None
 
 
-def _sigmoid(x):
-    return 1.0 / (1.0 + np.exp(-np.clip(x, -50, 50)))
-
-
-def combine(judged: dict[str, np.ndarray] | None, toxic: np.ndarray, tiers: list[str | None]) -> np.ndarray:
-    """One score per line (0..1) from the model's answers (log-odds per question, or None without the
-    model), the classifier's probability and the crude-term tier. Weights: logistic regression on the
-    labelled lines of one film (Deadpool), checked on another (docs/crude-report.md)."""
-    toxic = np.asarray(toxic, dtype=np.float64)
-    score = toxic.copy()
-    if judged:
-        x = W_BIAS + sum(W_JUDGE[q] * np.nan_to_num(v, nan=-20.0) for q, v in judged.items())
-        x = x + W_REVIEW_TERM * np.array([t == "review" for t in tiers], dtype=np.float64)
-        score = np.maximum(score, _sigmoid(x))
+def combine(base: np.ndarray, tiers: list[str | None]) -> np.ndarray:
+    """One score per line (0..1): the judge's, or higher when the line has a listed crude term."""
     floor = np.array([TERM_FLOOR.get(t or "", 0.0) for t in tiers], dtype=np.float64)
-    return np.maximum(score, floor)
+    return np.maximum(np.asarray(base, dtype=np.float64), floor)
 
 
-def build_segments(lines: list[dict], scores, spans: dict[int, object] | None = None, notes: list[str] | None = None,
+def only_listed(text: str, wl) -> bool:
+    """True when a line is nothing but listed swear words ("Shit. Fuck!"): the language pass mutes it whole."""
+    from .wordlist import normalize
+    words = [w for w in (normalize(x) for x in text.split()) if w]
+    i = 0
+    while i < len(words):
+        m = wl.match_at(words, i)
+        if not m:
+            return False
+        i += m[0]
+    return bool(words)
+
+
+def build_segments(lines: list[dict], scores, spans: dict[int, object] | None = None, notes: list[dict] | None = None,
                    duration: float | None = None, mute_threshold: float = MUTE_THRESHOLD,
                    review_threshold: float = REVIEW_THRESHOLD, pad: float = 0.1) -> list[dict]:
     """Scored lines -> review segments, one per flagged line. spans: {line index: closepass.LineSpan}
-    (where the line is in the audio); lines without one keep their own time plus `pad`."""
+    (where the line is in the audio); lines without one keep their own time plus `pad`. notes: per line
+    {"why": plain words for the review, "category", "judge"}."""
     segs = []
     for k, (ln, sc) in enumerate(zip(lines, scores)):
         sc = float(sc)
@@ -297,18 +292,19 @@ def build_segments(lines: list[dict], scores, spans: dict[int, object] | None = 
             continue
         confirmed = sc >= mute_threshold
         quote = ln["text"] if len(ln["text"]) <= 200 else ln["text"][:197] + "..."
-        why = notes[k] if notes and notes[k] else ""
+        note = {k2: v for k2, v in (notes[k] if notes else {}).items() if v}
+        why = note.get("why", "")
         segs.append({
             "start": round(a, 3), "end": round(b, 3),
             "action": "mute" if confirmed else "keep",
             "suggested_action": "mute" if confirmed else "keep",
             "category": CATEGORY, "confidence": round(sc, 3),
-            "reason": (f"crude line: \"{quote}\" (score {sc:.2f}{'; ' + why if why else ''}; {ln['source']})"
+            "reason": (f"crude line: \"{quote}\" ({why + '; ' if why else ''}score {sc:.2f}; {ln['source']})"
                        + ("" if confirmed else "; below the mute threshold, review only")),
             "label": quote,
             "confirmed": confirmed,
             "crude": {"score": round(sc, 3), "line": ln["text"], "cue_span": [round(ln["start"], 3), round(ln["end"], 3)],
-                      "source": ln["source"], "timing": sp.timing if sp is not None else "cue",
+                      "source": ln["source"], "timing": sp.timing if sp is not None else "cue", **note,
                       **({"align_score": sp.score} if sp is not None else {})},
         })
     segs.sort(key=lambda s: (s["start"], s["end"]))
@@ -333,34 +329,6 @@ def merge_into_review(doc: dict, segs: list[dict], info: dict | None = None) -> 
 
 
 # ------------------------------------------------------------------ pipeline
-def judge_lines(texts: list[str], judge, prior: np.ndarray, log=sys.stderr) -> dict[str, np.ndarray]:
-    """Ask the language model about each distinct line. The first question is put for every line, the
-    other two only where they could still change the outcome (`prior`: lines another signal already
-    points at are always asked in full)."""
-    first: dict[tuple, int] = {}
-    same: dict[int, int] = {}
-    for i, t in enumerate(texts):       # a repeated chorus with the same neighbours is asked once
-        key = (tuple(texts[max(0, i - 3):i]), t, tuple(texts[i + 1:i + 2]))
-        same[i] = first.setdefault(key, i)
-    todo = [i for i in range(len(texts)) if same[i] == i and texts[i]]
-    out: dict[str, np.ndarray] = {}
-    t0, state = time.time(), {"next": time.time() + 5}
-
-    def say(q, n, total):
-        if time.time() >= state["next"]:
-            state["next"] = time.time() + 5
-            print(f"[crude] judging lines ({q}): {100 * n // max(1, total)}% ({n}/{total})", file=log, flush=True)
-    from .linejudge import QUESTIONS
-    for q in QUESTIONS:
-        ask = todo if not out else [i for i in todo if out["rubric"][i] >= SKIP_BELOW or prior[i]]
-        v = judge.ask(q, texts, ask, progress=lambda n, q=q, t=len(ask): say(q, n, t))
-        for i in range(len(texts)):
-            v[i] = v[same[i]]
-        out[q] = v
-    print(f"[crude] judged {len(todo)} lines in {time.time() - t0:.0f}s on the {judge.device}", file=log, flush=True)
-    return out
-
-
 def _pick_lines(words: list[dict] | None, cues: list[dict] | None) -> list[dict]:
     """The lines to judge: the subtitles when they cover the dialogue, else the transcript. Never both:
     the same line would be flagged twice, seconds apart."""
@@ -369,18 +337,34 @@ def _pick_lines(words: list[dict] | None, cues: list[dict] | None) -> list[dict]
     return subs if subs and n_sub >= 0.5 * n_heard else (heard or subs)
 
 
+def _local_scores(texts: list[str], idx: list[int], wl, substitutions, device: str, scorer, log) -> np.ndarray:
+    """The local classifier's score for lines `idx` (0 elsewhere)."""
+    from .subclean import SubstitutionMap
+    smap = SubstitutionMap.load(substitutions)
+    out = np.zeros(len(texts))
+    if idx:
+        print(f"[crude] scoring {len(idx)} lines with the local filter", file=log, flush=True)
+        scorer = scorer or Scorer(device="cuda" if device == "cuda" else "cpu")     # seconds on a CPU
+        out[idx] = scorer.score([soften(texts[i], wl, smap) for i in idx])
+    return out
+
+
 def detect(video: str | Path | None = None, words: list[dict] | None = None, cues: list[dict] | None = None,
            wordlist: str | None = None, tiers: list[str] | None = None, substitutions: str | None = None,
-           device: str = "auto", duration: float | None = None, scorer=None, judge=None,
-           use_model: bool | None = None, terms: "Terms | None" = None, audio=None, audio_stream: int | None = None,
-           clock_offsets: dict | None = None, align: bool = True, log=sys.stderr, **params) -> dict:
+           device: str = "auto", duration: float | None = None, scorer=None, client=None,
+           use_llm: bool = True, terms: "Terms | None" = None, audio=None, audio_stream: int | None = None,
+           clock_offsets: dict | None = None, align: bool = True, words_muted: bool = False,
+           log=sys.stderr, **params) -> dict:
     """Find crude lines. Returns {"segments", "info"}.
 
     cues: subtitle cues (read from the video when None); words: Whisper words, used when there are no
-    usable subtitles and to measure the subtitle clock. audio: a closepass.FilmAudio already decoded
-    (else the video's audio is decoded when something was flagged). clock_offsets: the profanity
-    pass's per-block subtitle clock offsets. use_model None = $CLEANFILTER_CRUDE_MODEL (default on)."""
-    from .subclean import SubstitutionMap
+    usable subtitles and to measure the subtitle clock. client: an llm.Client (default: the connection
+    from Settings or the environment, unless use_llm is False). audio: a closepass.FilmAudio already
+    decoded (else the video's audio is decoded when something was flagged). clock_offsets: the profanity
+    pass's per-block subtitle clock offsets. words_muted: the language pass runs too, so lines that are
+    only listed words are left to it."""
+    from . import crude_llm, llm
+    from .cli import config_dir
     from .wordlist import WordList
     t0 = time.time()
     timings: dict = {}
@@ -397,47 +381,73 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
     lines = _pick_lines(words, cues)
     texts = [ln["text"] for ln in lines]
     wl = WordList.load(wordlist, tiers) if (wordlist or tiers) else WordList.load()
-    smap = SubstitutionMap.load(substitutions)
-    soft = [soften(t, wl, smap) for t in texts]
+    # ---- the language model
+    verdict, llm_info, skipped = None, None, "switched off for this run"
     t1 = time.time()
-    if scorer is None:
-        # CPU by default: a film's ~2-3k lines take seconds, and the GPU stays free for the language model
-        scorer = Scorer(device="cuda" if device == "cuda" else "cpu")
-    print(f"[crude] scoring {len(lines)} lines", file=log, flush=True)
-    toxic = scorer.score(soft)
-    timings["classifier_s"] = round(time.time() - t1, 2)
+    if use_llm and client is None:
+        conn = llm.load(config_dir())
+        if conn["configured"]:
+            client = llm.Client(conn, say=lambda m: print(f"[crude] language model: {m}", file=log, flush=True))
+        else:
+            skipped = conn["error"] or "not set up"
+    if use_llm and client is not None and texts:
+        print(f"[crude] asking {client.model} at {client.host} about {len(texts)} lines", file=log, flush=True)
+        try:
+            verdict = crude_llm.judge(texts, client, log=log)
+        except (llm.LLMError, OSError, ValueError) as e:
+            skipped = str(e)
+        finally:
+            llm.record_usage(config_dir(), client.usage, "crude lines")
+            if client.usage["requests"]:
+                import json
+                print("[llm-usage] " + json.dumps(client.usage), file=log, flush=True)
+        llm_info = {"model": client.model, "host": client.host, "usage": dict(client.usage),
+                    **({"unread_lines": len(verdict.unread), "refused_lines": len(verdict.refused)} if verdict
+                       else {"error": skipped})}
+        timings["llm_s"] = round(time.time() - t1, 2)
+    if verdict is None and texts:
+        if llm_info or skipped not in ("switched off for this run", "not set up"):
+            print(f"[crude] WARNING: THE LANGUAGE MODEL COULD NOT BE USED: {skipped}", file=log, flush=True)
+            print("[crude] WARNING: the weaker local filter was used instead; it misses most innuendo. Fix the "
+                  "connection in Settings and analyze again", file=log, flush=True)
+        elif use_llm:
+            print("[crude] NOTE: no language model is configured, so the weaker local filter was used; it misses "
+                  "most innuendo. Set one up in Settings, \"Language model\"", file=log, flush=True)
+    # ---- the local filter: everything without a language model, else only what it did not read
+    t2 = time.time()
+    todo = sorted(verdict.unread) if verdict else list(range(len(texts)))
+    try:
+        local, no_local = _local_scores(texts, todo, wl, substitutions, device, scorer, log), None
+    except Exception as e:      # not downloaded, offline: what the language model and the term list found still counts
+        local, no_local = np.zeros(len(texts)), str(e)[:200]
+        print(f"[crude] WARNING: the local filter is not available ({no_local}); {len(todo)} lines were only "
+              "checked against the crude-term list", file=log, flush=True)
+    timings["classifier_s"] = round(time.time() - t2, 2)
+    base = local.copy()
+    notes: list[dict] = [{"judge": "local filter", "why": f"the local filter finds it sexual ({x:.0%})"} if x >= 0.25 else {}
+                         for x in local]
+    if verdict:
+        for i in verdict.refused:
+            if base[i] < crude_llm.REFUSED_SCORE:
+                base[i] = crude_llm.REFUSED_SCORE
+                notes[i] = {"judge": client.model, "why": "the language model's provider refused to read this line"}
+        for i, f in verdict.flags.items():
+            base[i] = f.score
+            notes[i] = {"judge": client.model, "category": f.category, "why": f.reason or f.category}
     terms = terms or Terms()
     found = [terms.find(t) for t in texts]
-    tier = [f[0] for f in found]
-    # ---- the language model
-    if use_model is None:
-        use_model = os.environ.get("CLEANFILTER_CRUDE_MODEL", "1").strip().lower() not in ("0", "false", "no", "off")
-    judged, model_note = None, "off"
-    if (use_model or judge is not None) and texts:
-        t2 = time.time()
-        try:
-            if judge is None:
-                from .linejudge import LineJudge
-                print("[crude] loading the language model", file=log, flush=True)
-                judge = LineJudge(device, log)
-            prior = np.array([bool(t) or s >= 0.05 for t, s in zip(tier, toxic)])
-            judged = judge_lines(texts, judge, prior, log)
-            model_note = f"qwen3-4b ({judge.device})"
-        except Exception as e:  # missing weights, offline: the other two signals still work
-            print(f"[crude] WARNING: the language model is not available ({str(e)[:300]}); only the word list "
-                  "and the classifier are used and most innuendo will be missed", file=log, flush=True)
-            model_note = f"unavailable: {str(e)[:200]}"
-        judge = None    # free the video memory before the aligner loads
-        timings["model_s"] = round(time.time() - t2, 2)
+    scores = combine(base, [f[0] for f in found])
+    for k, (tier, term) in enumerate(found):
+        if tier and scores[k] > base[k]:
+            why = f"crude term \"{term}\" from your list"
+            notes[k] = {**notes[k], "judge": notes[k].get("judge") or "term list",
+                        "why": "; ".join(x for x in (notes[k].get("why"), why) if x)}
+    if words_muted:
+        for k, t in enumerate(texts):
+            if scores[k] > 0 and only_listed(t, wl):
+                scores[k] = 0.0
     p = {"mute_threshold": MUTE_THRESHOLD, "review_threshold": REVIEW_THRESHOLD} | {
         k: float(v) for k, v in params.items() if k in ("mute_threshold", "review_threshold") and v is not None}
-    scores = combine(judged, toxic, tier)
-    notes = []
-    for k in range(len(lines)):
-        n = [f"listed term \"{found[k][1]}\""] if tier[k] else []
-        if toxic[k] >= 0.25:
-            n.append(f"{LABEL} {toxic[k]:.2f}")
-        notes.append(", ".join(n))
     flagged = [k for k in range(len(lines)) if scores[k] >= p["review_threshold"]]
     # ---- where the flagged lines are in the audio
     spans, aligned = {}, "off"
@@ -454,7 +464,10 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
     timings["elapsed_s"] = round(time.time() - t0, 2)
     from collections import Counter
     src = Counter(x["source"] for x in lines)
-    info = {"model": model_note, "classifier": f"{MODEL_REPO}@{MODEL_REVISION[:7]} (quantized)", "thresholds": p,
+    info = {"judge": f"{client.model} ({client.host})" if verdict else "local filter",
+            **({"llm": llm_info} if llm_info else {}), **({} if verdict else {"llm_not_used": skipped}),
+            "classifier": (f"unavailable: {no_local}" if no_local else f"{MODEL_REPO}@{MODEL_REVISION[:7]} (quantized)")
+            if todo else None, "thresholds": p,
             "lines": {"transcript": src.get("transcript", 0), "subtitles": src.get("subtitles", 0)},
             "subtitles": origin, "segments": len(segs), "muted": sum(1 for s in segs if s["action"] == "mute"),
             "timing": aligned, "timing_counts": dict(Counter(s["crude"]["timing"] for s in segs)),

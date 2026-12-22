@@ -1,6 +1,6 @@
-# Crude and sexual terms for the crude-line filter (`analyze --crude`, on by default).
+# Crude and sexual terms for the crude-line pass (on by default).
 # A line of dialogue that contains one of these is flagged as a whole, whatever the language
-# model thinks of it. Swear words belong in profanity.txt, not here.
+# model or the local filter thinks of it. Swear words belong in profanity.txt, not here.
 #
 #   [tier:mute]     the whole line is muted
 #   [tier:review]   the line is added for review only (the term often has an innocent meaning)

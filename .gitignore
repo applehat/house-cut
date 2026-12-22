@@ -31,3 +31,8 @@ NOTES.md
 
 # audio-language cache written by the dev server / tests when no CLEANFILTER_CONFIG is set
 config/audio-languages.json
+
+# Connections and keys saved by the app when it runs from this folder
+config/llm.json*
+config/llm-usage.jsonl
+config/plex-connection.json*

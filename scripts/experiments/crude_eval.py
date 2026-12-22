@@ -1,12 +1,12 @@
-"""Recall and false mutes of the crude-line filter against hand-made labels.
+"""Recall and false mutes of the crude-line pass against hand-made labels.
 
-  python scripts/experiments/crude_eval.py deadpool-2016 "Deadpool.en.sdh.srt" [--scores s.npz] [--no-terms] [--list]
+  python scripts/experiments/crude_eval.py deadpool-2016 "Deadpool.en.sdh.srt" [--local] [--save a.json] [--list]
 
-Labels: tests/fixtures/crude_labels.json (cue numbers only, no dialogue; counted from 0 over the cues of
-that exact subtitle file, which is checked by hash). Every cue is one of: crude (must be muted),
-borderline (either answer is fine, reported separately), swear-only (has a listed swear word, which the
-language pass mutes anyway) or clean. --scores saves the model's answers, so thresholds and the term
-list can be tried again without the model.
+Uses the language model from Settings or CLEANFILTER_LLM_* (this sends the subtitle text there), or with
+--local only the local filter. Labels: tests/fixtures/crude_labels.json (cue numbers only, no dialogue;
+counted from 0 over the cues of that exact subtitle file, which is checked by hash). Every cue is one of:
+crude (must be muted), borderline (either answer is fine, reported separately), swear-only (has a listed
+swear word, which the language pass mutes anyway) or clean.
 """
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import argparse
 import hashlib
 import json
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -24,7 +23,6 @@ import numpy as np  # noqa: E402
 
 from cleanfilter import crude  # noqa: E402
 from cleanfilter.profanity import parse_srt  # noqa: E402
-from cleanfilter.subclean import SubstitutionMap  # noqa: E402
 from cleanfilter.wordlist import WordList, normalize  # noqa: E402
 
 
@@ -46,9 +44,8 @@ def main() -> None:
     ap.add_argument("film")
     ap.add_argument("subs")
     ap.add_argument("--labels", default=str(ROOT / "tests" / "fixtures" / "crude_labels.json"))
-    ap.add_argument("--scores", help="npz with the model's answers: read when it exists, else written")
-    ap.add_argument("--device", default="auto")
-    ap.add_argument("--no-terms", action="store_true", help="without config/crude-terms.txt")
+    ap.add_argument("--local", action="store_true", help="only the local filter")
+    ap.add_argument("--save", help="write the filter's result (segments and info) to this JSON file")
     ap.add_argument("--list", action="store_true", help="print the missed and the falsely muted lines")
     a = ap.parse_args()
     label = json.loads(Path(a.labels).read_text(encoding="utf-8"))["films"][a.film]
@@ -58,31 +55,22 @@ def main() -> None:
         sys.exit(f"these are not the labelled subtitles ({len(texts)} cues; labels are for {label['cues']})")
     wl = WordList.load(str(ROOT / "config" / "profanity.txt"))
     kind = kinds(texts, label, wl)
-    terms = crude.Terms(ROOT / "config" / "crude-terms.txt")
-    tier = [None if a.no_terms else terms.find(t)[0] for t in texts]
-    if a.scores and Path(a.scores).exists():
-        z = np.load(a.scores)
-        toxic, judged = z["toxic"], {q: z[q] for q in z.files if q != "toxic"}
-    else:
-        from cleanfilter.linejudge import LineJudge
-        soft = SubstitutionMap.load(str(ROOT / "config" / "subtitle-substitutions.txt"))
-        toxic = np.asarray(crude.Scorer(device="cpu").score([crude.soften(t, wl, soft) for t in texts]))
-        t0 = time.time()
-        judge = LineJudge(a.device)
-        # every line gets every question, so that saved answers fit any term list
-        judged = crude.judge_lines(texts, judge, np.ones(len(texts), bool))
-        print(f"model: {time.time() - t0:.0f} s on {judge.device}")
-        if a.scores:
-            np.savez(a.scores, toxic=toxic, **judged)
-    prior = np.array([bool(t) for t in tier]) | (toxic >= 0.05)
-    asked = (judged["rubric"] >= crude.SKIP_BELOW) | prior      # what the filter itself would have asked
-    judged = {q: v if q == "rubric" else np.where(asked, v, np.nan) for q, v in judged.items()}
-    s = np.asarray(crude.combine(judged, toxic, tier))
-    for name, score in (("classifier only (old)", toxic), ("this filter", s)):
-        for what, th in (("muted", crude.MUTE_THRESHOLD), ("muted or for review", crude.REVIEW_THRESHOLD)):
-            n = {k: (int((score[kind == k] >= th).sum()), int((kind == k).sum()))
-                 for k in ("crude", "clean", "borderline", "swear-only")}
-            print(f"{name:22s} {what:20s} " + "  ".join(f"{k} {x}/{m} ({x / max(m, 1):.1%})" for k, (x, m) in n.items()))
+    res = crude.detect(None, cues=[{"start": i, "end": i + 0.9, "text": c[2]} for i, c in enumerate(cues)],
+                       use_llm=not a.local, wordlist=str(ROOT / "config" / "profanity.txt"),
+                       terms=crude.Terms(ROOT / "config" / "crude-terms.txt"))      # cue number = "time"
+    if a.save:
+        Path(a.save).write_text(json.dumps(res, indent=1), encoding="utf-8")
+    s = np.zeros(len(texts))
+    for g in res["segments"]:
+        s[int(g["crude"]["cue_span"][0])] = g["crude"]["score"]
+    i = res["info"]
+    print(f"judge: {i['judge']}, {i['elapsed_s']} s, {(i.get('llm') or {}).get('usage')}")
+    if not a.local and i["judge"] == "local filter":
+        print(f"NOT THE LANGUAGE MODEL: {i['llm_not_used']}")
+    for what, th in (("muted", crude.MUTE_THRESHOLD), ("muted or for review", crude.REVIEW_THRESHOLD)):
+        n = {k: (int((s[kind == k] >= th).sum()), int((kind == k).sum()))
+             for k in ("crude", "clean", "borderline", "swear-only")}
+        print(f"{what:20s} " + "  ".join(f"{k} {x}/{m} ({x / max(m, 1):.1%})" for k, (x, m) in n.items()))
     if a.list:
         for head, sel in (("MISSED", (kind == "crude") & (s < crude.MUTE_THRESHOLD)),
                           ("FALSE", (kind == "clean") & (s >= crude.MUTE_THRESHOLD))):

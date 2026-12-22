@@ -179,7 +179,7 @@ def cmd_detect_crude(a) -> int:
     close = (read_json(a.profanity).get("close_pass") or {}) if a.profanity else {}
     res = crude.detect(video, words=words, cues=cues, wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                        audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
-                       use_model=a.crude_model, device=a.device, mute_threshold=a.mute_threshold, review_threshold=a.review_threshold)
+                       use_llm=a.llm, device=a.device, mute_threshold=a.mute_threshold, review_threshold=a.review_threshold)
     out = Path(a.output) if a.output else src.with_name(f"{src.stem}.crude.json")
     write_json(out, res)
     i = res["info"]
@@ -271,7 +271,7 @@ def analyze_one(video: Path, a) -> Path:
             cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
                               tiers=_tiers(a.tiers), device=a.device, audio=audio,
                               audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
-                              use_model=a.crude_model,
+                              use_llm=a.llm, words_muted=prof is not None,
                               duration=float((prof or nud or {}).get("duration") or 0) or _media.duration(video))
         except Exception as e:  # on by default: a failed download must not throw the rest of the analysis away
             print(f"[crude] WARNING: crude-line detection failed and was skipped: {e}", file=sys.stderr, flush=True)
@@ -678,16 +678,17 @@ def build_parser() -> argparse.ArgumentParser:
     common_paths(q)
     q.set_defaults(func=cmd_detect_scenes)
 
-    q = sp.add_parser("detect-crude", help="find crude and sexual lines (local language model) in a video, .srt or Whisper JSON")
+    q = sp.add_parser("detect-crude", help="find crude and sexual lines (language model from Settings, or the local filter) in a video, .srt or Whisper JSON")
     q.add_argument("input", help="video file, .srt/.vtt subtitle file, or profanity JSON with Whisper words")
     q.add_argument("-o", "--output")
-    q.add_argument("--subs", help="subtitle file to score as well (with a video or JSON input)")
+    q.add_argument("--subs", help="subtitle file to judge instead of the embedded track (with a video or JSON input)")
     q.add_argument("--wordlist")
     q.add_argument("--tiers", default="default")
     q.add_argument("--mute-threshold", type=float, help="score that mutes a line (default: 0.5)")
     q.add_argument("--review-threshold", type=float, help="score that adds a line for review (default: 0.25)")
-    q.add_argument("--crude-model", action=argparse.BooleanOptionalAction, default=None,
-                   help="use the language model (default: $CLEANFILTER_CRUDE_MODEL, on)")
+    q.add_argument("--llm", action=argparse.BooleanOptionalAction, default=True,
+                   help="use the language model from Settings or CLEANFILTER_LLM_*, when there is one (default: on); "
+                        "--no-llm keeps everything local with the weaker filter")
     q.add_argument("--profanity", help="profanity JSON of the same film: gives the subtitle clock offsets and audio track")
     q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     q.set_defaults(func=cmd_detect_crude)
@@ -705,11 +706,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sex-scene detection with a zero-shot image model (default: on; --no-scenes to skip)")
     q.add_argument("--scene-prompts", help="prompt file (default: $CLEANFILTER_CONFIG/scene-prompts.txt)")
     q.add_argument("--crude", action=argparse.BooleanOptionalAction, default=True,
-                   help="crude-line filter: mute lines that are sexual or crude by meaning, judged by a local "
-                        "language model (default: on; --no-crude turns it off)")
-    q.add_argument("--crude-model", action=argparse.BooleanOptionalAction, default=None,
-                   help="use the language model (3-4 GB download, minutes on a GPU, long on a CPU); without it "
-                        "only a word list and a small classifier are used (default: $CLEANFILTER_CRUDE_MODEL, on)")
+                   help="crude-line filter: mute lines that are sexual or crude by meaning, judged by the "
+                        "language model set up in Settings or by a weaker local filter (default: on; --no-crude turns it off)")
+    q.add_argument("--llm", action=argparse.BooleanOptionalAction, default=True,
+                   help="use the language model from Settings or CLEANFILTER_LLM_*, when there is one (default: on); "
+                        "--no-llm keeps everything local with the weaker filter")
     prof_opts(q)
     nud_opts(q, prefix=True)
     common_paths(q)
