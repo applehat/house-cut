@@ -64,7 +64,7 @@ def clean_audio(video: Path, doc: dict, wav: Path, *, stream: int, mute_mode: st
         fc = ";".join(stmts + ["[m]aresample=16000,aformat=channel_layouts=mono[o]"])
     else:
         fc = f"[0:a:{stream}]aresample=16000,aformat=channel_layouts=mono[o]"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-filter_complex", fc, "-map", "[o]",
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), *media.filter_complex_args(fc), "-map", "[o]",
                     "-c:a", "pcm_s16le", str(wav)], check=True)
     return {"mute_mode": "centre-aware" if use else "all channels", "centre_plan": notes.get(stream)}
 

@@ -29,6 +29,30 @@ THRESHOLD_DB = -12.0
 CONTEXT = 1.0  # seconds of audio kept around a mute for the channel-group transcription
 GAP = 1.0      # seconds of silence between windows in the transcription file
 SILENT_DB = -70.0  # a window quieter than this in every channel needs nothing
+LOUD_DB = -21.0    # a word whose loudest 0.3 s on the centre channel reaches this is shouted: mute every channel
+
+
+def loud_db() -> float:
+    """Shouted words echo in the other channels and stay audible there even when turned down, so a mute
+    whose centre channel peaks at or above this level (dBFS, loudest 0.3 s) silences every channel.
+    Measured on one film: the median word peaks at -26, the loudest quarter above -21.
+    CLEANFILTER_LOUD_DB overrides; a value of 0 or more switches the rule off."""
+    import os
+    try:
+        return float(os.environ.get("CLEANFILTER_LOUD_DB", LOUD_DB))
+    except ValueError:
+        return LOUD_DB
+
+
+def peak_db(x: np.ndarray, frame: int = int(RATE * 0.3)) -> float:
+    """Level of the loudest `frame` samples of a mono signal (dBFS)."""
+    if x.size == 0:
+        return -120.0
+    if x.size < frame:
+        return level_db(x)
+    k = x.size // frame
+    fr = x[:k * frame].reshape(k, frame).astype(np.float64)
+    return float(10 * np.log10(np.max(np.mean(fr ** 2, axis=1)) + 1e-12))
 
 
 def read_window(video: Path, stream: int, start: float, dur: float, channels: int) -> np.ndarray:
@@ -117,6 +141,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     marked: list[dict] = []
     windows: list[tuple[dict, np.ndarray, dict]] = []
     memo = memo if memo is not None else {}   # (start, end) -> why it needs the other channels, or None
+    loud = loud_db()
     for m in mutes:
         a, b = float(m["start"]), float(m["end"])
         if (round(a, 3), round(b, 3)) in memo:
@@ -128,8 +153,14 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
         windows.append((m, win, lv))
         if lv["others_db"] < SILENT_DB and lv["centre_db"] < SILENT_DB:
             continue
+        pk = peak_db(win[:, centre])
+        lv["centre_peak_db"] = round(pk, 1)
+        why = None
         if lv["ratio_db"] > threshold_db:
             why = f"level {lv['ratio_db']:+.0f} dB vs centre"
+        elif loud < 0 and pk >= loud:
+            why = f"loud word (centre peaks at {pk:.0f} dB)"
+        if why:
             marked.append({"start": a, "end": b, "why": why})
             memo[(round(a, 3), round(b, 3))] = why
     n_level = len(marked)
@@ -155,6 +186,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
             elif did_transcribe:
                 memo[key] = None
     n_level = sum(1 for x in marked if x["why"].startswith("level"))
+    n_loud = sum(1 for x in marked if x["why"].startswith("loud"))
     for k, why in memo.items():    # decisions made in an earlier round
         if why and not any(abs(x["start"] - k[0]) < 1e-6 and abs(x["end"] - k[1]) < 1e-6 for x in marked):
             marked.append({"start": k[0], "end": k[1], "why": why})
@@ -167,7 +199,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     ratios = [lv["ratio_db"] for _m, _w, lv in windows if lv["centre_db"] > SILENT_DB]
     stats = ({"median": round(float(np.median(ratios)), 1), "p90": round(float(np.percentile(ratios, 90)), 1),
               "max": round(float(max(ratios)), 1)} if ratios else {})
-    return {"others": marked, "segments": len(mutes), "level": n_level, "heard": n_heard, "forced": n_forced,
+    return {"others": marked, "segments": len(mutes), "level": n_level, "loud": n_loud, "heard": n_heard, "forced": n_forced,
             "transcribed": did_transcribe, "threshold_db": threshold_db, "ratio_db": stats,
             "windows": [dict(start=float(m["start"]), end=float(m["end"]), **lv,
                              others=any(abs(x["start"] - float(m["start"])) < 1e-6 for x in marked))

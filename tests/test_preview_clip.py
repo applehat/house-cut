@@ -97,7 +97,10 @@ class TestCleanClip(unittest.TestCase):
         self.assertEqual(v, "h264")
 
     def test_centre_mode_silences_the_dialogue_channel_only(self) -> None:
-        clean = _pcm(self._clip("cc.mp4", clean=1, mutes="3-4.5", mode="centre"))
+        from unittest import mock
+        # the pure mechanism: no turning down of the other channels, no shouted-word rule
+        with mock.patch.dict("os.environ", {"CLEANFILTER_DUCK_DB": "0", "CLEANFILTER_LOUD_DB": "0"}):
+            clean = _pcm(self._clip("cc.mp4", clean=1, mutes="3-4.5", mode="centre"))
         loud = _rms(clean, 0.2, 1.8)
         quiet = _rms(clean, 2.1, 3.4)
         self.assertLess(quiet, loud * 0.2)       # the dialogue channel is gone

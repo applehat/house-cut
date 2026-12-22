@@ -196,7 +196,7 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
         others[ai] = pl["others"]
         notes[ai] = {k: v for k, v in pl.items() if k not in ("others", "windows")}
         print(f"[centre] stream {ai}: {len(pl['others'])} of {len(mutes)} mutes also silence the "
-              f"other channels ({pl['level']} by level, {pl['heard']} heard there, "
+              f"other channels ({pl['level']} by level, {pl.get('loud', 0)} shouted, {pl['heard']} heard there, "
               f"{pl['forced']} set by hand)", file=log, flush=True)
     return others, notes
 
@@ -567,7 +567,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         vmap = "[vout]" if cuts else (f"[{vin}]" if blur else vin)
 
     if fc:
-        cmd += ["-filter_complex", ";".join(fc)]
+        cmd += media.filter_complex_args(";".join(fc))
     cmd += ["-map", vmap]
     if na:
         if a_out:
