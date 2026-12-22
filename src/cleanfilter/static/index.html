@@ -599,6 +599,31 @@
         </select>
       </div>
       <div class="field">
+        <label for="rnPicture">Picture</label>
+        <select id="rnPicture">
+          <option value="1080p-sdr">1080p SDR: small file (4K is scaled down, HDR becomes SDR)</option>
+          <option value="4k-sdr">4K kept, HDR becomes SDR</option>
+          <option value="4k-hdr">4K HDR kept, lower bitrate</option>
+          <option value="original">Original picture (copied untouched when possible)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rnSound">Sound (made after the mutes)</label>
+        <select id="rnSound">
+          <option value="5.1">5.1, one track</option>
+          <option value="stereo">Stereo, one track</option>
+          <option value="both">5.1 and stereo</option>
+          <option value="original">Original layout, every kept track</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="rnCuts">Cut scenes</label>
+        <select id="rnCuts">
+          <option value="blank">Black screen and silence (film keeps its length)</option>
+          <option value="splice">Remove the scene (fade or card; the film gets shorter)</option>
+        </select>
+      </div>
+      <div class="field">
         <label>Video Codec</label>
         <select id="rnCodec">
           <option value="auto" selected>Auto (match source)</option>
@@ -842,6 +867,9 @@ function openRenderModal(videoId) {
   if (sysInfo) {
     setOutputModes();
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
+    document.getElementById("rnPicture").value = sysInfo.picture_default || "1080p-sdr";
+    document.getElementById("rnSound").value = sysInfo.sound_default || "5.1";
+    document.getElementById("rnCuts").value = sysInfo.cuts_default || "blank";
   }
   document.getElementById("renderModal").classList.add("open");
 }
@@ -887,6 +915,9 @@ async function submitRender() {
     codec: document.getElementById("rnCodec").value,
     blur_method: document.getElementById("rnBlur").value,
     output_mode: document.getElementById("rnOutputMode").value,
+    picture: document.getElementById("rnPicture").value || null,
+    sound: document.getElementById("rnSound").value || null,
+    cuts: document.getElementById("rnCuts").value || null,
     overwrite: document.getElementById("rnOverwrite").checked,
     plex_scan: document.getElementById("rnPlex").checked,
     keep_other_audio: document.getElementById("rnKeepAudio").checked,

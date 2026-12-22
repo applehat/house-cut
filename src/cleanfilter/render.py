@@ -113,6 +113,105 @@ def _audio_encoder(codec: str | None, container: str, j: int | None = None, chan
     return [f"-c:a{sfx}", "aac", f"-b:a{sfx}", f"{max(256, 48 * int(channels or 2))}k"]
 
 
+PICTURES = ("original", "1080p-sdr", "4k-sdr", "4k-hdr")
+SOUNDS = ("original", "5.1", "stereo", "both")
+HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
+# HDR -> SDR on the CPU (zscale + tonemap), after any downscale so it runs on the small picture
+TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+           "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+PICTURE_QUALITY = {"1080p-sdr": 22, "4k-sdr": 22, "4k-hdr": 24}
+
+
+def default_picture() -> str:
+    v = (os.environ.get("CLEANFILTER_PICTURE") or "1080p-sdr").strip().lower()
+    return v if v in PICTURES else "1080p-sdr"
+
+
+def default_sound() -> str:
+    v = (os.environ.get("CLEANFILTER_SOUND") or "5.1").strip().lower()
+    return v if v in SOUNDS else "5.1"
+
+
+def picture_plan(vs: dict, picture: str) -> dict:
+    """What the picture profile does to this video stream: {"filters": [...], "tags": [...], "reencode": bool,
+    "quality": int | None, "note": str}. A source that already fits the profile is left alone (copied when
+    nothing else touches the picture)."""
+    w, h = int(vs.get("width") or 0), int(vs.get("height") or 0)
+    hdr = (vs.get("color_transfer") or "") in HDR_TRANSFERS
+    plan = {"filters": [], "tags": [], "reencode": False, "quality": None, "note": "as the source"}
+    if picture not in PICTURES or picture == "original" or not w or not h:
+        return plan
+    small = picture == "1080p-sdr" and (w > 1920 or h > 1080)
+    sdr = picture in ("1080p-sdr", "4k-sdr") and hdr
+    if small:
+        if w * 1080 >= h * 1920:    # as wide as 16:9 or wider: the width decides
+            tw, th = 1920, max(2, int(round(h * 1920 / w / 2)) * 2)
+        else:
+            th, tw = 1080, max(2, int(round(w * 1080 / h / 2)) * 2)
+        plan["filters"].append(f"zscale=w={tw}:h={th}:f=bicubic" if sdr else f"scale={tw}:{th}:flags=bicubic")
+    if sdr:
+        plan["filters"].append(TONEMAP)
+        plan["tags"] = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+    if small or sdr or (picture == "4k-hdr" and (w > 1920 or h > 1080)):
+        plan["reencode"] = True
+        plan["quality"] = PICTURE_QUALITY[picture]
+        plan["note"] = {"1080p-sdr": "1080p" if not sdr else "1080p SDR", "4k-sdr": "SDR", "4k-hdr": "lower bitrate"}[picture]
+    return plan
+
+
+def _with_quality(args: list[str], q: int | None) -> list[str]:
+    """Encoder arguments with the constant-quality value replaced (-cq, -crf, -global_quality or -qp)."""
+    if q is None:
+        return list(args)
+    out = list(args)
+    for i, a in enumerate(out[:-1]):
+        if a in ("-cq", "-crf", "-global_quality", "-qp"):
+            out[i + 1] = str(q)
+    return out
+
+
+def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: str, container: str,
+                  tag: str) -> tuple[list[str], list[dict]]:
+    """The output audio streams of one kept track for a sound profile. label: the filter label of the track
+    after mutes (None = untouched so far). Returns (filter statements, [{"map", "codec": [name, bitrate|None]}]).
+    The downmix happens here, after the mutes, so mutes are made on the full surround track."""
+    ch = int(st.get("channels") or 2)
+    codec = st.get("codec_name")
+    want = {"5.1": ["5.1"], "stereo": ["stereo"], "both": ["5.1", "stereo"]}.get(sound, [])
+    if ch <= 2:
+        want = ["as-is"]
+    elif ch <= 6:
+        want = ["as-is" if x == "5.1" else x for x in want]
+    want = list(dict.fromkeys(want))
+    stmts: list[str] = []
+    outs: list[dict] = []
+    src = label or src_ref
+    need_filter = [x for x in want if x != "as-is"]
+    taps = [src]
+    uses = len(want) if (label or need_filter) else 0
+    if label and len(want) > 1 or (not label and len(need_filter) > 1):
+        n = len(want) if label else len(need_filter)
+        taps = [f"[{tag}t{k}]" for k in range(n)]
+        stmts.append(f"{src}asplit={n}" + "".join(taps))
+    k = 0
+    for x in want:
+        if x == "as-is":
+            if label:   # already re-encoded because of mutes: keep its layout
+                enc = (["ac3", "640k"] if ch > 2 and container != ".mp4" else ["aac", f"{max(192, 64 * ch)}k"])
+                outs.append({"map": taps[k], "codec": enc})
+                k += 1
+            else:
+                outs.append({"map": src_ref.strip("[]"), "codec": ["copy", None]})
+            continue
+        lab = f"[{tag}o{len(outs)}]"
+        tap = taps[k] if len(taps) > 1 else src
+        k += 1
+        stmts.append(f"{tap}aformat=channel_layouts={x}{lab}")
+        outs.append({"map": lab, "codec": ["ac3", "640k"] if x == "5.1" and container != ".mp4"
+                     else ["aac", "384k" if x == "5.1" else "192k"]})
+    return stmts, outs
+
+
 def _mute_expr(mutes: list[dict]) -> str:
     return "+".join(f"between(t,{s['start']:.3f},{s['end']:.3f})" for s in mutes)
 
@@ -372,7 +471,8 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
           blur_plan: BlurPlan | None = None, blur_method: str = "gaussian", blur_strength: float = 1.0,
           blur_margin: float = 0.15, mute_mode: str = "all",
           others: dict[int, list[dict]] | None = None, audio_streams: list[int] | None = None,
-          audio_langs: dict[int, str | None] | None = None) -> tuple[list[str], dict, dict]:
+          audio_langs: dict[int, str | None] | None = None, blanks: list[dict] | None = None,
+          picture: str = "original", sound: str = "original") -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
 
     cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
@@ -406,6 +506,9 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         oexprs[ai] = _mute_expr(others[sel[ai]]) if others and others.get(sel[ai]) else None
     notes: dict = {}
     pipe: dict = {}
+    blanks = [dict(b) for b in (blanks or [])]
+    pic = picture_plan(vs, picture)
+    reencode_video = bool(cuts or blur or blanks or pic["reencode"])
 
     cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-stats", "-y"]
     fc: list[str] = []
@@ -436,10 +539,12 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         pipe = {"width": w, "height": h, "fps": fps, "mask_w": mw, "mask_h": mh, "start": start, "dur": dur}
         notes["video"] = f"re-encode (region blur{', cuts' if cuts else ''}) with {enc['encoder']}"
     else:
-        cmd += encoders.input_args(enc) if cuts else []
+        cmd += encoders.input_args(enc) if reencode_video else []
         cmd += ["-i", str(video)]
         vin, ain = "0:v:0", "0"
-        notes["video"] = f"re-encode (frame-accurate cuts) with {enc['encoder']}" if cuts else "copy"
+        why = [x for x in ("frame-accurate cuts" if cuts else "", "blanked scenes" if blanks else "",
+                           pic["note"] if pic["reencode"] else "") if x]
+        notes["video"] = f"re-encode ({', '.join(why)}) with {enc['encoder']}" if reencode_video else "copy"
 
     sine_idx = None
     if bleep and mute_needed:
@@ -494,7 +599,9 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
                 vlabels.append(f"[c{ci}]")
                 ci += 1
         if len(vlabels) > 1:
-            fc.append("".join(vlabels) + f"concat=n={len(vlabels)}:v=1:a=0[vout]")
+            # fps: the joined stream carries no frame rate, and an encoder without one starves the
+            # picture (a 4K film came out at 1.3 Mbit/s)
+            fc.append("".join(vlabels) + f"concat=n={len(vlabels)}:v=1:a=0,fps={fps}[vout]")
         else:
             fc.append(f"{vlabels[0]}null[vout]")
         # ---- audio, per stream: trim (reaching XFADE/2 into the cut at plain joins), mutes on
@@ -576,18 +683,52 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         a_out = outs
         notes["bleep"] = True
 
-    reencode_video = bool(cuts or blur)
-    if reencode_video and enc["pre_filters"]:
+    # ---- the picture after cuts and blur: blanked scenes, the picture profile, the encoder's own filters
+    post: list[str] = []
+    if blanks:
+        bl = cutplan.map_ranges(blanks, cuts) if cuts else blanks
+        en = "+".join(f"between(t,{float(b['start']):.3f},{float(b['end']):.3f})" for b in bl)
+        if en:
+            post.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{en}'")
+            font = card_font()
+            if font:
+                tf = (card_dir or Path(tempfile.gettempdir())) / "blank.txt"
+                tf.write_text("Scene removed", encoding="utf-8")
+                post.append(f"drawtext=fontfile={_esc_path(font)}:textfile={_esc_path(tf)}:expansion=none:"
+                            f"fontsize=h/26:fontcolor={card_text_colour(vs.get('color_transfer'))}:"
+                            f"x=(w-text_w)/2:y=(h-text_h)/2:enable='{en}'")
+        notes["blanked"] = [(round(float(b["start"]), 3), round(float(b["end"]), 3)) for b in blanks]
+    if reencode_video:
+        post += pic["filters"] + list(enc["pre_filters"])
+    if post:
         src = "[vout]" if cuts else f"[{vin}]"
-        fc.append(src + ",".join(enc["pre_filters"]) + "[vhw]")
-        vmap = "[vhw]"
+        fc.append(src + ",".join(post) + "[vfin]")
+        vmap = "[vfin]"
     else:
         vmap = "[vout]" if cuts else (f"[{vin}]" if blur else vin)
+    notes["picture"] = picture
+
+    # ---- sound profile: downmix after the mutes, one or two output tracks per kept track
+    aouts: list[dict] | None = None
+    if sound in SOUNDS and sound != "original" and na:
+        aouts = []
+        for ai in range(na):
+            stmts, outs = sound_outputs(sel[ai], a_out[ai] if a_out else None, f"[{ain}:a:{sel[ai]}]", astreams[ai],
+                                        sound, container, f"sp{ai}")
+            fc.extend(stmts)
+            for o in outs:
+                aouts.append({**o, "track": sel[ai]})
+        notes["sound"] = sound
+        if any(o["codec"][0] != "copy" for o in aouts):
+            notes["audio"] = "re-encode" + (" (mutes)" if mute_needed and not cuts else "")
 
     if fc:
         cmd += media.filter_complex_args(";".join(fc))
     cmd += ["-map", vmap]
-    if na:
+    if na and aouts is not None:
+        for o in aouts:
+            cmd += ["-map", o["map"]]
+    elif na:
         if a_out:
             for lab in a_out:
                 cmd += ["-map", lab]
@@ -595,19 +736,22 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
             for i in sel:
                 cmd += ["-map", f"{ain}:a:{i}"]
     cmd += ["-map_metadata", f"{ain}"]
-    for j, i in enumerate(sel):
+    out_tracks = [o["track"] for o in aouts] if aouts is not None else list(sel)
+    for j, i in enumerate(out_tracks):
         lang = media.iso639_2((audio_langs or {}).get(i))
         if lang:
             cmd += [f"-metadata:s:a:{j}", f"language={lang}"]
         cmd += [f"-disposition:a:{j}", "default" if j == 0 else "0"]
     if reencode_video:
-        cmd += ["-c:v", enc["encoder"], *enc["args"]]
-        if cuts:
-            cmd += ["-map_chapters", "-1"]
+        cmd += ["-c:v", enc["encoder"], *_with_quality(enc["args"], pic["quality"]), *pic["tags"]]
+        cmd += ["-map_chapters", "-1" if cuts else ain]
     else:
         cmd += ["-c:v", "copy"]
         cmd += ["-map_chapters", ain]
-    if na and a_out:
+    if na and aouts is not None:
+        for j, o in enumerate(aouts):
+            cmd += [f"-c:a:{j}", o["codec"][0]] + ([f"-b:a:{j}", o["codec"][1]] if o["codec"][1] else [])
+    elif na and a_out:
         for j, st_ in enumerate(astreams):
             cmd += _audio_encoder(st_.get("codec_name"), container, j, int(st_.get("channels") or 2))
     elif na:
@@ -643,9 +787,20 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            hard_cuts: bool = False, snap: bool = True,
            subtitle_style: str | None = None, substitutions: str | None = None,
            mute_mode: str | None = None, centre_threshold_db: float = -12.0,
-           keep_other_audio: bool = False, log=sys.stderr) -> dict:
+           keep_other_audio: bool = False, picture: str = "original", sound: str = "original",
+           cuts_default: str = "splice", log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
-    snap=False: keep cut edges exactly where the review put them (fades and cards still apply)."""
+    snap=False: keep cut edges exactly where the review put them (fades and cards still apply).
+
+    A cut whose treatment is "blank" does not shorten the film: the picture goes black and every channel
+    is silent over it, so nothing is spliced. cuts_default: what a cut without a treatment gets, "blank"
+    (the app's default) or "splice" (fade to a card or a gentle cut, as cutplan decides).
+    picture: "original" (copy when nothing touches the picture), "1080p-sdr", "4k-sdr", "4k-hdr".
+    sound: "original", "5.1", "stereo" or "both"; the downmix is made after the mutes."""
+    if picture not in PICTURES:
+        raise SystemExit(f"Unknown picture profile {picture!r}; choose from {', '.join(PICTURES)}")
+    if sound not in SOUNDS:
+        raise SystemExit(f"Unknown sound profile {sound!r}; choose from {', '.join(SOUNDS)}")
     video = Path(video)
     from . import review as review_mod
     from .segments import read_json
@@ -675,8 +830,15 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             raise SystemExit("Refusing to render from an EDL without review approval; pass the approved "
                              "review JSON, or pass --force.")
         segs = load_segments(edl)
-    mutes = merge([dict(s) for s in segs if s["action"] == "mute"], gap=0.0)
-    forced_all = forced_spans(segs)
+    # cuts that blank the picture instead of shortening the film: muted on every channel, black on screen
+    blank_segs = [s for s in segs if s["action"] == "skip" and not hard_cuts
+                  and (s.get("treatment") == "blank"
+                       or (cuts_default == "blank" and s.get("treatment") not in cutplan.TREATMENTS))]
+    blanks = merge([{"start": float(s["start"]), "end": float(s["end"]), "action": "skip"} for s in blank_segs], gap=0.0)
+    segs = [s for s in segs if not any(s is b for b in blank_segs)]
+    mutes = merge([dict(s) for s in segs if s["action"] == "mute"]
+                  + [{"start": b["start"], "end": b["end"], "action": "mute"} for b in blanks], gap=0.0)
+    forced_all = forced_spans(segs) + [{"start": b["start"], "end": b["end"]} for b in blanks]
     mute_mode = (mute_mode or ((doc or {}).get("audio") or {}).get("mute_mode") or DEFAULT_MUTE_MODE).lower()
     if mute_mode not in ("all", "centre"):
         raise SystemExit("mute mode must be 'all' or 'centre'")
@@ -694,7 +856,11 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
     audio_plan = media.plan_audio_tracks(video, analysed_lang, keep_other_audio, log) \
         if any(s_["codec_type"] == "audio" for s_ in info["streams"]) else {"keep": [], "dropped": [], "tracks": []}
     vcodec = next(s["codec_name"] for s in info["streams"] if s["codec_type"] == "video")
-    enc = encoders.choose(vcodec, encoder, out_codec) if (skips or blurs) else {"encoder": "copy", "hw": False, "pre_filters": []}
+    vs_main = next(s for s in info["streams"] if s["codec_type"] == "video" and not s.get("disposition", {}).get("attached_pic"))
+    enc = (encoders.choose(vcodec, encoder, out_codec) if (skips or blurs or blanks or picture_plan(vs_main, picture)["reencode"])
+           else {"encoder": "copy", "hw": False, "pre_filters": []})
+    if sound != "original" and not keep_other_audio and audio_plan["keep"]:
+        audio_plan = {**audio_plan, "keep": audio_plan["keep"][:1]}   # one clean track; the same-language duplicates go
 
     # ---- plan the cuts: snap edges to shot boundaries / dialogue gaps, treatments, frame grid
     sub_sources = sub_skipped = None
@@ -743,7 +909,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                                  blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
                                  blur_margin=blur_margin, mute_mode=mute_mode, others=others,
                                  audio_streams=audio_plan["keep"],
-                                 audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]})
+                                 audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]},
+                                 blanks=blanks, picture=picture, sound=sound)
         notes["audio_tracks"] = {"kept": audio_plan["keep"], "dropped": audio_plan["dropped"],
                                  "languages": {str(t["index"]): t["language"] for t in audio_plan["tracks"]}}
         if centre_notes:
@@ -783,7 +950,10 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             # subtitle words are cleaned. Retiming comes after, with the cuts as removed ranges plus
             # the card time inserted at each (bridge cards add time back).
             sub_segs = doc.get("segments", []) if doc is not None else segs
-            sources, skipped_subs = subs_mod.process_sources(video, cutplan.retime_cuts(cuts), wl, mask_subs,
+            # a blanked scene loses its subtitles but not its time
+            removed = sorted(cutplan.retime_cuts(cuts) + [{"start": b["start"], "end": b["end"], "insert": b["end"] - b["start"]}
+                                                           for b in blanks], key=lambda c: c["start"])
+            sources, skipped_subs = subs_mod.process_sources(video, removed, wl, mask_subs,
                                                              segments=sub_segs, style=style, subs_map=smap,
                                                              sources=(sub_sources, sub_skipped))
             for i, src in enumerate(sources):
@@ -855,6 +1025,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         el = time.time() - t0
 
     return {"review_status": review_status, "output": str(out), "mutes": len(mutes), "skips": len(skips), "blurs": len(blurs),
+            "blanks": len(blanks), "picture": picture, "sound": sound,
             "encoder": enc["encoder"], "elapsed_s": round(el, 2), "main_pass_s": round(t_main, 2),
             "notes": notes, "command": pretty, "subtitles": sub_report, "cuts": plan_info.get("cuts", []),
             "subtitles_skipped": skipped_subs, "sidecars": sidecar_paths,

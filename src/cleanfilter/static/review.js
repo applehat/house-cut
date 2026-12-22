@@ -29,8 +29,13 @@ const RV_ICON_CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/>
 
 /* cut treatment (see cutplan.py): bridge = fade to a short card, plain = gentle cut, obscure = reserved */
 const RV_BRIDGE_MIN_S = 5;
-function rvDefaultTreatment(s) { return s.category === "sex scene" || (s.end - s.start) >= RV_BRIDGE_MIN_S ? "bridge" : "plain"; }
-function rvTreatment(s) { return s.treatment === "bridge" || s.treatment === "plain" || s.treatment === "obscure" ? s.treatment : rvDefaultTreatment(s); }
+// A cut without its own setting follows the Render dialog's "Cut scenes" choice; the server default is a
+// black screen with silence, which keeps the film's length (nothing is spliced).
+function rvDefaultTreatment(s) {
+  if (typeof sysInfo === "undefined" || !sysInfo || sysInfo.cuts_default !== "splice") return "blank";
+  return s.category === "sex scene" || (s.end - s.start) >= RV_BRIDGE_MIN_S ? "bridge" : "plain";
+}
+function rvTreatment(s) { return ["bridge", "plain", "obscure", "blank"].indexOf(s.treatment) !== -1 ? s.treatment : rvDefaultTreatment(s); }
 function rvSkipped(sec) { const t = Math.max(1, Math.round(sec)); const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60; return h ? h + ":" + String(m).padStart(2, "0") + ":" + String(x).padStart(2, "0") : m + ":" + String(x).padStart(2, "0"); }
 
 function rvLoad(key, dflt) { try { const v = localStorage.getItem(key); return v == null ? dflt : v; } catch (e) { return dflt; } }
@@ -1305,8 +1310,8 @@ function rvCardHtml(s) {
   const t = rvTreatment(s), dflt = rvDefaultTreatment(s);
   const opt = function(v, label) { return '<option value="' + v + '"' + (t === v ? " selected" : "") + ">" + label + (v === dflt ? " (default)" : "") + "</option>"; };
   let h = '<div class="rv-card"><div class="rv-p-row"><label class="rv-cl" for="pTreat">In the clean edition</label>' +
-    '<select id="pTreat">' + opt("bridge", "Fade to a card") + opt("plain", "Gentle cut, no card") + "</select></div>";
-  if (t !== "plain") {
+    '<select id="pTreat">' + opt("blank", "Black screen and silence, same length") + opt("bridge", "Remove it: fade to a card") + opt("plain", "Remove it: gentle cut, no card") + "</select></div>";
+  if (t !== "plain" && t !== "blank") {
     h += '<div class="rv-card-prev"><b>Skipped ' + rvSkipped(s.end - s.start) + "</b></div>" +
       '<textarea id="pCard" rows="2" maxlength="220" placeholder="Scene removed.">' + esc(s.card_text || "") + "</textarea>" +
       '<div class="rv-p-row"><span class="subtext" style="margin:0;flex:1 1 180px;" id="pCardNote">' +

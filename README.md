@@ -728,6 +728,19 @@ something it misses. The thresholds were tuned on a single film, so treat the de
 experimental and always check its segments in review.
 
 **Render.**
+* **Picture** (`--picture`, *Picture* in the Render dialog, default `$CLEANFILTER_PICTURE` or `1080p-sdr`):
+  `1080p-sdr` scales a larger picture down to 1080p and converts HDR to SDR (a 56 GB 4K HDR remux comes out
+  at roughly 4 GB; measured on a 100 s excerpt), `4k-sdr` only converts HDR to SDR, `4k-hdr` only lowers the
+  bitrate, `original` leaves the picture alone. A source that already fits the profile is copied untouched
+  unless a blur, a blanked scene or a spliced cut has to change it.
+* **Sound** (`--sound`, default `$CLEANFILTER_SOUND` or `5.1`): the mutes are made on the full surround
+  track, then it is mixed down: `5.1` (one AC-3 640 kbit/s track; a 5.1 or stereo source stays as it is),
+  `stereo`, `both`, or `original` (every kept track in its own layout). With a profile other than
+  `original` the clean edition has one track per language kept, not the duplicates in other formats.
+* **Cut scenes** (`--cuts`, default `$CLEANFILTER_CUTS` or `blank`): a cut without its own setting goes
+  **black and silent for its length** ("Scene removed" on screen), so nothing is spliced and the film keeps
+  its length; `splice` removes the scene instead (gentle cut or bridge card, below). Each cut can choose
+  its own in the review.
 * mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
   (or a bleep mixed in). With the default `--mute-mode centre`, surround tracks are split into channels
   (`channelsplit`), the centre gets the mute filter, the other channels are silenced over the spans the plan marks, and the channels are joined again.

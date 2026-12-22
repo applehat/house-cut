@@ -396,6 +396,9 @@ class RenderRequest(BaseModel):
     mute_mode: str | None = None  # None = the film's setting (review), else "all" / "centre"
     output_mode: str | None = None  # "same-folder" | "separate-dir" | "clean-library"
     keep_other_audio: bool = False  # keep soundtrack tracks in other languages (default: main track + aligned same-language tracks)
+    picture: str | None = None  # original | 1080p-sdr | 4k-sdr | 4k-hdr (None = the server default)
+    sound: str | None = None  # original | 5.1 | stereo | both (None = the server default)
+    cuts: str | None = None  # blank | splice: what a cut without its own setting does
     overwrite: bool = True
     plex_scan: bool = True
 
@@ -538,6 +541,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "summary_model": _summary_status(),
             "subtitle_styles": list(subclean.STYLES),
             "subtitle_style_default": subclean.default_style(),
+            "picture_default": render_mod.default_picture(), "sound_default": render_mod.default_sound(),
+            "cuts_default": (os.environ.get("CLEANFILTER_CUTS") or "blank").strip().lower(),
         }
 
     # ---- bridge-card summaries (local model; weights downloaded on first use in the background)
@@ -1257,6 +1262,12 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd += ["--out-dir", str(out_dir_path)]
         if body.keep_other_audio:
             cmd.append("--keep-other-audio")
+        for flag, val, ok in (("--picture", body.picture, render_mod.PICTURES), ("--sound", body.sound, render_mod.SOUNDS),
+                              ("--cuts", body.cuts, ("blank", "splice"))):
+            if val:
+                if val not in ok:
+                    raise HTTPException(status_code=400, detail=f"Invalid {flag[2:]}: {val!r}")
+                cmd += [flag, val]
         if body.bleep:
             cmd.append("--bleep")
         if body.overwrite:

@@ -470,6 +470,7 @@ def cmd_verify(a) -> int:
 
 
 def cmd_render(a) -> int:
+    from . import render as render_mod
     from .render import render
     video = Path(a.video)
     edl = a.edl
@@ -490,13 +491,16 @@ def cmd_render(a) -> int:
                  tiers=None if (a.tiers or "default").strip().lower() == "default" else _tiers(a.tiers),
                  force_unapproved=a.force, subtitle_style=a.subtitle_style, substitutions=a.substitutions,
                  hard_cuts=a.hard_cuts, snap=not a.no_snap, mute_mode=a.mute_mode,
-                 centre_threshold_db=a.centre_threshold, keep_other_audio=a.keep_other_audio)
+                 centre_threshold_db=a.centre_threshold, keep_other_audio=a.keep_other_audio,
+                 picture=a.picture or render_mod.default_picture(), sound=a.sound or render_mod.default_sound(),
+                 cuts_default=a.cuts or (os.environ.get("CLEANFILTER_CUTS") or "blank").strip().lower())
     if a.dry_run:
         print(res["command"])
         _print({k: v for k, v in res.items() if k != "command"})
         return 0
     print(f"[render] -> {res['output']}  ({res['elapsed_s']}s, video: {res['notes'].get('video')}, "
-          f"mutes={res['mutes']} cuts={res['skips']} blurs={res['blurs']})", file=sys.stderr)
+          f"mutes={res['mutes']} cuts={res['skips']} blanked={res.get('blanks', 0)} blurs={res['blurs']}, "
+          f"picture: {res.get('picture')}, sound: {res.get('sound')})", file=sys.stderr)
     for s in res["subtitles"]:
         print(f"  subs {s['origin']}: {s.get('input_cues', 0)} cues, dropped {s.get('dropped_in_cut', 0)}, "
               f"clipped {s.get('clipped', 0)}, cleaned {s.get('masked_words', 0)} words ({s.get('style', '-')}), "
@@ -826,6 +830,17 @@ def build_parser() -> argparse.ArgumentParser:
                         "mutes for words nobody listed, up to --verify-rounds rounds; new segments are "
                         "marked source=verify")
     q.add_argument("--verify-rounds", type=int, default=3)
+    q.add_argument("--picture", choices=["original", "1080p-sdr", "4k-sdr", "4k-hdr"], default=None,
+                   help="picture of the clean edition: 1080p-sdr (default; scaled down and HDR converted to SDR, "
+                        "small files), 4k-sdr, 4k-hdr (lower bitrate only) or original (untouched when nothing "
+                        "has to change it). A source that already fits is copied. $CLEANFILTER_PICTURE sets the default")
+    q.add_argument("--sound", choices=["original", "5.1", "stereo", "both"], default=None,
+                   help="sound of the clean edition, made after the mutes: 5.1 (default; one track, AC-3), stereo, "
+                        "both, or original (every kept track in its own layout). $CLEANFILTER_SOUND sets the default")
+    q.add_argument("--cuts", choices=["blank", "splice"], default=None,
+                   help="what a cut without its own setting does: blank (default; black screen and silence, the "
+                        "film keeps its length) or splice (the scene is removed, with a fade or a card). "
+                        "$CLEANFILTER_CUTS sets the default")
     q.add_argument("--keep-other-audio", action="store_true",
                    help="keep every audio track of the source. By default the clean edition keeps the main "
                         "track (first, default) and tracks in the same language that line up with it, and drops "
