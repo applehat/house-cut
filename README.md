@@ -59,11 +59,31 @@ after about 16 minutes of analysis. What follows is what that run and the tests 
 - The mute repair hears slightly different things on each run.
 - The Plex scan after a render refreshes every library, not only the clean one.
 - Whether the subtitles written to the clean copy are corrected for a drifting subtitle file is unchecked.
-- No screenshots in this README yet.
 
 ## Screenshots
 
-<!-- Screenshots: real screenshots of the live web UI (library, review, jobs) will be added here. -->
+The film shown is *Night of the Living Dead* (1968), which is in the public domain, analysed by the app
+with its default settings and no language model.
+
+**Review**: the list of what was found, what each subtitle will read, and mute or keep. The player plays the
+clean version, or the original to compare.
+
+<img src="assets/screenshots/review.png" alt="Review page: the film paused on a muted line, the timeline with the mute marked, and a list of seven language items each with its line, its cleaned subtitle and mute or keep buttons" width="100%">
+
+<table>
+<tr>
+<td width="34%" valign="top"><b>The same review on a phone</b><br><br>
+<img src="assets/screenshots/review-phone.png" alt="Review page on a phone: small player on top, filter chips, then the list of lines with mute and keep buttons" width="100%"></td>
+<td valign="top"><b>Library</b>: what has been analysed and what is waiting for review<br><br>
+<img src="assets/screenshots/library.png" alt="Library page listing three films with their review status and number of segments" width="100%"><br><br>
+<b>Jobs</b>: one at a time, with progress<br><br>
+<img src="assets/screenshots/jobs.png" alt="Jobs page with one finished analysis and one running" width="100%"><br><br>
+<b>Render</b>: picture, sound and how cut scenes look<br><br>
+<img src="assets/screenshots/render.png" alt="Render dialog with output, encoder, picture, sound, cut scene and codec choices" width="100%"></td>
+</tr>
+</table>
+
+<sub>Also in the library: <i>Sintel</i> and <i>Tears of Steel</i>, (CC) Blender Foundation, durian.blender.org and mango.blender.org, CC BY 3.0.</sub>
 
 ## Workflow (review-first)
 

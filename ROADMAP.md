@@ -50,7 +50,7 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
    has no replacement for "Christ". Reasoning tokens are most of the cost; try a non-reasoning model.
 10. **Settings in the UI** for the picture, sound and cut defaults (today: Render dialog per render, or
     environment variables).
-11. **Nudity** (parked, see below), **README screenshots**, nudity tiers (deferred).
+11. **Nudity** (parked, see below), nudity tiers (deferred).
 12. **Housekeeping for the owner:** rotate the Unraid API key that was pasted in a chat; delete the stray
     empty review file in `\\tower\Media\TV Series\Bluey` (the share was read-only for the tools then).
 
@@ -158,7 +158,6 @@ Numbers in `docs/multipass-report.md` ("Close pass").
 - Phone layout: card library, stacked review and jobs, bottom-sheet dialogs, deep links (`#review/<id>`, `#jobs`). `tests/test_static_ui.py` guards it.
 - New endpoints: `GET /api/reviews/pending`, `GET /api/media/{id}/info` (ffprobe codec check and whether the browser can play the original), `GET /api/media/{id}/frame` (JPEG at time `t`, optionally with a segment's boxes drawn), `GET /static/{name}`.
 - `scripts/dev_server.py` runs the app on a synthetic library under `.dev/` for UI work.
-- Still open from this step: screenshots for the README (step "README screenshots" below).
 
 ### 3. Nudity tiers, crude-sentence filter, clean subtitles (crude-sentence filter and clean subtitles done; nudity tiers deferred)
 - **Nudity tiers** (not started, deferred) (from NudeNet covered/exposed classes; defaults adjustable per movie):
@@ -227,8 +226,8 @@ Numbers in `docs/multipass-report.md` ("Close pass").
 - Also: pending-review cards show kinds ("Language 239 · Nudity 50 · Sex scenes 2") instead of mixed tier keys; nudity labels read "Female breast exposed"; rows with a thumbnail no longer squeeze the label to a few letters on desktop; action buttons fill the row.
 - Checks: `tests/test_static_ui.py` (count = rows for every chip on a synthetic review, tiers only for Language, no "unconfirmed" text, no full-screen viewer) and `scripts/review_ui_check.js` (Playwright, 390x844 and 1440x900, on a real review).
 
-### 5. README screenshots
-- Capture real screenshots from tower (library, jobs with progress, review screen) and add a short usage walkthrough to the README.
+### 5. README screenshots (done)
+- `assets/screenshots/`, taken from the app on a public-domain film (*Night of the Living Dead*, 1968) and two Blender open films.
 
 ## Detection work (done)
 - **Nudity confirmation.** Each NudeNet hit is re-sampled at 12 fps around it and counts only if the same class appears in at least 5 consecutive dense frames with a consistent box (2 missed frames tolerated). Failures stay in the review as unconfirmed `keep` segments. Per-class thresholds (default `MALE_GENITALIA_EXPOSED=0.55`), blur boxes grown by 25 %, letterbox bars cropped before inference. Tests: `tests/test_nudity_confirm.py`.
@@ -286,7 +285,7 @@ The owner stopped nudity work here to finish the language pass first; the film b
 3. Auto-analysis by age rating (built, see below).
 4. Running natively on a Windows GPU (done, see "Native Windows GPU analysis" under Environment).
 5. Nudity tiers (deferred).
-6. README screenshots.
+6. README screenshots (done).
 
 ## Automatic analysis by age rating (built)
 - `ratings.py`: US film and TV scales, parsing (other countries -> unknown), Plex lookup (`/library/sections/{key}/all?type=1|2|4`, matched to files by path suffix, cached in `ratings-cache.json`), `.nfo` fallback.
