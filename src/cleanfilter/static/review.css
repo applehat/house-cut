@@ -193,6 +193,13 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
 .rv-l1 { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 .rv-t { font-variant-numeric: tabular-nums; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .rv-lbl { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.rv-rline { font-size: 12px; color: var(--muted); margin-top: 1px; overflow-wrap: anywhere; }
+.rv-rsub, .rv-rsugg { font-size: 12.5px; margin-top: 2px; overflow-wrap: anywhere; line-height: 1.35; }
+.rv-rsub-k { color: var(--muted); font-size: 11px; }
+.rv-rsub b { color: var(--blue); font-weight: 600; }
+.rv-rsugg-t { color: var(--green); }
+.rv-rsugg button { padding: 1px 10px; min-height: 24px; margin-left: 4px; vertical-align: baseline; }
+.rv-panel.rv-inline { margin: 0; border-radius: 0; border-left: 3px solid var(--accent); border-right: none; background: rgba(229, 160, 13, 0.05); }
 .rv-l2 { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 2px; font-size: 11px; color: var(--muted); }
 .rv-l2 .pill { padding: 0 7px; font-size: 11px; }
 .rv-chk { grid-area: chk; width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
@@ -269,6 +276,41 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
   .rv-bulk-body button { min-height: 38px; }
   .rv-undo { bottom: calc(12px + env(safe-area-inset-bottom)); left: 12px; right: 12px; transform: none; justify-content: space-between; max-width: none; }
   .rv-undo button { min-height: 40px; }
+}
+
+/* The owner accepts the suggestions and spot-checks the result: no one-by-one review queue, no
+   "reviewed" ticks (the code behind them stays; they are just not shown). */
+.rv-queue, .rv-row .rv-chk, #rvUnrevChip { display: none !important; }
+
+/* ---- phones: the list is the page. A short pinned player, then one compact row per item with the line,
+   what its subtitle will read and the mute / keep switch; the details open under the row that is tapped. ---- */
+@media (max-width: 760px) {
+  .rv-queue, .rv-strip { display: none !important; }
+  .rv-stage { max-height: 20vh; }
+  .rv-ov { height: 20px; }
+  .rv-transport .rv-lead:first-of-type { display: none; }
+  .rv-row, .rv-row:not(.has-thumb) { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "info acts"; align-items: start; gap: 6px 10px; padding: 9px 10px; }
+  .rv-row.has-thumb { grid-template-columns: 96px minmax(0, 1fr); grid-template-areas: "thumb info" "acts acts"; }
+  .rv-row .rv-chk { display: none; }
+  .rv-row .rv-acts { min-width: 112px; align-self: start; }
+  .rv-row.has-thumb .rv-acts, .rv-row .rv-acts:has(button:nth-child(3)) { min-width: 0; grid-column: 1 / -1; }
+  .rv-row:has(.rv-acts button:nth-child(3)) { grid-template-areas: "info info" "acts acts"; }
+  .rv-row .rv-acts button { min-height: 38px; font-size: 13px; padding: 6px 2px; }
+  .rv-l1 { align-items: baseline; }
+  .rv-lbl { white-space: normal; overflow: visible; overflow-wrap: anywhere; font-size: 14px; line-height: 1.3; }
+  .rv-t { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .rv-meta { display: none; }
+  .rv-row .rv-why { display: none; }
+  .rv-rsub, .rv-rsugg { font-size: 13px; }
+  .rv-rsugg button { min-height: 30px; padding: 2px 12px; }
+  .rv-panel.rv-inline { padding: 10px 10px 12px; gap: 8px; }
+  .rv-panel.rv-inline .rv-p-title, .rv-panel.rv-inline .rv-acts, .rv-panel.rv-inline > .rv-subnote, .rv-panel.rv-inline > .subtext:last-child { display: none; }
+  #rvSuggAll { min-height: 38px; }
+  .rv-filter-row { flex-wrap: wrap; gap: 6px; }
+  .rv-panel.rv-inline .rv-nudge button { min-height: 36px; min-width: 40px; padding: 4px 6px; }
+  .rv-panel.rv-inline .rv-nudge .rv-nl { width: 30px; }
+  .rv-panel.rv-inline .rv-p-row { gap: 6px 10px; }
+  .rv-row.sel { box-shadow: inset 3px 0 0 var(--accent); }
 }
 
 /* ---- wider screens: single-line rows ---- */

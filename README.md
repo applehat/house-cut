@@ -112,25 +112,25 @@ address contains the title (`#review/<id>`), so you can bookmark it or send the 
   [Subtitles](#what-each-step-does)). The segment panel shows what the selected word will
   become and lets you type custom subtitle text for that segment; a muted crude sentence
   shows `[...]` for the whole line.
-- **Review queue.** *Start review queue* plays each flagged moment with a lead-in. Press
-  **M** (mute), **B** (blur), **C** (cut) or **K** (keep) to decide, **Enter** to accept and
-  move to the next, **Left**/**Backspace** for the previous, **Right** to skip, **Space** to
-  play or pause, **R** to replay and **Esc** to leave the queue. The same choices are buttons on
-  touch screens. Progress ("12 / 40 reviewed") is shown in the queue bar.
+- **The list.** The review is a list you skim: accept what is suggested and spot-check. Each row shows
+  the time, the word or line, **what the clean subtitles will read** for it (the replacement word, the
+  whole cleaned line for a line mute, `[...]` or your own text for a crude line), the language model's
+  **suggested subtitle** with a *Use* button, and the mute / keep switch. *Use all N suggested subtitles*
+  above the list applies every suggestion at once. Tap a row to play it; on a phone its details (what goes
+  silent on surround tracks, custom subtitle text, start and end) open under the row and a second tap
+  closes them. There is no one-by-one review queue.
 - **Filters.** The chips at the top of the list pick the kind of content: *Language*, *Nudity*,
   *Sex scenes*, *Crude sentences* or *Manual* (only kinds this film has). Under *Language* you can
   narrow to a word tier (*Strong*, *Moderate*, *Blasphemy*, *Mild*; a word in two tiers counts under
   both) and switch between **By time** and **By word** (all occurrences of a word together, with
   one-click mute or keep for the whole group). Every chip's number is the number of rows it shows.
-  *Unreviewed only* hides what you have already marked reviewed.
 - **Likely and less certain.** Everything in the list is a suggestion from a detector. When a
   detector is unsure (a nudity hit seen in too few neighbouring frames, see
   [Nudity](#what-each-step-does); a weak sex-scene block; a crude sentence below the mute
   threshold) the item comes in as *keep* and is shown **faded, with a "less certain" tag**, in
   its place in the list, together with why it was flagged ("seen in 2 of 18 nearby frames").
   Nothing is hidden: pick blur, cut or mute on any of them that is real. When a kind has both,
-  *Likely* and *Less certain* chips split it. The review queue skips less certain items that are
-  still at *keep*. Nudity hits that the second opinion rejects (costumes, faces, hands, objects)
+  *Likely* and *Less certain* chips split it. Nudity hits that the second opinion rejects (costumes, faces, hands, objects)
   are not in the list at all; the nudity JSON keeps them under `rejected`.
 - **Bulk actions.** The *Bulk actions* panel follows the filters: per tier under Language
   ("Mute all strong"), and per kind for the others ("Blur all likely nudity", "Cut all sex scenes";

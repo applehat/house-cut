@@ -705,7 +705,7 @@ function rvRenderAll() {
 function rvRenderSummary() {
   let shown = 0, rev = 0;
   for (const s of rvSegs()) if (rvPass(s)) { shown++; if (s.reviewed) rev++; }
-  rvEl("segSummary").textContent = shown + (shown === 1 ? " item" : " items") + (rv.unrev ? " left to review" : ", " + rev + " reviewed");
+  rvEl("segSummary").textContent = shown + (shown === 1 ? " item" : " items") + (rv.unrev ? " left to review" : "");
 }
 
 function rvCounts(key, f) {
@@ -801,6 +801,72 @@ function rvScoreText(s) {
   return "score " + Math.round(Number(s.confidence) * 100) + "%";
 }
 
+// What the clean subtitles show for a muted segment, as one row line: the custom text, "[...]" for a crude
+// line, or the replacement word (filled in by rvFillRowSubs: it depends on the subtitle style).
+function rvRowSubHtml(s) {
+  if (s.action !== "mute") return "";
+  const crude = s.category === RV_CRUDE, lang = rvIsLanguage(s);
+  if (!crude && !lang) return "";
+  let txt;
+  if (s.subtitle_text != null) txt = s.subtitle_text === "" ? "(removed)" : s.subtitle_text;
+  else if (crude) txt = RV_SENTENCE_MASK;
+  else txt = "\u2026";
+  const sugg = crude && s.crude && s.crude.clean != null && s.subtitle_text !== s.crude.clean;
+  return '<div class="rv-rsub"><span class="rv-rsub-k">Subtitle:</span> <b class="rv-subprev" data-id="' + esc(s.id || "") + '">' + esc(txt) + "</b></div>" +
+    (sugg ? '<div class="rv-rsugg"><span class="rv-rsub-k">Suggested:</span> <span class="rv-rsugg-t">' + esc(s.crude.clean === "" ? "(remove the line)" : s.crude.clean) +
+      '</span> <button class="sm" data-act="sugg">Use</button></div>' : "");
+}
+
+const rvSubPending = new Map();
+function rvSubWord(text, style) {
+  const key = style + "|" + text;
+  if (rvSubCache.has(key)) return Promise.resolve(rvSubCache.get(key));
+  if (!rvSubPending.has(key)) {
+    rvSubPending.set(key, (async function() {
+      let val = "*****";
+      if (text && style !== "stars") {
+        try {
+          const d = await api("/api/subtitles/preview?style=" + encodeURIComponent(style) + "&text=" + encodeURIComponent(text));
+          val = d.text === "" ? "(removed)" : d.text;
+        } catch (e) { val = "*****"; }
+      }
+      rvSubCache.set(key, val);
+      rvSubPending.delete(key);
+      return val;
+    })());
+  }
+  return rvSubPending.get(key);
+}
+
+// Fill the replacement words of the language rows on screen (one request per distinct word).
+function rvFillRowSubs() {
+  const style = rvSubStyle();
+  rvEl("segmentsList").querySelectorAll(".rv-row .rv-subprev").forEach(function(el) {
+    const s = rv.byId.get(el.dataset.id);
+    if (!s || s.subtitle_text != null || s.category === RV_CRUDE || !rvIsLanguage(s)) return;
+    // a line or run mute shows its whole line as the subtitles will read; a single word shows its replacement
+    const text = s.line_text ? String(s.line_text).replace(/\s*\n\s*/g, " ").trim() : String(s.label || "").split(",")[0].trim();
+    rvSubWord(text, style).then(function(v) { if (el.isConnected) el.textContent = v; });
+  });
+}
+
+// Phones: the selected segment's panel sits right under its row instead of far above the list.
+function rvPhone() { return window.matchMedia("(max-width: 760px)").matches; }
+function rvPanelHome() {
+  const p = rvEl("rvPanel"), home = document.querySelector("#reviewGrid .rv-left");
+  if (p && home && p.parentNode !== home) home.appendChild(p);
+  if (p) p.classList.remove("rv-inline");
+}
+function rvPlacePanel() {
+  const p = rvEl("rvPanel");
+  if (!p) return;
+  const row = rvPhone() && rv.sel && rv.panelOpen ? rvEl("segmentsList").querySelector('.rv-row[data-id="' + CSS.escape(rv.sel) + '"]') : null;
+  if (!row) { rvPanelHome(); p.style.display = rvPhone() ? "none" : ""; return; }
+  p.style.display = "";
+  p.classList.add("rv-inline");
+  if (row.nextSibling !== p) row.parentNode.insertBefore(p, row.nextSibling);
+}
+
 function rvRowHtml(s) {
   const a = s.action;
   const thumb = rvThumbSrc(s);
@@ -814,18 +880,36 @@ function rvRowHtml(s) {
   return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (weak ? " weak" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
     (thumb ? '<div class="rv-thumb" data-act="zoom" role="button" tabindex="0" aria-label="Show this frame larger" title="Show larger"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
     '<div class="rv-info"><div class="rv-l1"><span class="rv-t">' + fmtTime(s.start) + '</span><span class="rv-lbl" title="' + esc(s.reason || "") + '">' + esc(label) + "</span></div>" +
+      (s.line_text && String(s.line_text).replace(/\s+/g, " ").trim() !== String(label).trim() ? '<div class="rv-rline">' + esc(String(s.line_text).replace(/\n/g, " / ")) + "</div>" : "") +
+      rvRowSubHtml(s) +
       '<div class="rv-l2">' +
       (weak ? '<span class="pill rv-weak" title="The detector is unsure. It suggests leaving this as it is (keep); glance at it if you like.">less certain</span>' : "") +
       rvTiers(s).map(function(t) { return '<span class="pill ' + rvTierCls(t) + '">' + esc(t) + "</span>"; }).join("") +
       (!rvCatNow() && rvKindOf(s) !== "profanity" ? '<span class="pill ' + rvCatCls(rvKindOf(s)) + '">' + esc(rvKindPill(rvKindOf(s))) + "</span>" : "") +
-      (score ? '<span title="How strongly the detector matched">' + score + "</span>" : "") +
-      "<span>" + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div>" +
+      (score ? '<span class="rv-meta" title="How strongly the detector matched">' + score + "</span>" : "") +
+      '<span class="rv-meta">' + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div>" +
       (why ? '<div class="rv-why">Why it was flagged: ' + esc(why) + "</div>" : "") + "</div>" +
     '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="' + (s.reviewed ? "Reviewed (tap to undo)" : "Mark reviewed") + '" aria-label="Reviewed">' + RV_ICON_CHECK + "</button>" +
     '<div class="rv-acts">' + btns + "</div></div>";
 }
 
 function rvRenderList() {
+  rvPanelHome();
+  rvRenderListInner();
+  rvPlacePanel();
+  rvFillRowSubs();
+  rvSuggAllButton();
+}
+
+function rvSuggAllButton() {
+  const b = rvEl("rvSuggAll");
+  if (!b) return;
+  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute"; }).length;
+  b.style.display = n ? "" : "none";
+  b.textContent = "Use all " + n + " suggested subtitles";
+}
+
+function rvRenderListInner() {
   const list = rvEl("segmentsList");
   rvNormFilters();
   const segs = rv.sorted.filter(rvPass);
@@ -882,8 +966,10 @@ function rvRefreshRow(id) {
   }
   const row = list.querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]');
   if (!row) return;
-  if (!rvPass(s) && !rv.unrev) { row.remove(); return; }
+  if (!rvPass(s) && !rv.unrev) { rvPanelHome(); row.remove(); rvPlacePanel(); return; }
   row.outerHTML = rvRowHtml(s);
+  rvPlacePanel();
+  rvFillRowSubs();
 }
 
 // Bulk actions follow the filters: one line per kind of content (only the chosen kind when one is
@@ -924,7 +1010,7 @@ function rvRenderBulk() {
     body.push('<div class="rv-bk-row">' + (cur ? "" : '<span class="rv-bk-k">' + esc(rvKindLabel(k)) + "</span>") + row.join("") + "</div>");
   }
   body.push('<div class="rv-bk-row">' +
-    btn("Accept everything scoring 90% or more", rvBulkTargets("accept").length, 'data-b="accept"', "primary", "Marks them reviewed and keeps what each one is set to") +
+
     btn("Reset to suggested", rvBulkTargets("reset").length, 'data-b="reset"', "", "Puts back the action the detector suggested for items you changed") + "</div>");
   rvEl("rvBulkTitle").textContent = cur && rvKindKeys(rvCounts("cat")).length > 1 ? "Bulk actions: " + rvKindLabel(cur) : "Bulk actions";
   rvEl("rvBulkBody").innerHTML = body.join("");
@@ -1042,7 +1128,8 @@ function rvMoveStripHead(t) {
 function rvRenderPanel() {
   const el = rvEl("rvPanel");
   const s = rvSelSeg();
-  if (!s) { el.innerHTML = '<div class="subtext">No segment selected.</div>'; return; }
+  if (!s) { el.innerHTML = '<div class="subtext">No segment selected.</div>'; rvPlacePanel(); return; }
+  rvPlacePanel();
   const score = rvScoreText(s), why = rvWhy(s);
   const btns = rvActionsFor(s).map(function(x) {
     return '<button data-a="' + x + '"' + (s.action === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
@@ -1167,6 +1254,9 @@ function rvUseAllSuggestions() {
   }
   if (!n) return;
   rvMarkDirty();
+  const y = window.scrollY;
+  rvRenderList();
+  window.scrollTo(0, y);
   rvRenderPanel();
   rvRenderQueue();
 }
@@ -1175,6 +1265,8 @@ function rvSetSubText(s, val) {
   if (val == null) delete s.subtitle_text;
   else s.subtitle_text = val;
   rvMarkDirty();
+  rvRefreshRow(s.id);
+  rvSuggAllButton();
   rvRenderPanel();
   rvRenderQueue();
 }
@@ -1184,6 +1276,7 @@ function rvSetSubStyle(v) {
   if (v) currentReview.subtitles = { style: v };
   else delete currentReview.subtitles;
   rvMarkDirty();
+  rvFillRowSubs();
   rvRenderPanel();
   rvRenderQueue();
 }
@@ -1819,7 +1912,7 @@ function rvKey(ev) {
       if (open) {
         rv.expanded.add(w);
         const box = grp.querySelector(".rv-g-items");
-        if (!box.firstChild && rv._groups && rv._groups.has(w)) box.innerHTML = rv._groups.get(w).map(rvRowHtml).join("");
+        if (!box.firstChild && rv._groups && rv._groups.has(w)) { box.innerHTML = rv._groups.get(w).map(rvRowHtml).join(""); rvFillRowSubs(); }
       } else rv.expanded.delete(w);
       return;
     }
@@ -1828,8 +1921,12 @@ function rvKey(ev) {
     const id = row.dataset.id;
     const ab = ev.target.closest("button[data-a]");
     if (ab) { rvSetAction(id, ab.dataset.a); return; }
+    if (ev.target.closest("button[data-act='sugg']")) { const sg = rv.byId.get(id); if (sg && sg.crude) rvSetSubText(sg, sg.crude.clean); return; }
     if (ev.target.closest("button[data-act='rev']")) { rvToggleReviewed(id); return; }
     if (ev.target.closest("[data-act='zoom']")) { rvPopOpen(id); return; }
+    // phones: a tap opens the row's details under it and plays it; a second tap closes them
+    if (rvPhone() && id === rv.sel && rv.panelOpen) { rv.panelOpen = false; rvPlacePanel(); return; }
+    rv.panelOpen = true;
     rvSelect(id, { play: true, reveal: false });
   });
   list.addEventListener("keydown", function(ev) {
