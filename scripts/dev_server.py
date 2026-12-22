@@ -31,7 +31,7 @@ OTHER_FILM = MOVIES / "Other Film (2025)" / "Other Film (2025).mp4"
 DEV_SAMPLE_DURATION = 180.0
 
 # Must be set before cleanfilter is imported so nothing is written outside .dev.
-os.environ["CLEANFILTER_CONFIG"] = str(DEV / "config")
+os.environ.setdefault("CLEANFILTER_CONFIG", str(DEV / "config"))  # an explicit CLEANFILTER_CONFIG wins
 sys.path.insert(0, str(REPO / "src"))
 
 

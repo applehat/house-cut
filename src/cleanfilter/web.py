@@ -391,7 +391,7 @@ class RenderRequest(BaseModel):
     codec: str = "auto"
     blur_method: str = "gaussian"
     verify: bool = True  # listen to the clean audio afterwards and report words still recognisable
-    verify_fix: bool = False  # repair the review first (widen / add mutes) instead of only reporting
+    verify_fix: bool = True  # repair the review first (widen / add mutes); False = only report after the render
     mute_mode: str | None = None  # None = the film's setting (review), else "all" / "centre"
     output_mode: str | None = None  # "same-folder" | "separate-dir" | "clean-library"
     keep_other_audio: bool = False  # keep soundtrack tracks in other languages (default: main track + aligned same-language tracks)

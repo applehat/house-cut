@@ -127,12 +127,14 @@ def _lfe_index(layout: str | None) -> int | None:
 
 def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None, threshold_db: float = THRESHOLD_DB,
          transcribe: bool = True, model: str | None = None, forced: list[dict] | None = None,
-         log=sys.stderr, memo: dict | None = None) -> dict:
+         log=sys.stderr, memo: dict | None = None, reader=None) -> dict:
     """Which mutes need the non-centre channels silenced too.
 
     Returns {"others": [ {"start","end","why"}...], "segments": n, "level": n, "heard": n,
     "forced": n, "transcribed": bool, "ratio_db": {median, p90, max}}. `forced` are spans that must
-    always be muted on every channel (segments the reviewer or a verification pass marked so)."""
+    always be muted on every channel (segments the reviewer or a verification pass marked so).
+    `reader(start, duration)` returns a window of already decoded audio; without it each window is read
+    from the file with its own ffmpeg call."""
     lay = lay or media.audio_layout(video, stream)
     if lay.get("centre") is None:
         return {"others": [], "skipped": "no centre channel"}
@@ -142,6 +144,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     windows: list[tuple[dict, np.ndarray, dict]] = []
     memo = memo if memo is not None else {}   # (start, end) -> why it needs the other channels, or None
     loud = loud_db()
+    rd = reader or (lambda start, dur: read_window(video, stream, start, dur, nch))
     # a segment the reviewer set to "dialogue channel only" (mute_all false) is never widened to every channel
     never = [f for f in (forced or []) if f.get("centre_only")]
     forced = [f for f in (forced or []) if not f.get("centre_only")]
@@ -150,7 +153,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
         a, b = float(m["start"]), float(m["end"])
         if (round(a, 3), round(b, 3)) in memo:
             continue
-        win = read_window(video, stream, a, b - a, nch)
+        win = rd(a, b - a)
         if win.shape[0] < 16:
             continue
         lv = window_levels(win, centre, lfe, wts)
@@ -178,7 +181,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
             if id(m) not in skip and not any(x["start"] == m["start"] for x in marked)]
     if transcribe and rest:
         try:
-            heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log, wts)
+            heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log, wts, rd)
             did_transcribe = True
         except Exception as e:  # no whisper, no GPU, anything: the level test alone then decides
             print(f"[centre] channel-group transcription skipped ({e}); using the level test only",
@@ -214,7 +217,7 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
                         for m, _w, lv in windows]}
 
 
-def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights=None) -> set[int]:
+def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights=None, rd=None) -> set[int]:
     """ids of the mutes in whose window a listed word is heard in the non-centre channels."""
     from . import whispercpp
     from .profanity import match_words
@@ -224,7 +227,8 @@ def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights
     sil = np.zeros(int(GAP * RATE), np.float32)
     for m in mutes:
         t0 = max(0.0, float(m["start"]) - CONTEXT)
-        win = read_window(video, stream, t0, float(m["end"]) + CONTEXT - t0, nch)
+        dur = float(m["end"]) + CONTEXT - t0
+        win = rd(t0, dur) if rd else read_window(video, stream, t0, dur, nch)
         x = others_mono(win, centre, lfe, weights)
         offsets.append((pos, pos + len(x) / RATE, t0, m))
         parts += [x, sil]

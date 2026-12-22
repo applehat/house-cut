@@ -46,27 +46,155 @@ def _ranges(doc: dict) -> tuple[list[dict], list[dict], list[dict]]:
     return mutes, forced, keeps
 
 
-def clean_audio(video: Path, doc: dict, wav: Path, *, stream: int, mute_mode: str = "all",
-                threshold_db: float = -12.0, memo: dict | None = None, log=sys.stderr) -> dict:
-    """Write the review's clean audio (stream `stream`, mono 16 kHz) to `wav`. Returns notes."""
-    from . import render
+RATE = 16000
+WINDOW_PAD = 5.0    # later rounds listen this far around each segment a fix changed
+WINDOW_GAP = 1.0    # silence between those windows in the file that is transcribed
+
+
+class AudioCache:
+    """The audio tracks of a film, decoded once (every channel, 16 kHz, 16-bit) into scratch files.
+
+    Decoding a two-hour lossless surround track takes minutes; the check needs each track several times
+    (channel levels around every mute, the muted audio of each round), so one pass through the file feeds
+    them all. Sample n of a track is film time n / RATE."""
+
+    def __init__(self, video: Path, tracks: list[int], folder: Path, log=sys.stderr):
+        import numpy as np
+        self.video, self.tracks = Path(video), list(tracks)
+        auds = [s for s in media.probe(video)["streams"] if s["codec_type"] == "audio"]
+        self.layouts = {t: (media.layout_of(auds[t]) if t < len(auds) else {"centre": None, "channels": 1})
+                        for t in tracks}
+        self.channels = {t: int((auds[t].get("channels") if t < len(auds) else 1) or 1) for t in tracks}
+        t0 = time.time()
+        print(f"[verify] decoding audio track(s) {', '.join(map(str, tracks))} once", file=log, flush=True)
+        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video)]
+        files = {}
+        for t in tracks:
+            files[t] = folder / f"track{t}.s16"
+            cmd += ["-map", f"0:a:{t}", "-vn", "-af", f"aresample={RATE}:async=1:first_pts=0",
+                    "-c:a", "pcm_s16le", "-f", "s16le", str(files[t])]
+        subprocess.run(cmd, check=True)
+        self.data = {}
+        for t in tracks:
+            ch = self.channels[t]
+            n = files[t].stat().st_size // (2 * ch)
+            self.data[t] = (np.memmap(files[t], dtype=np.int16, mode="r", shape=(n, ch)) if n
+                            else np.zeros((0, ch), np.int16))
+        self.decode_s = round(time.time() - t0, 1)
+        print(f"[verify] decoded in {self.decode_s}s", file=log, flush=True)
+
+    def close(self) -> None:
+        # release the memory maps so the scratch files can be removed (Windows keeps a mapped file locked)
+        for m in self.data.values():
+            mm = getattr(m, "_mmap", None)
+            if mm is not None:
+                try:
+                    mm.close()
+                except (BufferError, ValueError):
+                    pass
+        self.data.clear()
+
+    def reader(self, track: int):
+        """(start, duration) -> float32 (frames, channels): the window centre.plan asks for."""
+        import numpy as np
+        mm = self.data[track]
+
+        def read(start: float, dur: float):
+            i, j = max(0, int(round(start * RATE))), max(0, int(round((start + dur) * RATE)))
+            return np.asarray(mm[i:j], np.float32) / 32768.0
+        return read
+
+
+def clean_mono(cache: AudioCache, doc: dict, track: int, mute_mode: str = "all", threshold_db: float = -12.0,
+               memo: dict | None = None, log=sys.stderr):
+    """The review's clean audio of one track as mono 16 kHz int16 samples, built the way the renderer mutes:
+    every channel silenced, or on a surround track the dialogue channel only, plus the other channels where
+    the plan says so. Returns (samples, notes)."""
+    import numpy as np
+    from . import centre as centre_mod, render
     mutes, forced, _keeps = _ranges(doc)
-    info = media.probe(video)
-    others, notes = render.plan_others(video, info, mutes, mute_mode, forced, threshold_db, False, log, memo,
-                                       only=stream)
-    auds = [s for s in info["streams"] if s["codec_type"] == "audio"]
-    lay = media.layout_of(auds[stream]) if stream < len(auds) else {"centre": None}
-    use = lay if (mute_mode == "centre" and lay["centre"] is not None) else None
-    if mutes:
-        expr = render._mute_expr(mutes)
-        oe = render._mute_expr(others[stream]) if others.get(stream) else None
-        stmts = render.mute_graph(f"[0:a:{stream}]", "[m]", expr, use, oe, "vg")
-        fc = ";".join(stmts + ["[m]aresample=16000,aformat=channel_layouts=mono[o]"])
+    mm, lay, nch = cache.data[track], cache.layouts[track], cache.channels[track]
+    info = media.probe(cache.video)
+    others, notes = render.plan_others(cache.video, info, mutes, mute_mode, forced, threshold_db, False, log, memo,
+                                       only=track, readers={track: cache.reader(track)})
+    use = mute_mode == "centre" and lay.get("centre") is not None and bool(lay.get("ffmpeg_layout"))
+    if nch > 2 and lay.get("ffmpeg_layout"):
+        w = np.array(centre_mod.downmix_weights(lay["ffmpeg_layout"], nch), np.float32) / 2.0
     else:
-        fc = f"[0:a:{stream}]aresample=16000,aformat=channel_layouts=mono[o]"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), *media.filter_complex_args(fc), "-map", "[o]",
-                    "-c:a", "pcm_s16le", str(wav)], check=True)
-    return {"mute_mode": "centre-aware" if use else "all channels", "centre_plan": notes.get(stream)}
+        w = np.full(nch, 1.0 / nch, np.float32)
+    n = mm.shape[0]
+    out = np.empty(n, np.int16)
+    step = RATE * 120
+    for i in range(0, n, step):
+        x = np.asarray(mm[i:i + step], np.float32)
+        out[i:i + step] = np.clip(x @ w, -32768, 32767).astype(np.int16)
+    idx = lambda s: min(n, max(0, int(round(float(s) * RATE))))  # noqa: E731
+    if use:
+        wb = w.copy()
+        wb[lay["centre"]] = 0.0
+        duck = render.duck_db()
+        if duck > 0:
+            wb *= 10 ** (-duck / 20)
+        for m in mutes:      # the dialogue channel goes; the rest plays on
+            i, j = idx(m["start"]), idx(m["end"])
+            if j > i:
+                out[i:j] = np.clip(np.asarray(mm[i:j], np.float32) @ wb, -32768, 32767).astype(np.int16)
+        for o in others.get(track) or []:
+            out[idx(o["start"]):idx(o["end"])] = 0
+    else:
+        for m in mutes:
+            out[idx(m["start"]):idx(m["end"])] = 0
+    return out, {"mute_mode": "centre-aware" if use else "all channels", "centre_plan": notes.get(track)}
+
+
+def _write_wav(path: Path, samples) -> None:
+    import wave
+    with wave.open(str(path), "wb") as wv:
+        wv.setnchannels(1)
+        wv.setsampwidth(2)
+        wv.setframerate(RATE)
+        wv.writeframes(samples.tobytes())
+
+
+def _windows_around(changes: list[dict], total_s: float) -> list[tuple[float, float]]:
+    """Merged windows of WINDOW_PAD around the segments a fix changed."""
+    spans = sorted((max(0.0, float(c["to"][0]) - WINDOW_PAD), min(total_s, float(c["to"][1]) + WINDOW_PAD))
+                   for c in changes)
+    out: list[list[float]] = []
+    for a, b in spans:
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        elif b > a:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
+
+
+def _listen(samples, folder: Path, windows, model, language, device, backend, log):
+    """Transcribe the clean audio: all of it, or only `windows` (film-time spans) joined into one short file,
+    with the word times mapped back to film time."""
+    import dataclasses
+    import numpy as np
+    wav = folder / "clean.wav"
+    if windows is None:
+        _write_wav(wav, samples)
+        return _transcribe(wav, model, language, device, backend, log)
+    gap = np.zeros(int(WINDOW_GAP * RATE), np.int16)
+    parts, table, pos = [], [], 0.0
+    for a, b in windows:
+        x = samples[int(a * RATE):int(b * RATE)]
+        table.append((pos, pos + len(x) / RATE, a))
+        parts += [x, gap]
+        pos += len(x) / RATE + WINDOW_GAP
+    _write_wav(wav, np.concatenate(parts) if parts else gap)
+    words, tinfo = _transcribe(wav, model, language, device, backend, log)
+    out = []
+    for wd in words:
+        for p0, p1, a in table:
+            if p0 <= wd.start < p1:
+                shift = a - p0
+                out.append(dataclasses.replace(wd, start=wd.start + shift, end=min(wd.end, p1) + shift))
+                break
+    return out, tinfo
 
 
 def _transcribe(wav: Path, model: str | None, language: str, device: str, backend: str | None, log):
@@ -182,46 +310,59 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     rounds_out, changes_all, first, memos = [], [], None, {t: {} for t in tracks}
     items: list[dict] = []
     unverified = 0
-    for rn in range(1, (rounds if fix else 1) + 1):
-        t1 = time.time()
-        items, notes_all, tinfo_all = [], {}, {}
-        for tr in tracks:
-            with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
-                wav = Path(td) / "clean.wav"
-                print(f"[verify] round {rn}: building the clean audio of stream {tr} "
-                      f"({mute_mode} muting)", file=log, flush=True)
-                notes = clean_audio(video, doc, wav, stream=tr, mute_mode=mute_mode, threshold_db=threshold_db,
-                                    memo=memos[tr], log=log)
-                words, tinfo = _transcribe(wav, model, language, device, backend, log)
-            its = classify(words, doc, wl)
-            for it in its:
-                it["track"] = tr
-            items += its
-            notes_all[tr], tinfo_all = notes, tinfo
-        items.sort(key=lambda x: (x["start"], x["track"]))
-        notes = {"tracks": {str(t): n for t, n in notes_all.items()}, "mute_mode": notes_all[stream]["mute_mode"],
-                 "centre_plan": notes_all[stream].get("centre_plan")}
-        tinfo = tinfo_all
-        leaks = sum(1 for i in items if i["kind"] == "leak")
-        rounds_out.append({"round": rn, "recognisable": len(items), "leaks": leaks, "misses": len(items) - leaks,
-                           "elapsed_s": round(time.time() - t1, 1), **notes, **tinfo})
-        if first is None:
-            first = items
-        print(f"[verify] round {rn}: {len(items)} listed words still recognisable "
-              f"({leaks} in a mute, {len(items) - leaks} with no segment)", file=log, flush=True)
-        if not fix or not items:
-            break
-        ch = apply_fix(doc, items, mute_mode == "centre", rn)
-        changes_all += ch
-        review_mod.save(review_path, doc)
-        print(f"[verify] round {rn}: widened/added {len(ch)} segments", file=log, flush=True)
-        if rn == rounds:
-            unverified = len(ch)  # the last round's fixes are saved but not listened to again
-            break
+    last_changes: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
+        cache = AudioCache(video, tracks, Path(td), log)
+        try:
+            for rn in range(1, (rounds if fix else 1) + 1):
+                t1 = time.time()
+                found, notes_all, tinfo_all = [], {}, {}
+                for tr in tracks:
+                    print(f"[verify] round {rn}: building the clean audio of stream {tr} "
+                          f"({mute_mode} muting)", file=log, flush=True)
+                    samples, notes = clean_mono(cache, doc, tr, mute_mode, threshold_db, memos[tr], log)
+                    # round 1 listens to the whole film; later rounds only around what the last fix changed
+                    windows = None if rn == 1 else _windows_around(last_changes, len(samples) / RATE)
+                    if windows is not None:
+                        print(f"[verify] round {rn}: listening to {len(windows)} window(s) around the "
+                              f"{len(last_changes)} segments the last fix changed", file=log, flush=True)
+                    words, tinfo = _listen(samples, Path(td), windows, model, language, device, backend, log)
+                    del samples
+                    its = classify(words, doc, wl)
+                    for it in its:
+                        it["track"] = tr
+                    found += its
+                    notes_all[tr], tinfo_all = notes, tinfo
+                items = sorted(found, key=lambda x: (x["start"], x["track"]))
+                notes = {"tracks": {str(t): n for t, n in notes_all.items()},
+                         "mute_mode": notes_all[stream]["mute_mode"],
+                         "centre_plan": notes_all[stream].get("centre_plan")}
+                tinfo = tinfo_all
+                leaks = sum(1 for i in items if i["kind"] == "leak")
+                rounds_out.append({"round": rn, "recognisable": len(items), "leaks": leaks,
+                                   "misses": len(items) - leaks, "elapsed_s": round(time.time() - t1, 1),
+                                   "scope": "whole film" if rn == 1 else "around the last fix", **notes, **tinfo})
+                if first is None:
+                    first = items
+                print(f"[verify] round {rn}: {len(items)} listed words still recognisable "
+                      f"({leaks} in a mute, {len(items) - leaks} with no segment)", file=log, flush=True)
+                if not fix or not items:
+                    break
+                ch = apply_fix(doc, items, mute_mode == "centre", rn)
+                changes_all += ch
+                last_changes = ch
+                review_mod.save(review_path, doc)
+                print(f"[verify] round {rn}: widened/added {len(ch)} segments", file=log, flush=True)
+                if rn == rounds:
+                    unverified = len(ch)  # the last round's fixes are saved but not listened to again
+                    break
+        finally:
+            decode_s = cache.decode_s
+            cache.close()
     result = {"schema": SCHEMA, "version": 1, "video": str(video), "review": str(review_path),
               "created_at": review_mod.now(), "audio_stream": stream, "audio_streams": tracks, "mute_mode": mute_mode, "fix": fix,
               "initial_count": len(first or []), "remaining": len(items), "items": items, "initial_items": first or [],
-              "changes": changes_all, "unverified_changes": unverified, "rounds": rounds_out, "elapsed_s": round(time.time() - t0, 1)}
+              "changes": changes_all, "unverified_changes": unverified, "rounds": rounds_out, "decode_s": decode_s, "elapsed_s": round(time.time() - t0, 1)}
     write_json(verify_path_for(review_path), result)
     return result
 

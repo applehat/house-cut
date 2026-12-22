@@ -617,7 +617,10 @@ and **Add mute** creates a segment for a miss (marked `source: check`). With `--
 itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are marked `source: verify`. After a
 render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
 pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
-*Repair mutes first* (`--verify-fix`) fixes the review before encoding.
+*Repair mutes first* (`--verify-fix`; ticked by default in the Render dialog) fixes the review before encoding:
+it decodes each audio track once, listens to the whole muted film, widens or adds mutes for every listed word
+still recognisable, then listens again around what it changed, up to three rounds (about 10 minutes on a
+two-hour film with two English tracks on an RTX 3070 Ti; measured once).
 The check re-creates the clean audio with the render's filters rather than decoding the finished file, and with several
 kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
 understood by a person, and it is only as good as the wordlist.
