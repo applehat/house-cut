@@ -53,7 +53,8 @@ class WebSettings:
         Path(os.environ["CLEANFILTER_WORK_DIR"]) if os.environ.get("CLEANFILTER_WORK_DIR") else None
     ))
     output_mode: str = field(default_factory=lambda: (
-        (os.environ.get("CLEANFILTER_OUTPUT_MODE") or "same-folder").strip().lower()
+        (os.environ.get("CLEANFILTER_OUTPUT_MODE")
+         or ("clean-library" if os.environ.get("CLEANFILTER_CLEAN_LIBRARY") else "same-folder")).strip().lower()
     ))
     output_dir: Path | None = field(default_factory=lambda: (
         Path(os.environ["CLEANFILTER_OUTPUT_DIR"]) if os.environ.get("CLEANFILTER_OUTPUT_DIR") else None

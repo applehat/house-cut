@@ -527,7 +527,8 @@ def cmd_serve(a) -> int:
         libraries=libs if libs else WebSettings().libraries,
         review_dir=Path(a.review_dir) if a.review_dir else WebSettings().review_dir,
         work_dir=Path(a.work_dir) if a.work_dir else WebSettings().work_dir,
-        output_mode=a.output_mode or WebSettings().output_mode,
+        output_mode=a.output_mode or ("clean-library" if a.clean_library and not os.environ.get("CLEANFILTER_OUTPUT_MODE")
+                                      else WebSettings().output_mode),
         output_dir=Path(a.out_dir) if a.out_dir else WebSettings().output_dir,
         clean_library=Path(a.clean_library) if a.clean_library else WebSettings().clean_library,
         edition=a.edition or WebSettings().edition,

@@ -46,12 +46,12 @@ The Docker image starts the web UI by default.
 - **Review** each title on the Review tab (see [Reviewing a title](#reviewing-a-title)).
 - **Approve**, then **Render** with progress. If `PLEX_URL` and `PLEX_TOKEN` are set,
   a Plex library scan can be triggered after the render.
-- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default, next to the original),
+- Output mode: `CLEANFILTER_OUTPUT_MODE=same-folder` (default unless a clean library is set, next to the original),
   `separate-dir` (into `CLEANFILTER_OUTPUT_DIR`) or `clean-library` (see below).
 
 **A separate clean library.** Set `CLEANFILTER_CLEAN_LIBRARY` (or `serve --clean-library`) to a folder and
-the Render dialog offers *Clean library*; set `CLEANFILTER_OUTPUT_MODE=clean-library` to make it the
-default (the dialog can still override it per render). The clean edition is written there with the title
+clean editions go there by default (set `CLEANFILTER_OUTPUT_MODE=same-folder` to keep them next to the
+original); the Render dialog can still override it per render. The clean edition is written there with the title
 folders of your original library and Plex naming, with no edition tag and no release tags in the name:
 `Deadpool & Wolverine (2024)/Deadpool & Wolverine (2024).mkv` for a movie and
 `Show (2019)/Season 01/Show (2019) - S01E02 - Title.mkv` for an episode. A Plex library that points at that
