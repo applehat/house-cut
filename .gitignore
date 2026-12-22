@@ -34,5 +34,6 @@ config/audio-languages.json
 
 # Connections and keys saved by the app when it runs from this folder
 config/llm.json*
+config/output.json
 config/llm-usage.jsonl
 config/plex-connection.json*

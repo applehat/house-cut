@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, llm, media, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
+from . import __version__, autoanalyze, devices, encoders, llm, media, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from . import render as render_mod
@@ -72,7 +72,7 @@ class WebSettings:
         mode = (override_mode or self.output_mode or "same-folder").strip().lower()
         if mode == "clean-library":
             if not self.clean_library:
-                raise ValueError("no clean library folder is configured (CLEANFILTER_CLEAN_LIBRARY)")
+                raise ValueError("no clean library folder is chosen (Settings, 'Clean copies')")
             return render_mod.clean_library_path(video, self.libraries, self.clean_library, ext), None
         d = self.effective_output_dir(mode)
         return edition_output_path(video, self.edition, d, ext), d
@@ -497,8 +497,34 @@ class LLMRequest(BaseModel):
     key: Any = None
 
 
+class OutputRequest(BaseModel):
+    output_mode: str | None = None
+    clean_library: str | None = None
+    picture: str | None = None
+    sound: str | None = None
+    cuts: str | None = None
+
+
+class FolderRequest(BaseModel):
+    parent: str
+    name: str
+
+
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     cfg = settings or WebSettings()
+    out_saved = outsettings.load(config_dir())  # chosen in the Settings tab: wins over the environment
+
+    def _apply_output() -> None:
+        cfg.output_mode = out_saved.get("output_mode", cfg.output_mode)
+        if out_saved.get("clean_library"):
+            cfg.clean_library = Path(out_saved["clean_library"])
+
+    def _render_defaults() -> dict[str, str]:
+        return {"picture": out_saved.get("picture") or render_mod.default_picture(),
+                "sound": out_saved.get("sound") or render_mod.default_sound(),
+                "cuts": out_saved.get("cuts") or (os.environ.get("CLEANFILTER_CUTS") or "blank").strip().lower()}
+
+    _apply_output()
     cfg.preview_dir.mkdir(parents=True, exist_ok=True)
     index = LibraryIndex(cfg)
     index.scan()
@@ -541,8 +567,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "summary_model": _summary_status(),
             "subtitle_styles": list(subclean.STYLES),
             "subtitle_style_default": subclean.default_style(),
-            "picture_default": render_mod.default_picture(), "sound_default": render_mod.default_sound(),
-            "cuts_default": (os.environ.get("CLEANFILTER_CUTS") or "blank").strip().lower(),
+            **{f"{k}_default": v for k, v in _render_defaults().items()},
         }
 
     # ---- bridge-card summaries (local model; weights downloaded on first use in the background)
@@ -1262,8 +1287,9 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd += ["--out-dir", str(out_dir_path)]
         if body.keep_other_audio:
             cmd.append("--keep-other-audio")
-        for flag, val, ok in (("--picture", body.picture, render_mod.PICTURES), ("--sound", body.sound, render_mod.SOUNDS),
-                              ("--cuts", body.cuts, ("blank", "splice"))):
+        for flag, val, ok in (("--picture", body.picture or out_saved.get("picture"), render_mod.PICTURES),
+                              ("--sound", body.sound or out_saved.get("sound"), render_mod.SOUNDS),
+                              ("--cuts", body.cuts or out_saved.get("cuts"), ("blank", "splice"))):
             if val:
                 if val not in ok:
                     raise HTTPException(status_code=400, detail=f"Invalid {flag[2:]}: {val!r}")
@@ -1464,6 +1490,55 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         except plexauth.PlexAuthError as exc:
             raise HTTPException(status_code=502, detail=str(exc))
         return {**res, "source": source}
+
+    # ---------------------------------------------------------- output settings (logic in outsettings.py)
+    def _output_payload() -> dict[str, Any]:
+        lib = cfg.clean_library
+        return {"output_mode": cfg.output_mode, "clean_library": str(lib) if lib else None,
+                "clean_library_ok": bool(lib and lib.is_dir()), **_render_defaults()}
+
+    @app.get("/api/output")
+    def api_output() -> dict[str, Any]:
+        return _output_payload()
+
+    @app.put("/api/output")
+    def api_output_save(body: OutputRequest) -> dict[str, Any]:
+        vals = body.model_dump()
+        moved = False
+        try:
+            if vals["output_mode"] == "clean-library":
+                text = vals["clean_library"] or (str(cfg.clean_library) if cfg.clean_library else "")
+                folder = outsettings.check_clean_library(text, cfg.libraries, [it["path"] for it in index.all_items()])
+                vals["clean_library"] = str(folder)
+                moved = folder != cfg.clean_library
+            else:
+                vals["clean_library"] = None  # keep the folder picked earlier; it is not in use now
+            saved = outsettings.save(config_dir(), vals)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"Could not save the settings: {exc}")
+        out_saved.clear()
+        out_saved.update(saved)
+        _apply_output()
+        if moved:
+            threading.Thread(target=index.scan, name="cleanfilter-rescan", daemon=True).start()
+        return _output_payload()
+
+    @app.get("/api/folders")
+    def api_folders(path: str = Query(default="")) -> dict[str, Any]:
+        """Folder names for the picker; files are never listed."""
+        try:
+            return outsettings.browse(path, cfg.libraries)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+    @app.post("/api/folders")
+    def api_folders_create(body: FolderRequest) -> dict[str, Any]:
+        try:
+            return {"path": str(outsettings.make_folder(body.parent, body.name))}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     # ---------------------------------------------------------- language model (logic in llm.py)
     # No response below ever carries the API key, only "set" or "not set".

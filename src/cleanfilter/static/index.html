@@ -124,6 +124,11 @@
   .modal { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; max-width: 480px; width: 100%; padding: 18px 20px; }
   .modal h3 { margin: 0 0 12px; font-size: 16px; }
   .modal-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
+  .os-folder { display: flex; gap: 8px; } .os-folder input { flex: 1; min-width: 0; }
+  .os-picker { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-top: 8px; }
+  .os-here { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all; margin-bottom: 8px; }
+  .os-list { max-height: 260px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+  .os-list button { text-align: left; }
   .modal-grid > .field { min-width: 0; } .modal-grid select { width: 100%; min-width: 0; }
   .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
   .plex-loc { margin: 4px 0 4px 8px; font-size: 13px; }
@@ -410,6 +415,54 @@
   </section>
 
   <section id="view-settings" class="view">
+    <div class="card" id="outCard" style="padding:16px;max-width:760px;margin:0 auto 14px;">
+      <h2 style="margin:0 0 4px;font-size:16px;">Clean copies</h2>
+      <div class="subtext" style="margin-bottom:12px;">
+        Where rendered copies are saved and how they are made. The Render dialog starts with these choices and can
+        change them for one film. Originals are never modified, moved or deleted.
+      </div>
+      <div class="field"><label for="osMode">Save clean copies</label>
+        <select id="osMode" onchange="outShow()">
+          <option value="same-folder">Next to the original, as a Plex edition</option>
+          <option value="clean-library">In a separate clean library folder</option>
+          <option value="separate-dir" id="osSeparate" hidden>In the output folder set on the server</option>
+        </select></div>
+      <div id="osFolderRow" class="field" style="margin-top:10px;"><label for="osFolder">Clean library folder</label>
+        <div class="os-folder"><input type="text" id="osFolder" autocomplete="off" spellcheck="false" placeholder="No folder picked"><button id="osBrowse" onclick="outBrowse()">Browse...</button></div>
+        <span>Point a Plex library at this folder. Films in it are not listed as films to analyze.</span></div>
+      <div id="osPicker" class="os-picker" style="display:none;">
+        <div class="os-here"><span id="osHere"></span></div>
+        <div id="osList" class="os-list"></div>
+        <div class="modal-footer" style="justify-content:flex-start;margin-top:8px;flex-wrap:wrap;">
+          <button class="primary" id="osUse" onclick="outUse()">Use this folder</button>
+          <button id="osNew" onclick="outNewFolder()">New folder...</button>
+          <button onclick="outClosePicker()">Cancel</button>
+        </div>
+      </div>
+      <div class="modal-grid" style="margin-top:12px;">
+        <div class="field"><label for="osPicture">Picture</label>
+        <select id="osPicture">
+          <option value="1080p-sdr">1080p SDR: small file (4K is scaled down, HDR becomes SDR)</option>
+          <option value="4k-sdr">4K kept, HDR becomes SDR</option>
+          <option value="4k-hdr">4K HDR kept, lower bitrate</option>
+          <option value="original">Original picture (copied untouched when possible)</option>
+        </select></div>
+        <div class="field"><label for="osSound">Sound (made after the mutes)</label>
+        <select id="osSound">
+          <option value="both">Stereo (played by default, dialogue at full level) plus 5.1</option>
+          <option value="stereo">Stereo only</option>
+          <option value="5.1">5.1 only</option>
+          <option value="original">Original layout, every kept track</option>
+        </select></div>
+        <div class="field"><label for="osCuts">Cut scenes</label>
+        <select id="osCuts">
+          <option value="blank">Black screen and silence (film keeps its length)</option>
+          <option value="splice">Remove the scene (fade or card; the film gets shorter)</option>
+        </select></div>
+      </div>
+      <div class="modal-footer" style="justify-content:flex-start;margin-top:6px;"><button class="primary" id="osSave" onclick="outSave()">Save</button></div>
+      <div id="osResult" style="font-size:14px;margin-top:8px;" role="status"></div>
+    </div>
     <div class="card" style="padding:16px;max-width:760px;margin:0 auto;">
       <h2 style="margin:0 0 4px;font-size:16px;">Automatic analysis of new media</h2>
       <div class="subtext" style="margin-bottom:12px;">
@@ -723,7 +776,7 @@ function switchTab(tab) {
   setHash(tab === "review" ? (currentVideoId ? "review/" + currentVideoId : "review") : (tab === "library" ? "" : tab));
   if (tab === "library") loadLibrary();
   if (tab === "jobs") loadJobs();
-  if (tab === "settings") loadAuto();
+  if (tab === "settings") { loadOutput(); loadAuto(); }
   if (tab === "review") { if (typeof reviewTabShown === "function") reviewTabShown(); }
   else if (typeof reviewTabHidden === "function") reviewTabHidden();
 }
@@ -848,6 +901,79 @@ function updateModelOptions() {
   if (be === "faster-whisper" && sel.value.indexOf("-q") !== -1) sel.value = "large-v3-turbo";
 }
 
+// ---- output settings (Settings tab, "Clean copies")
+let outHere = "";
+function outEl(id) { return document.getElementById(id); }
+function outSay(ok, text) {
+  outEl("osResult").textContent = text || "";
+  outEl("osResult").style.color = ok ? "var(--green)" : "var(--red)";
+}
+function outShow() { outEl("osFolderRow").style.display = outEl("osMode").value === "clean-library" ? "" : "none"; if (outEl("osMode").value !== "clean-library") outClosePicker(); }
+function outFill(o) {
+  outEl("osSeparate").hidden = o.output_mode !== "separate-dir";
+  outEl("osMode").value = o.output_mode;
+  outEl("osFolder").value = o.clean_library || "";
+  outEl("osPicture").value = o.picture; outEl("osSound").value = o.sound; outEl("osCuts").value = o.cuts;
+  outShow();
+}
+async function loadOutput() {
+  outClosePicker();
+  try {
+    const o = await api("/api/output");
+    outFill(o);
+    if (o.output_mode === "clean-library" && !o.clean_library_ok) outSay(false, "The app cannot see this folder right now.");
+    else outSay(true, "");
+  } catch (e) { outSay(false, "Could not load these settings: " + e.message); }
+}
+async function outBrowse(path) {
+  try {
+    const typed = outEl("osFolder").value.trim();
+    let r;
+    if (path === undefined && typed) {
+      try { r = await api("/api/folders?path=" + encodeURIComponent(typed)); } catch (e) { r = null; }
+    }
+    if (!r) r = await api("/api/folders?path=" + encodeURIComponent(path || ""));
+    outHere = r.path;
+    outEl("osHere").textContent = r.path || "Drives";
+    outEl("osUse").disabled = outEl("osNew").disabled = !r.path;
+    const list = outEl("osList");
+    list.textContent = "";
+    const add = function(label, target) {
+      const b = document.createElement("button");
+      b.type = "button"; b.textContent = label;
+      b.onclick = function() { outBrowse(target); };
+      list.appendChild(b);
+    };
+    if (r.parent) add("\u2191 Up one folder", r.parent);
+    r.folders.forEach(function(f) { add(f.name, f.path); });
+    if (!r.folders.length) { const d = document.createElement("div"); d.className = "subtext"; d.textContent = "No folders in here."; list.appendChild(d); }
+    list.scrollTop = 0;
+    outEl("osPicker").style.display = "";
+    outSay(true, "");
+  } catch (e) { outSay(false, e.message); }
+}
+function outClosePicker() { outEl("osPicker").style.display = "none"; }
+function outUse() { outEl("osFolder").value = outHere; outClosePicker(); outSay(true, "Folder picked. Press Save to use it."); }
+async function outNewFolder() {
+  const name = prompt("Name of the new folder in " + outHere, "Movies-cleaned");
+  if (!name) return;
+  try { const r = await api("/api/folders", { method: "POST", body: JSON.stringify({ parent: outHere, name: name }) }); await outBrowse(r.path); }
+  catch (e) { outSay(false, e.message); }
+}
+async function outSave() {
+  const mode = outEl("osMode").value;
+  outEl("osSave").disabled = true;
+  try {
+    outFill(await api("/api/output", { method: "PUT", body: JSON.stringify({
+      output_mode: mode, clean_library: mode === "clean-library" ? outEl("osFolder").value.trim() : null,
+      picture: outEl("osPicture").value, sound: outEl("osSound").value, cuts: outEl("osCuts").value }) }));
+    outClosePicker();
+    outSay(true, "Saved. The next render uses these settings.");
+    loadInfo();
+  } catch (e) { outSay(false, e.message); }
+  outEl("osSave").disabled = false;
+}
+
 function openAnalyzeModal(videoId) {
   modalVideoId = videoId;
   document.getElementById("analyzeTargetName").textContent = findVideoName(videoId);
@@ -858,7 +984,7 @@ function openAnalyzeModal(videoId) {
 function setOutputModes() {
   const opt = document.getElementById("rnLibOpt");
   opt.disabled = !sysInfo.clean_library;
-  opt.textContent = sysInfo.clean_library ? "Clean library: " + sysInfo.clean_library + " (Title (Year)/Title (Year).mkv)" : "Clean library (not set: CLEANFILTER_CLEAN_LIBRARY)";
+  opt.textContent = sysInfo.clean_library ? "Clean library: " + sysInfo.clean_library + " (Title (Year)/Title (Year).mkv)" : "Clean library (pick a folder in Settings)";
   document.getElementById("rnOutputMode").value = sysInfo.output_mode === "clean-library" && !sysInfo.clean_library ? "same-folder" : (sysInfo.output_mode || "same-folder");
 }
 
@@ -1418,7 +1544,7 @@ async function init() {
   }
   const route = decodeURIComponent(location.hash.replace(/^#/, ""));
   if (route.indexOf("review/") === 0) openReview(route.slice(7)).catch(function(e) { toast("Could not open review: " + e.message); });
-  else if (route === "jobs" || route === "review") switchTab(route);
+  else if (route === "jobs" || route === "review" || route === "settings") switchTab(route);
   loadJobs();
   setInterval(pollJobs, 2000);
 }
