@@ -565,6 +565,7 @@
     <label class="check-row"><input type="checkbox" id="anScenes" checked> Detect sex scenes (adds about 10 to 30 minutes)</label>
     <div class="field"><label for="anThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
       <select id="anThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
+    <label class="check-row"><input type="checkbox" id="anAgain"> Transcribe again (otherwise a film analyzed before reuses what was heard then, and only word-list changes are applied: minutes instead of a full pass)</label>
     <label class="check-row"><input type="checkbox" id="anCrude" checked> Detect crude lines without swear words: innuendo, crude jokes, slurs (uses the language model from Settings, or a weaker local filter)</label>
     <div class="modal-footer">
       <button onclick="closeModals()">Cancel</button>
@@ -861,6 +862,7 @@ async function submitAnalyze() {
     scenes: document.getElementById("anScenes").checked,
     crude: document.getElementById("anCrude").checked,
     thorough: triState(document.getElementById("anThorough").value),
+    transcribe_again: document.getElementById("anAgain").checked,
     overwrite: true,
   };
   try {

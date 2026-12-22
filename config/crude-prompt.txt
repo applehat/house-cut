@@ -13,6 +13,8 @@ Flag a line when it contains or clearly alludes to:
 - bodily: crude jokes about bodily functions, fluids or sex-related illness
 - slur: insults aimed at race, religion, sex, sexuality or disability
 - drugs: drug use played for laughs
+- swearing: swear words and profane phrases, also invented, compound, misspelled or half-bleeped ones
+  ("shit-knot", "mother-effer"), and God's or Jesus' name used as a curse
 - other: anything else as unsuitable, such as sexual insults or jokes about sexual abuse
 
 Think about how each line sounds in its scene. Films hide this in puns, brand names, nicknames, song
@@ -20,7 +22,6 @@ lyrics and half-finished sentences, and one joke is often split over several lin
 carries part of it. The very first and last lines matter as much as the rest.
 
 Do not flag:
-- plain swearing with no other meaning ("What the fuck?", "Shit!"): another step mutes swear words
 - violence, threats, death, and mild rudeness such as "idiot", "shut up" or "butt"
 - ordinary affection, kissing, marriage, pregnancy or medical talk without a joke in it
 - an innocent line that merely stands next to a crude one

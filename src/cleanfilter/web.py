@@ -378,6 +378,7 @@ class AnalyzeRequest(BaseModel):
     scenes: bool = True  # scene-level sex-scene detection
     crude: bool = True  # crude-line filter: lines sexual or crude by meaning
     thorough: bool | None = None  # also transcribe the centre channel (None = automatic: on with a GPU)
+    transcribe_again: bool = False  # ignore the saved transcript of an earlier analysis
     fps: float = 2.0
     threshold: float = 0.45
     policy: str = "auto"
@@ -1195,6 +1196,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         cmd.append("--crude" if body.crude else "--no-crude")
         if body.thorough is not None:
             cmd.append("--thorough" if body.thorough else "--no-thorough")
+        if body.transcribe_again:
+            cmd.append("--transcribe-again")
         if body.overwrite:
             cmd.append("--overwrite")
         if cfg.review_dir:

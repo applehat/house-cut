@@ -1058,6 +1058,7 @@ function rvRenderPanel() {
     rvSourceHtml(s) +
     rvMuteScopeHtml(s) +
     rvSubNoteHtml(s, true) +
+    rvSuggestionHtml(s) +
     '<div class="rv-p-row">' +
       '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
       '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
@@ -1147,6 +1148,27 @@ async function rvFillSubPreview(s) {
     rvSubCache.set(key, val);
   }
   document.querySelectorAll('.rv-subprev[data-id="' + CSS.escape(s.id || "") + '"]').forEach(function(el) { el.textContent = val; });
+}
+
+// The language model's rewrite of a crude line ("" = drop the line), offered next to the subtitle text.
+function rvSuggestionHtml(s) {
+  const c = s.crude && s.crude.clean;
+  if (c == null || s.subtitle_text === c) return "";
+  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute"; }).length;
+  return '<div class="rv-subnote">Suggested subtitle: <b>' + esc(c === "" ? "(remove the line)" : c) + "</b> " +
+    '<button class="sm" data-p="subsugg">Use</button>' +
+    (n > 1 ? ' <button class="sm" data-p="subsuggall" title="Use the suggested subtitle for every muted crude line that has one and no text of your own">Use all ' + n + "</button>" : "") + "</div>";
+}
+
+function rvUseAllSuggestions() {
+  let n = 0;
+  for (const x of rvSegs()) {
+    if (x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute") { x.subtitle_text = x.crude.clean; n++; }
+  }
+  if (!n) return;
+  rvMarkDirty();
+  rvRenderPanel();
+  rvRenderQueue();
 }
 
 function rvSetSubText(s, val) {
@@ -1832,6 +1854,8 @@ function rvKey(ev) {
     else if (b.dataset.p === "split") rvSplitSelected();
     else if (b.dataset.p === "summary") rvWriteSummary(s);
     else if (b.dataset.p === "subauto") rvSetSubText(s, null);
+    else if (b.dataset.p === "subsugg") rvSetSubText(s, s.crude.clean);
+    else if (b.dataset.p === "subsuggall") rvUseAllSuggestions();
     else if (b.dataset.p && b.dataset.p.indexOf("scope:") === 0) rvSetMuteScope(s, b.dataset.p.slice(6));
   });
   rvEl("rvPanel").addEventListener("change", function(ev) {

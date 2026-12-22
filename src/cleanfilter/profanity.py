@@ -476,8 +476,11 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
            audio_stream: int | None = None, vad: bool = True, log=sys.stderr, device: str = "auto",
            cross_check_subs: bool = True, backend: str | None = None,
            thorough: bool | None = None, mode: str | None = None, close_pass: bool | None = None,
-           audio_dir: str | Path | None = None) -> dict:
-    """thorough: also transcribe the centre channel alone (surround tracks) and union the hits.
+           audio_dir: str | Path | None = None, reuse: dict | None = None) -> dict:
+    """reuse: the saved words of an earlier full analysis of this file (see detect_close): nothing is
+    transcribed again, the word list is applied to what was heard then.
+
+    thorough: also transcribe the centre channel alone (surround tracks) and union the hits.
     None = automatic: on when transcription runs on a GPU, off on CPU (it would double the time).
 
     close_pass (default on): subtitles first, every listed word timed by a close look at the audio
@@ -521,7 +524,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
             return detect_close(video, sub_text=sub_text, sub_origin=sub_origin, mode=mode, wl=wl,
                                 backend=backend, model=model, language=language, threads=threads, vad=vad,
                                 device=device, audio_stream=audio_stream, thorough=thorough, dur=dur,
-                                tiers=tiers, log=log, audio_dir=audio_dir)
+                                tiers=tiers, log=log, audio_dir=audio_dir, reuse=reuse)
         except subprocess.CalledProcessError as e:
             print(f"warning: the close pass could not decode the audio ({e}); using Whisper word times",
                   file=log, flush=True)
@@ -678,8 +681,13 @@ def _guided_offsets(audio, cues, wl, backend: str, model: str, language, device,
 def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, mode: str, wl: WordList,
                  backend: str | None, model: str | None, language: str | None, threads: int, vad: bool,
                  device: str, audio_stream: int | None, thorough: bool | None, dur: float, tiers,
-                 log=sys.stderr, audio_dir: str | Path | None = None) -> dict:
+                 log=sys.stderr, audio_dir: str | Path | None = None, reuse: dict | None = None) -> dict:
     """Subtitles-first detection with close-pass timing (see closepass.py).
+
+    reuse: an earlier result of this function for the same file (its "words", "centre_words", "whisper",
+    "transcript", "thorough" and close_pass "targets"). The film is not transcribed again: the word list is
+    applied to the saved words and the subtitles, words that already have a timing keep it, and only new
+    ones are timed on the audio (which is decoded only then).
 
     mode "full": a whole-film Whisper pass (and the centre-channel pass) finds listed words the
     subtitles do not have; "guided": only the windows around subtitle cues with listed words are
@@ -698,22 +706,38 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
         cues = None
     if cues is None:
         mode = "full"
+    if reuse and (mode != "full" or not reuse.get("words")):
+        reuse = None
     print(f"[profanity] subtitles-first analysis, mode={mode}, subtitles={sub_origin or 'none'}, "
           f"backend={be} model={model} ({choice['reason']})", file=log, flush=True)
     timings: dict = {}
     # the decoded WAVs are memory-mapped; Windows cannot delete a mapped file, so the maps are closed
     # before the folder goes (and a leftover temp file never throws the finished analysis away)
     with tempfile.TemporaryDirectory(prefix="cleanfilter-prof-", ignore_cleanup_errors=True) as td:
-        t1 = time.time()
-        audio = closepass.FilmAudio.decode(video, audio_stream, lay["centre"], Path(audio_dir or td), log)
-        timings["decode_s"] = round(time.time() - t1, 1)
+        def decode():
+            t = time.time()
+            au = closepass.FilmAudio.decode(video, audio_stream, lay["centre"], Path(audio_dir or td), log)
+            timings["decode_s"] = round(time.time() - t, 1)
+            return au
+
+        def saved(key):
+            return [Word(float(w["start"]), float(w["end"]), normalize(str(w["word"])), str(w["word"]), 1.0)
+                    for w in reuse[key]]
+
+        audio = None if reuse else decode()     # with saved words the audio is needed only to time new ones
+        cw = None
         words: list[Word] = []
         meta: dict = {}
         hits: list[dict] = []
         thorough_info = None
         if mode == "full":
             t1 = time.time()
-            if be == "whispercpp":
+            if reuse:
+                words = saved("words")
+                meta = {**(reuse.get("whisper") or {}), "transcript": reuse.get("transcript", []), "reused": True}
+                print(f"[profanity] using the saved transcript ({len(words)} words); nothing is transcribed again",
+                      file=log, flush=True)
+            elif be == "whispercpp":
                 from . import whispercpp
                 words, meta = whispercpp.transcribe(video, model, language=language, threads=threads,
                                                     audio_stream=audio_stream, vad=vad, device=device,
@@ -729,8 +753,13 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
                 thorough = str(meta.get("device", "")).lower() in ("cuda", "gpu")
             if thorough:
                 t1 = time.time()
-                cw, thorough_info = thorough_pass(video, audio_stream, model, language, threads, vad, device, be,
-                                                  wl, 0.0, 0.0, dur, log, wav=audio.fc_path)
+                if reuse:
+                    cw = saved("centre_words") if reuse.get("centre_words") else None
+                    thorough_info = ({**(reuse.get("thorough") or {}), "reused": True} if cw is not None else
+                                     {"skipped": "the saved analysis has no dialogue-channel words"})
+                else:
+                    cw, thorough_info = thorough_pass(video, audio_stream, model, language, threads, vad, device, be,
+                                                      wl, 0.0, 0.0, dur, log, wav=audio.fc_path)
                 if cw is not None:
                     chits = match_words(cw, wl, 0.0, 0.0)
                     new = union_centre_hits(hits, chits)
@@ -752,11 +781,31 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
         targets += closepass.whisper_targets(rest, len(targets))
         print(f"[closepass] {sum(1 for t in targets if t.origin == 'subtitles')} listed words in the subtitles, "
               f"{len(rest)} more heard only by Whisper", file=log, flush=True)
-        info = closepass.locate(targets, audio, wl, backend=be, model=model, language=language or "en",
-                                device=device, long_words=words or None, cues=cues, offsets=offsets,
-                                prior_words=prior, log=log)
+        todo = targets
+        if reuse:
+            old = {(round(float(o["expect"][0]), 2), round(float(o["expect"][1]), 2), o.get("label")): o
+                   for o in (reuse.get("close_pass") or {}).get("targets", []) if o.get("timing") and "reason" in o}
+            todo = []
+            for t in targets:
+                o = old.get((round(t.expect[0], 2), round(t.expect[1], 2), t.label))
+                if o and o.get("matched") == t.entry and o.get("mute") and o["mute"][0] is not None:
+                    t.timing, t.reason, t.evidence = o["timing"], o["reason"], o.get("evidence") or {}
+                    t.word = tuple(o["word"]) if o.get("word") else None
+                    t.start, t.end = o["mute"]
+                else:
+                    todo.append(t)
+            print(f"[closepass] {len(targets) - len(todo)} words keep their timing from the saved analysis, "
+                  f"{len(todo)} to time", file=log, flush=True)
+        if audio is None and (todo or audio_dir):
+            audio = decode()
+        info = (closepass.locate(todo, audio, wl, backend=be, model=model, language=language or "en",
+                                 device=device, long_words=words or None, cues=cues, offsets=offsets,
+                                 prior_words=prior, log=log) if todo else {"targets": 0, "elapsed_s": 0.0})
+        if reuse:
+            info["reused_timings"] = len(targets) - len(todo)
         timings["close_pass_s"] = info.get("elapsed_s")
-        audio.close()
+        if audio is not None:
+            audio.close()
     for t in targets:
         if t.origin == "subtitles" and t.heard is not None:
             t.origin = "whisper"  # heard by the long pass and in the subtitles: the usual case
@@ -787,7 +836,8 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
                        "targets": [{"id": t.id, "label": t.label, "matched": t.entry, "origin": t.origin,
                                     "expect": [round(t.expect[0], 3), round(t.expect[1], 3)],
                                     "timing": t.timing, "word": list(t.word) if t.word else None,
-                                    "mute": [t.start, t.end], "evidence": t.evidence} for t in targets]},
+                                    "mute": [t.start, t.end], "reason": t.reason, "evidence": t.evidence}
+                                   for t in targets]},
     }
     if mode == "full":
         result["whisper"] = {k: v for k, v in meta.items() if k != "transcript"}
@@ -799,6 +849,10 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
         result["backend"], result["model"], result["device"] = meta.get("backend"), meta.get("model"), meta.get("device")
         result["transcript"] = meta.get("transcript", [])
         result["words"] = [{"start": round(w.start, 3), "end": round(w.end, 3), "word": w.raw} for w in words]
+        if cw is not None:
+            result["centre_words"] = [{"start": round(w.start, 3), "end": round(w.end, 3), "word": w.raw} for w in cw]
+        if reuse:
+            result["reused_transcript"] = True
         if thorough_info is not None:
             result["thorough"] = thorough_info
     else:

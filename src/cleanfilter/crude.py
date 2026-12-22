@@ -354,7 +354,7 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
            device: str = "auto", duration: float | None = None, scorer=None, client=None,
            use_llm: bool = True, terms: "Terms | None" = None, audio=None, audio_stream: int | None = None,
            clock_offsets: dict | None = None, align: bool = True, words_muted: bool = False,
-           log=sys.stderr, **params) -> dict:
+           muted_spans: list | None = None, log=sys.stderr, **params) -> dict:
     """Find crude lines. Returns {"segments", "info"}.
 
     cues: subtitle cues (read from the video when None); words: Whisper words, used when there are no
@@ -362,7 +362,9 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
     from Settings or the environment, unless use_llm is False). audio: a closepass.FilmAudio already
     decoded (else the video's audio is decoded when something was flagged). clock_offsets: the profanity
     pass's per-block subtitle clock offsets. words_muted: the language pass runs too, so lines that are
-    only listed words are left to it."""
+    only listed words are left to it. muted_spans: [(start, end)] of the language pass's mutes (film time):
+    a line the model flags for its swearing alone is added only where none of them covers it, so the model
+    backs up the word list (invented swear words, words the other steps missed) without doubling its mutes."""
     from . import crude_llm, llm
     from .cli import config_dir
     from .wordlist import WordList
@@ -433,7 +435,8 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
                 notes[i] = {"judge": client.model, "why": "the language model's provider refused to read this line"}
         for i, f in verdict.flags.items():
             base[i] = f.score
-            notes[i] = {"judge": client.model, "category": f.category, "why": f.reason or f.category}
+            notes[i] = {"judge": client.model, "category": f.category, "why": f.reason or f.category,
+                        "words": f.words, **({"clean": f.clean} if f.clean is not None else {})}
     terms = terms or Terms()
     found = [terms.find(t) for t in texts]
     scores = combine(base, [f[0] for f in found])
@@ -446,6 +449,32 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
         for k, t in enumerate(texts):
             if scores[k] > 0 and only_listed(t, wl):
                 scores[k] = 0.0
+    # ---- swearing the model found: keep only what the language pass has no mute for
+    swearing = {"flagged": 0, "already_muted": 0, "added": 0, "unlisted_words": []}
+    if verdict:
+        from .profanity import offsets_from
+        off = offsets_from(clock_offsets) if clock_offsets and lines and lines[0]["source"] != "transcript" else None
+        tol = 1.0 if (off or (lines and lines[0]["source"] == "transcript")) else 6.5   # an unmeasured subtitle clock drifts
+        unlisted: set[str] = set()
+        for i, f in verdict.flags.items():
+            if f.category != crude_llm.SWEARING or scores[i] <= 0:
+                continue
+            swearing["flagged"] += 1
+            listed = bool(f.words) and only_listed(f.words, wl)
+            sh = off(lines[i]["start"]) if off else 0.0
+            a, b = lines[i]["start"] + sh - tol, lines[i]["end"] + sh + tol
+            covered = any(float(s) < b and a < float(e) for s, e in (muted_spans or []))
+            if covered or (muted_spans is None and words_muted and listed):
+                scores[i] = 0.0
+                swearing["already_muted"] += 1
+                continue
+            swearing["added"] += 1
+            if f.words and not listed:
+                unlisted.add(f.words.lower())
+        swearing["unlisted_words"] = sorted(unlisted)[:200]
+        if swearing["flagged"]:
+            print(f"[crude] swearing found by the language model: {swearing['flagged']} lines, "
+                  f"{swearing['already_muted']} already muted, {swearing['added']} added", file=log, flush=True)
     p = {"mute_threshold": MUTE_THRESHOLD, "review_threshold": REVIEW_THRESHOLD} | {
         k: float(v) for k, v in params.items() if k in ("mute_threshold", "review_threshold") and v is not None}
     flagged = [k for k in range(len(lines)) if scores[k] >= p["review_threshold"]]
@@ -470,6 +499,8 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
             if todo else None, "thresholds": p,
             "lines": {"transcript": src.get("transcript", 0), "subtitles": src.get("subtitles", 0)},
             "subtitles": origin, "segments": len(segs), "muted": sum(1 for s in segs if s["action"] == "mute"),
+            **({"swearing": swearing} if verdict else {}),
+            "suggested_subtitles": sum(1 for s in segs if (s.get("crude") or {}).get("clean") is not None),
             "timing": aligned, "timing_counts": dict(Counter(s["crude"]["timing"] for s in segs)),
             "timings": timings, "elapsed_s": timings["elapsed_s"]}
     return {"segments": segs, "info": info}

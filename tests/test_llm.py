@@ -336,6 +336,30 @@ class TestDetect(Base):
         self.assertIn(("Hello there.", "keep"), [(s["label"], s["action"]) for s in res["segments"]])   # refused: for review
         self.assertIn("local filter is not available", self.log.getvalue())
 
+    def test_swearing_is_added_only_where_nothing_mutes_it(self) -> None:
+        # line 2 (3-5 s): an invented swear word; line 3 (6-8 s): swearing the language pass already mutes
+        f = self.fake(json.dumps({"lines": [
+            {"n": 2, "words": "NAUGHTY", "category": "swearing", "confidence": 90, "reason": "invented swear word"},
+            {"n": 3, "words": "ZESTY", "category": "swearing", "confidence": 90, "reason": "swear word"}]}))
+        llm.save(self.cfg, f.url, "m1", KEY)
+        res = self.detect(words_muted=True, muted_spans=[(6.6, 6.9)], clock_offsets={0: 0.0})
+        self.assertEqual([s["label"] for s in res["segments"]], ["NAUGHTY joke."])
+        self.assertEqual(res["segments"][0]["crude"]["category"], "swearing")
+        sw = res["info"]["swearing"]
+        self.assertEqual((sw["flagged"], sw["already_muted"], sw["added"]), (2, 1, 1))
+        self.assertEqual(sw["unlisted_words"], ["naughty"])
+
+    def test_suggested_subtitle_comes_with_the_flag(self) -> None:
+        f = self.fake(json.dumps({"lines": [
+            {"n": 2, "words": "NAUGHTY", "category": "sexual", "confidence": 90, "reason": "r", "clean": "Silly joke."},
+            {"n": 3, "words": "ZESTY", "category": "sexual", "confidence": 90, "reason": "r", "clean": "ZESTY talk."}]}))
+        llm.save(self.cfg, f.url, "m1", KEY)
+        res = self.detect()
+        by = {s["label"]: s["crude"] for s in res["segments"]}
+        self.assertEqual(by["NAUGHTY joke."]["clean"], "Silly joke.")
+        self.assertNotIn("clean", by["ZESTY talk."])     # unchanged line: not a suggestion
+        self.assertEqual(res["info"]["suggested_subtitles"], 1)
+
     def test_lines_of_only_listed_words(self) -> None:
         f = self.fake(json.dumps({"lines": [{"n": 4, "confidence": 95}, {"n": 2, "confidence": 30}]}))
         llm.save(self.cfg, f.url, "m1", KEY)

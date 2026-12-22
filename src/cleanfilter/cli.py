@@ -176,9 +176,12 @@ def cmd_detect_crude(a) -> int:
         if a.subs:
             from .subtitles import parse_cues
             cues = parse_cues(Path(a.subs).read_text(encoding="utf-8", errors="replace"))
-    close = (read_json(a.profanity).get("close_pass") or {}) if a.profanity else {}
+    pj = read_json(a.profanity) if a.profanity else None
+    close = (pj.get("close_pass") or {}) if pj else {}
     res = crude.detect(video, words=words, cues=cues, wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                        audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
+                       words_muted=pj is not None,
+                       muted_spans=[(s["start"], s["end"]) for s in pj.get("segments", [])] if pj else None,
                        use_llm=a.llm, device=a.device, mute_threshold=a.mute_threshold, review_threshold=a.review_threshold)
     out = Path(a.output) if a.output else src.with_name(f"{src.stem}.crude.json")
     write_json(out, res)
@@ -189,6 +192,45 @@ def cmd_detect_crude(a) -> int:
     return 0
 
 
+LANGUAGE_KEYS = ("words", "centre_words", "transcript", "whisper", "thorough", "mode")
+
+
+def language_path_for(video: Path, a) -> Path:
+    """Next to the review file: what the language pass heard, so a changed word list can be applied
+    without transcribing the film again."""
+    from . import review
+    rp = review.review_path_for(video, review_dir(a.review_dir) or work_dir(video, a.work_dir))
+    name = rp.name[: -len(".cleanfilter.json")] if rp.name.endswith(".cleanfilter.json") else rp.stem
+    return rp.with_name(name + ".cleanfilter.language.json")
+
+
+def load_language(path: Path, video: Path, a) -> dict | None:
+    """The saved words of this exact file, unless the owner asked to transcribe again."""
+    if getattr(a, "transcribe_again", False) or not path.exists():
+        return None
+    try:
+        d = read_json(path)
+        st = video.stat()
+        if d.get("schema") != "cleanfilter-language" or d.get("size") != st.st_size or d.get("mtime") != int(st.st_mtime):
+            return None
+        return d if d.get("words") else None
+    except (OSError, ValueError):
+        return None
+
+
+def save_language(path: Path, video: Path, prof: dict) -> None:
+    if not prof.get("words") or not prof.get("close_pass"):
+        return
+    try:
+        st = video.stat()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_json(path, {"schema": "cleanfilter-language", "version": 1, "video": video.name, "size": st.st_size,
+                          "mtime": int(st.st_mtime), **{k: prof[k] for k in LANGUAGE_KEYS if k in prof},
+                          "close_pass": {"targets": prof["close_pass"].get("targets", [])}})
+    except OSError as e:
+        print(f"[profanity] could not save the transcript for later ({e})", file=sys.stderr, flush=True)
+
+
 def analyze_one(video: Path, a) -> Path:
     from . import profanity, nudity, review
     t0 = time.time()
@@ -197,13 +239,15 @@ def analyze_one(video: Path, a) -> Path:
     if getattr(a, "crude", False) and not a.no_profanity:
         import tempfile    # the crude-line filter times its lines on the audio the profanity pass decodes
         audio_dir = tempfile.TemporaryDirectory(prefix="cleanfilter-audio-", ignore_cleanup_errors=True)
+    lang_file = language_path_for(video, a)
     if not a.no_profanity:
-        prof = profanity.detect(video, source=a.source, model=a.model, compute_type=a.compute_type,
+        prof = profanity.detect(video, reuse=load_language(lang_file, video, a), source=a.source, model=a.model, compute_type=a.compute_type,
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
                                 backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
                                 close_pass=a.close_pass, audio_dir=audio_dir.name if audio_dir else None)
+        save_language(lang_file, video, prof)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
@@ -272,6 +316,7 @@ def analyze_one(video: Path, a) -> Path:
                               tiers=_tiers(a.tiers), device=a.device, audio=audio,
                               audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
                               use_llm=a.llm, words_muted=prof is not None,
+                              muted_spans=[(s["start"], s["end"]) for s in prof.get("segments", [])] if prof else None,
                               duration=float((prof or nud or {}).get("duration") or 0) or _media.duration(video))
         except Exception as e:  # on by default: a failed download must not throw the rest of the analysis away
             print(f"[crude] WARNING: crude-line detection failed and was skipped: {e}", file=sys.stderr, flush=True)
@@ -589,6 +634,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help="also transcribe the centre channel alone (surround tracks only) and add the "
                             "words the main pass missed. Default: on when transcription runs on a GPU "
                             "(about 2 minutes extra per film), off on CPU. --no-thorough turns it off")
+        q.add_argument("--transcribe-again", action="store_true",
+                       help="transcribe the film again even when an earlier analysis saved what it heard "
+                            "(default: reuse it, so a changed word list takes minutes instead of a full pass)")
         q.add_argument("--mode", choices=["full", "guided"], default=None,
                        help="with subtitles: full (default) = whole-film Whisper pass plus a close look at every "
                             "listed word; guided = only look around the subtitle lines with listed words (faster, "
