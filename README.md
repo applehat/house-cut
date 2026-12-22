@@ -620,7 +620,9 @@ always, and the other channels only where they carry the word too**, so the musi
 on instead of a hole in the sound. During the mute the other channels are also turned down by 18 dB
 (`CLEANFILTER_DUCK_DB`, 0 = leave them alone), because a loud word echoes faintly in them. A **shouted word** (the dialogue channel peaks at -21 dBFS or
 more over its loudest 0.3 s; `CLEANFILTER_LOUD_DB`, 0 switches the rule off) silences every channel: its echo
-in the other channels stays audible even when turned down.
+in the other channels stays audible even when turned down. In the review, each muted segment has
+*Silence during this mute*: **Automatic** (the rules above), **Dialogue only** or **Everything**
+(`mute_all` false / true on the segment); tapping a choice replays the segment so you can compare them.
 `--mute-mode all`, or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog,
 silences every channel instead. The other channels are silenced
 over a mute when their level relative to the centre is above -12 dB (`--centre-threshold`), when a transcription of

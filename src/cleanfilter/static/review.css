@@ -140,6 +140,8 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
 .rv-acts button { border: none; border-radius: 0; padding: 6px 4px; font-size: 12px; background: var(--surface-2); color: var(--muted); min-height: 30px; }
 .rv-acts button + button { border-left: 1px solid var(--border); }
 .rv-acts button.sel-mute { background: var(--blue-dim); color: var(--blue); font-weight: 600; }
+.rv-scope { align-items: center; gap: 6px; flex-wrap: wrap; }
+.rv-scope button.sel-mute { background: var(--blue-dim); color: var(--blue); border-color: var(--blue); font-weight: 600; }
 .rv-acts button.sel-cut { background: var(--red-dim); color: var(--red); font-weight: 600; }
 .rv-acts button.sel-blur { background: var(--purple-dim); color: var(--purple); font-weight: 600; }
 .rv-acts button.sel-keep { background: var(--green-dim); color: var(--green); font-weight: 600; }

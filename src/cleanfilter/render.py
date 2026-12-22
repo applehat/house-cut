@@ -187,7 +187,7 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
             notes[ai] = "full mute (no centre channel)"
             continue
         if dry_run:
-            others[ai] = forced
+            others[ai] = [f for f in forced if not f.get("centre_only")]
             notes[ai] = "centre-aware (plan skipped in a dry run)"
             continue
         print(f"[centre] audio stream {ai} ({lay['layout']}): checking {len(mutes)} mutes", file=log, flush=True)
@@ -201,9 +201,24 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
     return others, notes
 
 
+def forced_spans(segs: list[dict]) -> list[dict]:
+    """The reviewer's per-segment choice for surround tracks: mute_all true = silence every channel,
+    mute_all false = the dialogue channel only (marked centre_only), absent = automatic."""
+    out = []
+    for s in segs:
+        if s.get("action") != "mute" or s.get("mute_all") is None:
+            continue
+        d = {"start": float(s["start"]), "end": float(s["end"])}
+        if not s["mute_all"]:
+            d["centre_only"] = True
+        out.append(d)
+    return out
+
+
 def parse_preview_mutes(spec: str | None, limit: int = 200) -> list[dict]:
     """Parse the preview's mute list: "start-end" items joined by commas (movie seconds); a trailing
-    "-a" marks a span that silences every channel even in centre mode."""
+    "-a" marks a span that silences every channel even in centre mode, "-c" one that silences the dialogue
+    channel only whatever the plan says."""
     out: list[dict] = []
     for item in (spec or "").split(","):
         item = item.strip()
@@ -216,7 +231,9 @@ def parse_preview_mutes(spec: str | None, limit: int = 200) -> list[dict]:
             raise ValueError(f"bad mute span {item!r}")
         if not (math.isfinite(a) and math.isfinite(b)) or b <= a or a < 0:
             raise ValueError(f"bad mute span {item!r}")
-        out.append({"start": a, "end": b, "action": "mute", "mute_all": len(parts) > 2 and parts[2] == "a"})
+        flag = parts[2] if len(parts) > 2 else ""
+        out.append({"start": a, "end": b, "action": "mute",
+                    "mute_all": True if flag == "a" else False if flag == "c" else None})
         if len(out) > limit:
             raise ValueError("too many mute spans")
     return out
@@ -231,7 +248,7 @@ def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: 
     where `centre.plan` (level test; no transcription, which is too slow for a preview) or a hand-set
     "mute everything" span says so."""
     mutes = merge([dict(s) for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur], gap=0.0)
-    forced = [s for s in spans if s.get("mute_all")]
+    forced = forced_spans(spans)
     notes: dict = {"mutes": len(mutes), "mode": mute_mode}
     trim = [f"[1:a:{stream}]atrim=start={pre:.3f},asetpts=PTS-STARTPTS[pv_in]"]  # input 1 starts `pre` s early
     src = "[pv_in]"
@@ -658,8 +675,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                              "review JSON, or pass --force.")
         segs = load_segments(edl)
     mutes = merge([dict(s) for s in segs if s["action"] == "mute"], gap=0.0)
-    forced_all = [{"start": float(s["start"]), "end": float(s["end"])} for s in segs
-                  if s["action"] == "mute" and s.get("mute_all")]
+    forced_all = forced_spans(segs)
     mute_mode = (mute_mode or ((doc or {}).get("audio") or {}).get("mute_mode") or DEFAULT_MUTE_MODE).lower()
     if mute_mode not in ("all", "centre"):
         raise SystemExit("mute mode must be 'all' or 'centre'")

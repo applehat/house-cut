@@ -40,8 +40,8 @@ def _ranges(doc: dict) -> tuple[list[dict], list[dict], list[dict]]:
     segs = doc.get("segments", [])
     silent = [dict(s) for s in segs if s.get("action") in ("mute", "cut", "skip")]
     mutes = merge([{"start": float(s["start"]), "end": float(s["end"]), "action": "mute"} for s in silent], gap=0.0)
-    forced = [{"start": float(s["start"]), "end": float(s["end"])} for s in segs
-              if s.get("action") == "mute" and s.get("mute_all")]
+    from .render import forced_spans
+    forced = forced_spans(segs)
     keeps = [s for s in segs if s.get("action") == "keep"]
     return mutes, forced, keeps
 

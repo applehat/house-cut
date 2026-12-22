@@ -142,6 +142,10 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     windows: list[tuple[dict, np.ndarray, dict]] = []
     memo = memo if memo is not None else {}   # (start, end) -> why it needs the other channels, or None
     loud = loud_db()
+    # a segment the reviewer set to "dialogue channel only" (mute_all false) is never widened to every channel
+    never = [f for f in (forced or []) if f.get("centre_only")]
+    forced = [f for f in (forced or []) if not f.get("centre_only")]
+    skip: set[int] = set()
     for m in mutes:
         a, b = float(m["start"]), float(m["end"])
         if (round(a, 3), round(b, 3)) in memo:
@@ -151,6 +155,9 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
             continue
         lv = window_levels(win, centre, lfe, wts)
         windows.append((m, win, lv))
+        if any(f["start"] <= a + 1e-6 and b <= f["end"] + 1e-6 for f in never):
+            skip.add(id(m))
+            continue
         if lv["others_db"] < SILENT_DB and lv["centre_db"] < SILENT_DB:
             continue
         pk = peak_db(win[:, centre])
@@ -167,7 +174,8 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
 
     n_heard = 0
     did_transcribe = False
-    rest = [(m, lv) for m, _w, lv in windows if not any(x["start"] == m["start"] for x in marked)]
+    rest = [(m, lv) for m, _w, lv in windows
+            if id(m) not in skip and not any(x["start"] == m["start"] for x in marked)]
     if transcribe and rest:
         try:
             heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log, wts)
