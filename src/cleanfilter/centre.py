@@ -5,11 +5,14 @@ only the centre keeps the film's sound bed (no "hole" in the music at every blee
 also be present in the other channels: front left/right often carry a little speech, and some
 mixes pan a voice into them. So the other channels are silenced too over a mute when either
 
-  * their level over the mute, relative to the centre channel, is above a threshold (default -12 dB;
-    in a measured 7.1 mix the median was -19 dB, the 90th percentile -8 dB), or
+  * the word is shouted (the centre channel peaks above `loud_db`): its echo carries, or
   * a transcription of those channels alone (front, surrounds, effects) hears a listed word there.
 
-Only the second test needs a speech model; without one, the level test decides alone.
+Only the second test needs a speech model; without one, the first decides alone.
+
+Loud music or effects under a word (the other channels above -12 dB relative to the centre) used to silence
+everything too. In a measured 5.1 film that rule fired on 63 of 261 mutes and the word was never heard in the
+other channels of any of them, so it is now only a tag ("music") the reviewer can filter on.
 Stereo / mono tracks and layouts without a centre channel are never planned (they are muted fully).
 """
 from __future__ import annotations
@@ -28,6 +31,7 @@ RATE = 16000
 THRESHOLD_DB = -12.0
 CONTEXT = 1.0  # seconds of audio kept around a mute for the channel-group transcription
 GAP = 1.0      # seconds of silence between windows in the transcription file
+READERS = 6    # windows read from the file side by side
 SILENT_DB = -70.0  # a window quieter than this in every channel needs nothing
 LOUD_DB = -21.0    # a word whose loudest 0.3 s on the centre channel reaches this is shouted: mute every channel
 
@@ -125,14 +129,38 @@ def _lfe_index(layout: str | None) -> int | None:
     return names.index("LFE") if "LFE" in names else None
 
 
+def _covered(a: float, b: float, spans: list[dict], eps: float = 1e-3) -> bool:
+    """Is a-b completely inside the union of the spans?"""
+    pos = a
+    for f in sorted(spans, key=lambda x: x["start"]):
+        if f["start"] > pos + eps:
+            break
+        pos = max(pos, f["end"])
+        if pos >= b - eps:
+            return True
+    return False
+
+
+def _read_all(rd, spans: list[tuple[float, float]], workers: int) -> list[np.ndarray]:
+    """Read several (start, duration) windows; each is its own ffmpeg call, so a few run side by side."""
+    if workers < 2 or len(spans) < 2:
+        return [rd(*s) for s in spans]
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(workers) as ex:
+        return list(ex.map(lambda s: rd(*s), spans))
+
+
 def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None, threshold_db: float = THRESHOLD_DB,
          transcribe: bool = True, model: str | None = None, forced: list[dict] | None = None,
          log=sys.stderr, memo: dict | None = None, reader=None) -> dict:
     """Which mutes need the non-centre channels silenced too.
 
-    Returns {"others": [ {"start","end","why"}...], "segments": n, "level": n, "heard": n,
-    "forced": n, "transcribed": bool, "ratio_db": {median, p90, max}}. `forced` are spans that must
-    always be muted on every channel (segments the reviewer or a verification pass marked so).
+    Returns {"others": [ {"start","end","why"}...], "segments": n, "loud": n, "heard": n, "music": n,
+    "forced": n, "transcribed": bool, "ratio_db": {median, p90, max}, "windows": [...]}. `forced` are spans
+    already decided (by the reviewer, the mute check or the stored plan): every channel, or with
+    "centre_only" the dialogue channel only; a mute they cover is not looked at again.
+    Each window says its "kind" ("shouted", "heard" or None) and whether "music" is loud under it
+    (the other channels above `threshold_db` relative to the centre), which decides nothing.
     `reader(start, duration)` returns a window of already decoded audio; without it each window is read
     from the file with its own ffmpeg call."""
     lay = lay or media.audio_layout(video, stream)
@@ -148,55 +176,51 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     # a segment the reviewer set to "dialogue channel only" (mute_all false) is never widened to every channel
     never = [f for f in (forced or []) if f.get("centre_only")]
     forced = [f for f in (forced or []) if not f.get("centre_only")]
-    skip: set[int] = set()
-    for m in mutes:
+    todo = [m for m in mutes if (round(float(m["start"]), 3), round(float(m["end"]), 3)) not in memo
+            and not _covered(float(m["start"]), float(m["end"]), never + forced)]
+    wins = _read_all(rd, [(float(m["start"]), float(m["end"]) - float(m["start"])) for m in todo],
+                     0 if reader else READERS)
+    for m, win in zip(todo, wins):
         a, b = float(m["start"]), float(m["end"])
-        if (round(a, 3), round(b, 3)) in memo:
-            continue
-        win = rd(a, b - a)
         if win.shape[0] < 16:
             continue
         lv = window_levels(win, centre, lfe, wts)
+        lv.update(kind=None, music=False)
         windows.append((m, win, lv))
-        if any(f["start"] <= a + 1e-6 and b <= f["end"] + 1e-6 for f in never):
-            skip.add(id(m))
-            continue
         if lv["others_db"] < SILENT_DB and lv["centre_db"] < SILENT_DB:
             continue
         pk = peak_db(win[:, centre])
         lv["centre_peak_db"] = round(pk, 1)
-        why = None
-        if lv["ratio_db"] > threshold_db:
-            why = f"level {lv['ratio_db']:+.0f} dB vs centre"
-        elif loud < 0 and pk >= loud:
+        lv["music"] = lv["ratio_db"] > threshold_db
+        if loud < 0 and pk >= loud:
+            lv["kind"] = "shouted"
             why = f"loud word (centre peaks at {pk:.0f} dB)"
-        if why:
             marked.append({"start": a, "end": b, "why": why})
             memo[(round(a, 3), round(b, 3))] = why
-    n_level = len(marked)
 
     n_heard = 0
     did_transcribe = False
     rest = [(m, lv) for m, _w, lv in windows
-            if id(m) not in skip and not any(x["start"] == m["start"] for x in marked)]
+            if lv["kind"] is None]
     if transcribe and rest:
         try:
-            heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log, wts, rd)
+            heard = _heard_in_others(video, stream, [m for m, _ in rest], centre, lfe, nch, model, log, wts, rd,
+                                     0 if reader else READERS)
             did_transcribe = True
-        except Exception as e:  # no whisper, no GPU, anything: the level test alone then decides
-            print(f"[centre] channel-group transcription skipped ({e}); using the level test only",
+        except Exception as e:  # no whisper, no GPU, anything: loudness alone then decides
+            print(f"[centre] channel-group transcription skipped ({e}); only shouted words silence every channel",
                   file=log, flush=True)
             heard = set()
-        for m, _lv in rest:
+        for m, lv in rest:
             key = (round(float(m["start"]), 3), round(float(m["end"]), 3))
             if id(m) in heard:
                 n_heard += 1
+                lv["kind"] = "heard"
                 why = "a listed word is heard in the other channels"
                 marked.append({"start": float(m["start"]), "end": float(m["end"]), "why": why})
                 memo[key] = why
             elif did_transcribe:
                 memo[key] = None
-    n_level = sum(1 for x in marked if x["why"].startswith("level"))
     n_loud = sum(1 for x in marked if x["why"].startswith("loud"))
     for k, why in memo.items():    # decisions made in an earlier round
         if why and not any(abs(x["start"] - k[0]) < 1e-6 and abs(x["end"] - k[1]) < 1e-6 for x in marked):
@@ -204,20 +228,22 @@ def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None
     n_forced = 0
     for f in forced or []:
         if not any(x["start"] <= f["start"] and f["end"] <= x["end"] for x in marked):
-            marked.append({"start": float(f["start"]), "end": float(f["end"]), "why": "set to mute everything"})
+            marked.append({"start": float(f["start"]), "end": float(f["end"]), "why": f.get("why") or "set to mute everything"})
             n_forced += 1
     marked.sort(key=lambda x: x["start"])
     ratios = [lv["ratio_db"] for _m, _w, lv in windows if lv["centre_db"] > SILENT_DB]
     stats = ({"median": round(float(np.median(ratios)), 1), "p90": round(float(np.percentile(ratios, 90)), 1),
               "max": round(float(max(ratios)), 1)} if ratios else {})
-    return {"others": marked, "segments": len(mutes), "level": n_level, "loud": n_loud, "heard": n_heard, "forced": n_forced,
+    return {"others": marked, "segments": len(mutes), "loud": n_loud, "heard": n_heard, "forced": n_forced,
+            "music": sum(1 for _m, _w, lv in windows if lv["music"]),
             "transcribed": did_transcribe, "threshold_db": threshold_db, "ratio_db": stats,
             "windows": [dict(start=float(m["start"]), end=float(m["end"]), **lv,
                              others=any(abs(x["start"] - float(m["start"])) < 1e-6 for x in marked))
                         for m, _w, lv in windows]}
 
 
-def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights=None, rd=None) -> set[int]:
+def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights=None, rd=None,
+                     workers: int = 0) -> set[int]:
     """ids of the mutes in whose window a listed word is heard in the non-centre channels."""
     from . import whispercpp
     from .profanity import match_words
@@ -225,10 +251,10 @@ def _heard_in_others(video, stream, mutes, centre, lfe, nch, model, log, weights
     wl = WordList.load()
     parts, offsets, pos = [], [], 0.0
     sil = np.zeros(int(GAP * RATE), np.float32)
-    for m in mutes:
-        t0 = max(0.0, float(m["start"]) - CONTEXT)
-        dur = float(m["end"]) + CONTEXT - t0
-        win = rd(t0, dur) if rd else read_window(video, stream, t0, dur, nch)
+    rd = rd or (lambda start, dur: read_window(video, stream, start, dur, nch))
+    starts = [max(0.0, float(m["start"]) - CONTEXT) for m in mutes]
+    wins = _read_all(rd, [(t0, float(m["end"]) + CONTEXT - t0) for m, t0 in zip(mutes, starts)], workers)
+    for m, t0, win in zip(mutes, starts, wins):
         x = others_mono(win, centre, lfe, weights)
         offsets.append((pos, pos + len(x) / RATE, t0, m))
         parts += [x, sil]

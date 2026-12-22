@@ -293,12 +293,13 @@
           <option value="playful">Playful words ("What the french toast?")</option>
           <option value="remove">Remove the word</option>
         </select></label>
-        <label title="Surround soundtracks: 'Dialogue channel' silences only the centre channel (where the speech is) plus any other channel that also carries the word, so music and effects play on. 'Everything' silences every channel. Stereo tracks are always fully muted.">Muting on surround tracks
+        <label title="Surround soundtracks: 'Dialogue channel' silences only the centre channel (where the speech is) so music and effects play on, except for shouted words and words that are also in the other speakers; each row shows which. 'Everything' silences every channel. Stereo tracks are always fully muted.">Muting on surround tracks
         <select id="rvMuteMode" onchange="rvSetMuteMode(this.value)">
           <option value="">Default (dialogue channel)</option>
           <option value="centre">Dialogue channel (music and effects play on)</option>
           <option value="all">Everything (all channels)</option>
         </select></label></div>
+      <div class="subtext" id="rvSoundNote" style="display:none;"></div>
 
       <div class="card rv-check" id="rvCheck">
         <div class="rv-check-head">
@@ -363,6 +364,7 @@
                 </div>
                 <div class="chip-group" id="rvChipsTier" aria-label="Word strength"></div>
                 <div class="chip-group" id="rvChipsStr" aria-label="How sure the detector is"></div>
+                <div class="chip-group" id="rvChipsSound" aria-label="What the mute silences"></div>
               </div>
               <div class="rv-filter-row">
                 <span class="chip" id="rvUnrevChip" role="button" tabindex="0" aria-pressed="false" onclick="rvToggleUnreviewed()">Unreviewed only</span>

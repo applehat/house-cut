@@ -41,7 +41,9 @@ def _ranges(doc: dict) -> tuple[list[dict], list[dict], list[dict]]:
     silent = [dict(s) for s in segs if s.get("action") in ("mute", "cut", "skip")]
     mutes = merge([{"start": float(s["start"]), "end": float(s["end"]), "action": "mute"} for s in silent], gap=0.0)
     from .render import forced_spans
-    forced = forced_spans(segs)
+    # a removed scene is silent on every channel
+    forced = forced_spans(segs) + [{"start": float(s["start"]), "end": float(s["end"])} for s in segs
+                                   if s.get("action") in ("cut", "skip")]
     keeps = [s for s in segs if s.get("action") == "keep"]
     return mutes, forced, keeps
 
@@ -111,12 +113,14 @@ def clean_mono(cache: AudioCache, doc: dict, track: int, mute_mode: str = "all",
     every channel silenced, or on a surround track the dialogue channel only, plus the other channels where
     the plan says so. Returns (samples, notes)."""
     import numpy as np
-    from . import centre as centre_mod, render
+    from . import centre as centre_mod, muteplan, render
     mutes, forced, _keeps = _ranges(doc)
     mm, lay, nch = cache.data[track], cache.layouts[track], cache.channels[track]
     info = media.probe(cache.video)
     others, notes = render.plan_others(cache.video, info, mutes, mute_mode, forced, threshold_db, False, log, memo,
-                                       only=track, readers={track: cache.reader(track)})
+                                       only=track, readers={track: cache.reader(track)},
+                                       auto=muteplan.auto_spans(doc["segments"]),
+                                       auto_stream=(doc.get("mute_plan") or {}).get("stream"))
     use = mute_mode == "centre" and lay.get("centre") is not None and bool(lay.get("ffmpeg_layout"))
     if nch > 2 and lay.get("ffmpeg_layout"):
         w = np.array(centre_mod.downmix_weights(lay["ffmpeg_layout"], nch), np.float32) / 2.0
@@ -314,6 +318,12 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
         cache = AudioCache(video, tracks, Path(td), log)
         try:
+            if mute_mode == "centre":
+                # what the review has no answer for yet is decided here and written there
+                from . import muteplan
+                new = muteplan.ensure(video, doc, transcribe=True, stream=stream, log=log,
+                                      reader=cache.reader(stream), threshold_db=threshold_db)
+                muteplan.record(review_path, doc, new)
             for rn in range(1, (rounds if fix else 1) + 1):
                 t1 = time.time()
                 found, notes_all, tinfo_all = [], {}, {}

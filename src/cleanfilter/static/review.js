@@ -13,6 +13,102 @@ function rvActionsFor(s) {
   if (c === "manual") return RV_ACTIONS;
   return RV_VISUAL_CATS[c] ? ["blur", "cut", "keep"] : ["mute", "keep"];
 }
+/* ---- what a mute silences ----
+   Language rows offer Mute all (every speaker goes silent), Mute dialogue (only the dialogue channel; music
+   and effects play on) and Keep. The one that will really happen is lit, with the reason next to it. The
+   automatic choice (s.mute_auto) comes from the server and is what the render uses too; a tap on another
+   choice sets s.mute_all, which always wins. */
+const RV_SOUND_WHY = { shouted: "shouted", heard: "the word is also in the other speakers", spoken: "normal speech" };
+function rvFilmMutesAll() { const a = currentReview && currentReview.audio; return !!a && a.mute_mode === "all"; }
+function rvNoCentre() { const p = currentReview && currentReview.mute_plan; return !!p && p.centre === false; }
+// {all: true | false | null (not known yet), why, by}
+function rvSound(s) {
+  if (rvNoCentre()) return { all: true, why: "", by: "film" };
+  if (rvFilmMutesAll()) return { all: true, why: "this film is set to Everything", by: "film" };
+  if (s.mute_all === true || s.mute_all === false) {
+    if (s.mute_all && !s.mute_by && (s.source === "verify" || s.widened)) return { all: true, why: "the mute check still heard the word", by: "check" };
+    return { all: s.mute_all, why: "your choice", by: "you" };
+  }
+  const d = s.mute_auto;
+  if (!d) return { all: null, why: "", by: "auto" };
+  return { all: !!d.all, why: RV_SOUND_WHY[d.why] || "", by: "auto", listened: d.listened };
+}
+function rvThreeWay(s) { return rvIsLanguage(s) && !rvNoCentre(); }
+// the buttons of a segment, as [value for rvSetAction, label, lit?, colour class, tooltip, disabled?]
+function rvChoices(s) {
+  if (!rvThreeWay(s)) {
+    return rvActionsFor(s).map(function(x) { return [x, rvCap(x), s.action === x, "sel-" + x, "", false]; });
+  }
+  const m = s.action === "mute", snd = rvSound(s), fixed = rvFilmMutesAll();
+  return [
+    ["mute:all", "Mute all", m && snd.all === true, "sel-muteall", "Every speaker goes silent", false],
+    ["mute:dlg", "Mute dialogue", m && snd.all === false, "sel-mute", fixed ? "This film is set to silence everything (Muting on surround tracks, at the top)" : "Only the dialogue channel goes silent; music and effects play on", fixed],
+    ["keep", "Keep", s.action === "keep", "sel-keep", "Leave it as it is", false],
+  ];
+}
+function rvChoiceBtns(s, cls) {
+  return rvChoices(s).map(function(c) {
+    const k = [cls || "", c[2] ? c[3] : ""].join(" ").trim();
+    return '<button data-a="' + c[0] + '"' + (k ? ' class="' + k + '"' : "") + ' aria-pressed="' + (c[2] ? "true" : "false") + '"' + (c[4] ? ' title="' + esc(c[4]) + '"' : "") + (c[5] ? " disabled" : "") + ">" + esc(c[1]) + "</button>";
+  }).join("");
+}
+// only where the automatic choice leaves that music playing: a shouted word is Mute all already
+function rvLoudMusic(s) { return s.action === "mute" && !!(s.mute_auto && s.mute_auto.music && !s.mute_auto.all) && rvThreeWay(s); }
+// one line under a muted row: what goes silent and why
+function rvSoundHtml(s) {
+  if (s.action !== "mute" || !rvThreeWay(s)) return "";
+  const x = rvSound(s);
+  let t = x.all === null ? (rv.soundErr ? "Muted; the render decides whether everything goes silent" : "Muted; working out what goes silent\u2026") : (x.all ? "Everything goes silent" : "Music and effects play on") + (x.why ? ": " + x.why : "");
+  if (x.by === "you" && s.mute_auto && !!s.mute_auto.all !== x.all) t += " (automatic: " + (s.mute_auto.all ? "Mute all, " : "Mute dialogue, ") + (RV_SOUND_WHY[s.mute_auto.why] || "") + ")";
+  return '<div class="rv-sound">' + esc(t) + "</div>";
+}
+function rvMusicPill(s) {
+  return rvLoudMusic(s) ? '<span class="pill warn" title="Music or effects are loud in the other speakers during this word. Pick Mute all if it still gives the word away.">loud music here</span>' : "";
+}
+function rvSoundKeys(s) {
+  if (s.action !== "mute" || !rvThreeWay(s)) return [];
+  const x = rvSound(s), out = x.all === null ? [] : [x.all ? "all" : "dlg"];
+  if (rvLoudMusic(s)) out.push("music");
+  if (x.by === "you") out.push("you");
+  return out;
+}
+// set what a muted segment silences; choosing what the automatic would do anyway leaves it automatic
+function rvSetSound(s, all) {
+  const d = s.mute_auto;
+  if (all == null || (d && !!d.all === all)) { delete s.mute_all; delete s.mute_by; }
+  else { s.mute_all = all; s.mute_by = "you"; }
+}
+// fetch the automatic choices (the server works out the ones that are missing)
+async function rvLoadSound() {
+  const vid = currentVideoId;
+  if (!vid || !currentReview) return;
+  rv.soundErr = "";
+  try {
+    const d = await api("/api/review/" + encodeURIComponent(vid) + "/mute-plan", { method: "POST" });
+    if (vid !== currentVideoId || !currentReview) return;
+    currentReview.mute_plan = d.mute_plan;
+    for (const s of rvSegs()) if (d.decisions[s.id]) s.mute_auto = d.decisions[s.id];
+  } catch (e) {
+    if (vid !== currentVideoId || !currentReview) return;
+    rv.soundErr = e.message || "error";
+  }
+  const y = window.scrollY;
+  rvRenderAll();
+  window.scrollTo(0, y);
+  RvPlayer.refreshClean();
+}
+function rvRenderSoundNote() {
+  const el = rvEl("rvSoundNote");
+  const segs = rvSegs().filter(function(s) { return s.action === "mute" && rvIsLanguage(s); });
+  let t = "";
+  if (!segs.length) t = "";
+  else if (rvNoCentre()) t = "This soundtrack (" + (currentReview.mute_plan.layout || "unknown layout") + ") has no separate dialogue channel, so every mute silences everything.";
+  else if (rv.soundErr) t = "Could not work out what each mute silences: " + rv.soundErr;
+  else if (!rvFilmMutesAll() && segs.some(function(s) { return s.mute_all == null && s.mute_auto && !s.mute_auto.all && !s.mute_auto.listened; }))
+    t = "The other speakers have not been listened to yet. Run check (or the render) does that, and switches a row to Mute all if the word is there too.";
+  el.textContent = t;
+  el.style.display = t ? "" : "none";
+}
 // what the clean edition does to the subtitle text of a muted word: per-film style (review JSON
 // "subtitles": {"style"}), else the server default; previews come from /api/subtitles/preview
 const RV_SUB_STYLES = { stars: "*****", clean: "Clean words", playful: "Playful words", remove: "Remove the word" };
@@ -45,7 +141,7 @@ function rvClamp(x, lo, hi) { return Math.min(hi, Math.max(lo, x)); }
 
 const rv = {
   sel: null,
-  fCat: "", fTier: "", fStr: "", unrev: false, view: "time",
+  fCat: "", fTier: "", fStr: "", fSound: "", soundErr: "", unrev: false, view: "time",
   lead: Number(rvLoad("rv_lead", "3")) || 3,
   preview: rvLoad("rv_preview", "1") !== "0",
   expanded: new Set(),
@@ -143,11 +239,12 @@ function rvMatch(s, f) {
   if (f.unrev && s.reviewed) return false;
   if (f.cat && rvKindOf(s) !== f.cat) return false;
   if (f.tier && rvTiers(s).indexOf(f.tier) === -1) return false;
+  if (f.sound && rvSoundKeys(s).indexOf(f.sound) === -1) return false;
   if (f.str && (f.str === "less") !== rvLessCertain(s)) return false;
   return true;
 }
 function rvFilt(skip) {
-  const f = { cat: rvCatNow(), tier: rv.fTier, str: rv.fStr, unrev: rv.unrev };
+  const f = { cat: rvCatNow(), tier: rv.fTier, str: rv.fStr, sound: rv.fSound, unrev: rv.unrev };
   if (skip) f[skip] = "";
   return f;
 }
@@ -255,7 +352,7 @@ const RvPlayer = {
     const out = [];
     for (const s of segs) {
       if (s.action !== "mute" || !(s.end > w.cs && s.start < w.ce)) continue;
-      out.push([Number(s.start), Number(s.end), s.mute_all === true ? "a" : s.mute_all === false ? "c" : ""]);
+      out.push([Number(s.start), Number(s.end), { "true": "a", "false": "c" }[String(rvSound(s).all)] || ""]);
     }
     out.sort(function(a, b) { return a[0] - b[0]; });
     return out.map(function(m) { return m[0].toFixed(3) + "-" + m[1].toFixed(3) + (m[2] ? "-" + m[2] : ""); }).join(",");
@@ -354,7 +451,7 @@ const RvPlayer = {
   _url(w) {
     let u = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0";
     // "r" changes whenever the muting rules change, so a browser never replays a clip made with older rules
-    if (this.clean) u += "&r=5&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
+    if (this.clean) u += "&r=6&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
     return u;
   },
 
@@ -505,7 +602,7 @@ function rvTeardown() {
   RvPlayer.reset();
   rv.q = { active: false, order: [], pos: 0, stopAt: null, done: false };
   rv.sel = null; rv.drag = null; rv.scrub = null; rv.undoSnap = null; rv.saveErr = "";
-  rv.fCat = ""; rv.fTier = ""; rv.fStr = ""; rv.unrev = false; rv.expanded = new Set(); rvPopClose();
+  rv.fCat = ""; rv.fTier = ""; rv.fStr = ""; rv.fSound = ""; rv.soundErr = ""; rv.unrev = false; rv.expanded = new Set(); rvPopClose();
   rv.byId = new Map(); rv.sorted = []; rv.fxKey = "";
   rvEl("rvFx").innerHTML = "";
   rvEl("rvMuted").style.display = "none";
@@ -560,6 +657,7 @@ function rvInitScreen() {
   rvRenderAll();
   rvTick(RvPlayer.currentMovieTime);
   rvPlayState();
+  rvLoadSound();
 }
 
 /* ================= header / save ================= */
@@ -717,7 +815,7 @@ function rvCounts(key, f) {
   const m = {};
   for (const s of rvSegs()) {
     if (f && !rvMatch(s, f)) continue;
-    const ks = key === "cat" ? [rvKindOf(s)] : key === "tier" ? rvTiers(s) : [rvLessCertain(s) ? "less" : "likely"];
+    const ks = key === "cat" ? [rvKindOf(s)] : key === "tier" ? rvTiers(s) : key === "sound" ? rvSoundKeys(s) : [rvLessCertain(s) ? "less" : "likely"];
     for (const k of ks) m[k] = (m[k] || 0) + 1;
   }
   return m;
@@ -740,10 +838,18 @@ function rvStrChoices() {
   const m = rvCounts("str", rvFilt("str"));
   return m.likely && m.less ? m : null;
 }
+const RV_SOUND_CHIPS = [["all", "Mute all", "Every speaker goes silent"], ["dlg", "Mute dialogue", "Only the dialogue channel goes silent"],
+  ["music", "Loud music here", "Music or effects are loud in the other speakers during the word"], ["you", "Changed by you", "Mutes where you picked something else than the automatic choice"]];
+function rvSoundChoices() {
+  if (rvNoCentre() || rvFilmMutesAll() || RV_VISUAL_CATS[rvCatNow()]) return null;
+  const m = rvCounts("sound", rvFilt("sound"));
+  return (m.all && m.dlg) || m.music || m.you || rv.fSound ? m : null;
+}
 // drop a sub-filter that no longer applies (another kind, or nothing left to split)
 function rvNormFilters() {
   if (rv.fTier) { const t = rvTierChoices(); if (!t || !t[rv.fTier]) rv.fTier = ""; }
   if (rv.fStr) { const m = rvStrChoices(); if (!m || !m[rv.fStr]) rv.fStr = ""; }
+  if (rv.fSound && !(rvSoundChoices() || {})[rv.fSound]) rv.fSound = "";
 }
 function rvViewNow() { return rvCatNow() === "profanity" ? rv.view : "time"; }
 
@@ -773,7 +879,11 @@ function rvRenderFilters() {
       chip("str", "likely", "Likely", str.likely, rv.fStr === "likely", "The detector is fairly sure about these") +
       chip("str", "less", "Less certain", str.less, rv.fStr === "less", "The detector is unsure; it suggests leaving these as they are")
     : "";
-  rvEl("rvChipsSub").style.display = tiers || str || rvCatNow() === "profanity" ? "" : "none";
+  const snd = rvSoundChoices();
+  rvEl("rvChipsSound").innerHTML = snd
+    ? chip("sound", "", "Any mute", null, !rv.fSound) + RV_SOUND_CHIPS.filter(function(c) { return snd[c[0]]; }).map(function(c) { return chip("sound", c[0], c[1], snd[c[0]], rv.fSound === c[0], c[2]); }).join("")
+    : "";
+  rvEl("rvChipsSub").style.display = tiers || str || snd || rvCatNow() === "profanity" ? "" : "none";
   rvEl("rvViewSwitch").style.display = rvCatNow() === "profanity" ? "" : "none";
   rvEl("vwTime").classList.toggle("active", rvViewNow() === "time");
   rvEl("vwWord").classList.toggle("active", rvViewNow() === "word");
@@ -879,23 +989,23 @@ function rvRowHtml(s) {
   const label = rvLabel(s);
   const why = rvWhy(s);
   const score = rvScoreText(s);
-  const btns = rvActionsFor(s).map(function(x) {
-    return '<button data-a="' + x + '"' + (a === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
-  }).join("");
+  const btns = rvChoiceBtns(s);
   return '<div class="rv-row' + (thumb ? " has-thumb" : "") + (a === "keep" ? " is-keep" : "") + (weak ? " weak" : "") + (s.id === rv.sel ? " sel" : "") + '" data-id="' + esc(s.id) + '">' +
     (thumb ? '<div class="rv-thumb" data-act="zoom" role="button" tabindex="0" aria-label="Show this frame larger" title="Show larger"><img loading="lazy" decoding="async" alt="" src="' + esc(thumb) + '"></div>' : "") +
     '<div class="rv-info"><div class="rv-l1"><span class="rv-t">' + fmtTime(s.start) + '</span><span class="rv-lbl" title="' + esc(s.reason || "") + '">' + esc(label) + "</span></div>" +
       (s.line_text && String(s.line_text).replace(/\s+/g, " ").trim() !== String(label).trim() ? '<div class="rv-rline">' + esc(String(s.line_text).replace(/\n/g, " / ")) + "</div>" : "") +
       rvRowSubHtml(s) +
+      rvSoundHtml(s) +
       '<div class="rv-l2">' +
       (weak ? '<span class="pill rv-weak" title="The detector is unsure. It suggests leaving this as it is (keep); glance at it if you like.">less certain</span>' : "") +
       rvTiers(s).map(function(t) { return '<span class="pill ' + rvTierCls(t) + '">' + esc(t) + "</span>"; }).join("") +
+      rvMusicPill(s) +
       (!rvCatNow() && rvKindOf(s) !== "profanity" ? '<span class="pill ' + rvCatCls(rvKindOf(s)) + '">' + esc(rvKindPill(rvKindOf(s))) + "</span>" : "") +
       (score ? '<span class="rv-meta" title="How strongly the detector matched">' + score + "</span>" : "") +
       '<span class="rv-meta">' + Math.max(0, s.end - s.start).toFixed(2) + "s</span></div>" +
       (why ? '<div class="rv-why">Why it was flagged: ' + esc(why) + "</div>" : "") + "</div>" +
     '<button class="rv-chk' + (s.reviewed ? " on" : "") + '" data-act="rev" aria-pressed="' + (s.reviewed ? "true" : "false") + '" title="' + (s.reviewed ? "Reviewed (tap to undo)" : "Mark reviewed") + '" aria-label="Reviewed">' + RV_ICON_CHECK + "</button>" +
-    '<div class="rv-acts">' + btns + "</div></div>";
+    '<div class="rv-acts' + (rvThreeWay(s) ? " three" : "") + '">' + btns + "</div></div>";
 }
 
 function rvRenderList() {
@@ -948,7 +1058,7 @@ function rvRenderListInner() {
       return '<div class="rv-group' + (open ? " open" : "") + '" data-word="' + esc(w) + '">' +
         '<div class="rv-g-head"><span class="rv-g-caret">&#9656;</span><span class="rv-g-word">' + esc(w) + '</span>' +
         '<span class="rv-g-count">' + items.length + " &middot; " + nm + " muted</span>" +
-        '<span class="rv-g-btns"><button class="sm" data-ga="mute">Mute all</button><button class="sm" data-ga="keep">Keep all</button></span></div>' +
+        '<span class="rv-g-btns"><button class="sm" data-ga="mute">Mute</button><button class="sm" data-ga="keep">Keep</button></span></div>' +
         '<div class="rv-g-items">' + (open ? items.map(rvRowHtml).join("") : "") + "</div></div>";
     }).join("");
     if (other.length) html += '<div class="rv-g-other">Other items (' + other.length + ")</div>" + other.map(rvRowHtml).join("");
@@ -971,7 +1081,8 @@ function rvRefreshRow(id) {
   }
   const row = list.querySelector('.rv-row[data-id="' + CSS.escape(id) + '"]');
   if (!row) return;
-  if (!rvPass(s) && !rv.unrev) { rvPanelHome(); row.remove(); rvPlacePanel(); return; }
+  // a row whose mute was just switched stays in the list until the filters are drawn again
+  if (!rvMatch(s, rvFilt("sound")) && !rv.unrev) { rvPanelHome(); row.remove(); rvPlacePanel(); return; }
   row.outerHTML = rvRowHtml(s);
   rvPlacePanel();
   rvFillRowSubs();
@@ -984,6 +1095,7 @@ function rvBulkTargets(kind, val, str) {
   if (kind === "tier") return segs.filter(function(s) { return rvKindOf(s) === "profanity" && rvTiers(s).indexOf(val) !== -1; });
   if (kind === "cat") return segs.filter(function(s) { return rvKindOf(s) === val && (str !== "likely" || !rvLessCertain(s)); });
   const scoped = segs.filter(function(s) { return !cur || rvKindOf(s) === cur; });
+  if (kind === "sound") return segs.filter(function(s) { return s.action === "mute" && rvThreeWay(s) && rvPass(s); });
   if (kind === "accept") return scoped.filter(function(s) { return !s.reviewed && (s.confidence == null ? 1 : Number(s.confidence)) >= 0.9; });
   if (kind === "reset") return scoped.filter(function(s) { return s.suggested_action && s.suggested_action !== s.action; });
   return [];
@@ -1000,8 +1112,8 @@ function rvRenderBulk() {
     const row = [];
     if (k === "profanity") {
       const tiers = rvCounts("tier", { cat: "profanity" });
-      for (const t of rvTierKeys(tiers)) row.push(btn("Mute all " + t, tiers[t], 'data-b="tier" data-v="' + esc(t) + '" data-a="mute"'));
-      if (!row.length) row.push(btn("Mute all language", rvBulkTargets("cat", k).length, 'data-b="cat" data-v="' + esc(k) + '" data-a="mute"'));
+      for (const t of rvTierKeys(tiers)) row.push(btn("Mute " + t + " words", tiers[t], 'data-b="tier" data-v="' + esc(t) + '" data-a="mute"'));
+      if (!row.length) row.push(btn("Mute the language", rvBulkTargets("cat", k).length, 'data-b="cat" data-v="' + esc(k) + '" data-a="mute"'));
     } else {
       const all = rvBulkTargets("cat", k), likely = all.filter(function(s) { return !rvLessCertain(s); });
       const split = likely.length && likely.length < all.length;
@@ -1014,8 +1126,14 @@ function rvRenderBulk() {
     }
     body.push('<div class="rv-bk-row">' + (cur ? "" : '<span class="rv-bk-k">' + esc(rvKindLabel(k)) + "</span>") + row.join("") + "</div>");
   }
+  const snd = rvFilmMutesAll() ? 0 : rvBulkTargets("sound").length;
+  if (snd) {
+    body.push('<div class="rv-bk-row"><span class="rv-bk-k">Switch the ' + snd + " mutes in the list to</span>" +
+      btn("Mute all", null, 'data-b="sound" data-a="all"', "", "Every speaker goes silent") +
+      btn("Mute dialogue", null, 'data-b="sound" data-a="dlg"', "", "Only the dialogue channel goes silent; music and effects play on") +
+      btn("Automatic", null, 'data-b="sound" data-a="auto"', "", "Back to what the app would choose for each") + "</div>");
+  }
   body.push('<div class="rv-bk-row">' +
-
     btn("Reset to suggested", rvBulkTargets("reset").length, 'data-b="reset"', "", "Puts back the action the detector suggested for items you changed") + "</div>");
   rvEl("rvBulkTitle").textContent = cur && rvKindKeys(rvCounts("cat")).length > 1 ? "Bulk actions: " + rvKindLabel(cur) : "Bulk actions";
   rvEl("rvBulkBody").innerHTML = body.join("");
@@ -1027,6 +1145,7 @@ function rvBulkApply(kind, val, action, str) {
   if (kind === "tier") msg = rvCap(action) + " " + targets.length + " " + val + " words";
   else if (kind === "cat") msg = rvCap(action) + " " + targets.length + " " + (str === "likely" ? "likely " : "") + rvKindNoun(val);
   else if (kind === "accept") msg = "Accepted " + targets.length + " items scoring 90% or more";
+  else if (kind === "sound") msg = "Switched " + targets.length + " mutes to " + ({ all: "Mute all", dlg: "Mute dialogue", auto: "automatic" })[action];
   else if (kind === "reset") msg = "Reset " + targets.length + " items to suggested";
   else return;
   if (!targets.length) return;
@@ -1034,6 +1153,7 @@ function rvBulkApply(kind, val, action, str) {
   for (const s of targets) {
     if (kind === "accept") s.reviewed = true;
     else if (kind === "reset") s.action = s.suggested_action;
+    else if (kind === "sound") rvSetSound(s, action === "auto" ? null : action === "all");
     else s.action = action;
   }
   rvAfterBulk(msg);
@@ -1043,6 +1163,7 @@ function rvAfterBulk(msg) {
   rvMarkDirty();
   rvRenderAll();
   rvApplyPreview(RvPlayer.currentMovieTime, true);
+  RvPlayer.refreshClean();
   rvOfferUndo(msg);
 }
 
@@ -1136,19 +1257,17 @@ function rvRenderPanel() {
   if (!s) { el.innerHTML = '<div class="subtext">No segment selected.</div>'; rvPlacePanel(); return; }
   rvPlacePanel();
   const score = rvScoreText(s), why = rvWhy(s);
-  const btns = rvActionsFor(s).map(function(x) {
-    return '<button data-a="' + x + '"' + (s.action === x ? ' class="sel-' + x + '"' : "") + ">" + x + "</button>";
-  }).join("");
+  const btns = rvChoiceBtns(s);
   el.innerHTML =
     '<div class="rv-p-title"><b>' + esc(rvLabel(s) || "Segment") + "</b>" +
       rvTiers(s).map(function(t) { return '<span class="pill ' + rvTierCls(t) + '">' + esc(t) + "</span>"; }).join("") +
-      '<span class="pill ' + rvCatCls(rvKindOf(s)) + '">' + esc(rvKindPill(rvKindOf(s))) + "</span>" +
+      '<span class="pill ' + rvCatCls(rvKindOf(s)) + '">' + esc(rvKindPill(rvKindOf(s))) + "</span>" + rvMusicPill(s) +
       '<span class="subtext" style="margin:0;">' + (score ? score + " &middot; " : "") + '<span id="pDur"></span></span></div>' +
     (rvLessCertain(s) ? '<div class="rv-why"><b>Less certain.</b> The detector suggests leaving this as it is (keep).' + (why ? " Why it was flagged: " + esc(why) + "." : "") + "</div>"
       : why ? '<div class="rv-why">Why it was flagged: ' + esc(why) + "</div>" : "") +
     (s.reason ? '<details class="rv-reason"><summary>Detector notes</summary><div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div></details>" : "") +
     rvSourceHtml(s) +
-    rvMuteScopeHtml(s) +
+    (rvThreeWay(s) ? rvSoundHtml(s) : rvMuteScopeHtml(s)) +
     rvSubNoteHtml(s, true) +
     rvSuggestionHtml(s) +
     '<div class="rv-p-row">' +
@@ -1173,10 +1292,11 @@ const RV_SOURCES = {
   check: "Added from the mute check",
 };
 
-// Surround tracks: what goes silent during this mute. Automatic = the dialogue channel, and every channel
+// A mute added by hand (it can also be a blur or a cut, so it has no Mute all / Mute dialogue buttons): what
+// goes silent on a surround track. Automatic = the dialogue channel, and every channel
 // when the word is shouted or also carried by the other channels. Tapping a choice replays the segment.
 function rvMuteScopeHtml(s) {
-  if (s.action !== "mute") return "";
+  if (s.action !== "mute" || rvNoCentre() || rvFilmMutesAll()) return "";
   const cur = s.mute_all === true ? "a" : s.mute_all === false ? "c" : "auto";
   const b = function(v, label, title) {
     return '<button class="sm' + (cur === v ? " sel-mute" : "") + '" data-p="scope:' + v + '" title="' + title + '">' + label + "</button>";
@@ -1200,7 +1320,7 @@ function rvSourceHtml(s) {
   const t = RV_SOURCES[s.source];
   if (!t || s.category !== "profanity" && s.category !== "manual") return "";
   return '<div class="subtext" style="margin:0;"><span class="pill ' + (s.source === "whisper" ? "" : "info") + '">' + esc(s.source) + "</span> " + esc(t) +
-    (s.mute_all ? " &middot; silences every channel" : "") + (s.widened ? " &middot; widened by the check" : "") + "</div>";
+    (s.widened ? " &middot; widened by the check" : "") + "</div>";
 }
 
 /* ---- subtitle text of a muted segment ---- */
@@ -1291,11 +1411,15 @@ function rvSetMuteMode(v) {
   if (v) currentReview.audio = { mute_mode: v };
   else delete currentReview.audio;
   rvMarkDirty();
+  rvRenderAll();
+  RvPlayer.refreshClean();
 }
 
 function rvRenderMuteMode() {
   const sel = rvEl("rvMuteMode");
   if (sel) sel.value = (currentReview && currentReview.audio && currentReview.audio.mute_mode) || "";
+  if (sel) sel.disabled = rvNoCentre();
+  rvRenderSoundNote();
 }
 
 function rvRenderSubStyle() {
@@ -1407,11 +1531,18 @@ function rvRefreshSeg(s) {
 
 function rvSetAction(id, a) {
   const s = rv.byId.get(id);
-  if (!s || s.action === a || rvActionsFor(s).indexOf(a) === -1) return;
-  s.action = a;
+  if (!s) return;
+  const p = String(a).split(":"), all = p[1] === "all" ? true : p[1] === "dlg" ? false : null;
+  if (rvActionsFor(s).indexOf(p[0]) === -1) return;
+  const before = s.action + "|" + s.mute_all, heard = s.action === "mute" ? rvSound(s).all : null;
+  s.action = p[0];
+  if (all !== null && !rvFilmMutesAll()) rvSetSound(s, all);
+  if (s.action + "|" + s.mute_all === before) return;
   rvMarkDirty();
   rvRefreshSeg(s);
   rvApplyPreview(RvPlayer.currentMovieTime, true);
+  // switched between the two mutes: play it, so the difference can be heard
+  if (heard !== null && s.action === "mute" && rvSound(s).all !== heard) rvSelect(s.id, { play: true, reveal: false });
 }
 
 function rvToggleReviewed(id, val) {
@@ -1821,13 +1952,12 @@ function rvRenderQueue() {
   const s = rvQCur();
   if (!s) { el.innerHTML = ""; return; }
   const acts = rvActionsFor(s);
-  const btns = acts.map(function(a) {
-    return '<button class="rv-qa' + (s.action === a ? " sel-" + a : "") + '" data-a="' + a + '">' + rvCap(a) + "</button>";
-  }).join("");
+  const btns = rvChoiceBtns(s, "rv-qa");
   el.innerHTML = '<div class="rv-q-active"><div class="rv-q-top"><span class="rv-q-cur"><b>' + fmtTime(s.start) + "</b> " + esc(rvLabel(s)) +
     (s.tier ? " &middot; " + esc(s.tier) : "") + (rvLessCertain(s) ? " &middot; less certain" : "") + '</span><span class="rv-q-count">' + prog + "</span></div>" +
     '<div class="rv-q-actions">' + btns + "</div>" +
     '<div class="rv-q-nav"><button class="primary" data-q="accept">Accept &amp; next</button><button data-q="prev">Back</button><button data-q="skip">Skip</button><button data-q="exit">Exit</button></div>' +
+    rvSoundHtml(s) +
     rvSubNoteHtml(s, false) +
     '<div class="rv-legend">' + acts.map(function(a) { return "<kbd>" + a.charAt(0).toUpperCase() + "</kbd> " + a; }).join(" ") + ' &nbsp; <kbd>Enter</kbd> accept &amp; next &nbsp; <kbd>&larr;</kbd>/<kbd>Backspace</kbd> back <kbd>&rarr;</kbd> skip &nbsp; <kbd>Space</kbd> play/pause <kbd>R</kbd> replay <kbd>Esc</kbd> exit</div></div>';
   rvFillSubPreview(s);
@@ -2001,14 +2131,15 @@ function rvKey(ev) {
     const c = ev.target.closest(".chip");
     if (!c) return;
     if (c.dataset.cat !== undefined) rv.fCat = c.dataset.cat;
-    if (c.dataset.cat !== undefined) { rv.fTier = ""; rv.fStr = ""; }
+    if (c.dataset.cat !== undefined) { rv.fTier = ""; rv.fStr = ""; rv.fSound = ""; }
+    if (c.dataset.sound !== undefined) rv.fSound = c.dataset.sound;
     if (c.dataset.tier !== undefined) rv.fTier = c.dataset.tier;
     if (c.dataset.str !== undefined) rv.fStr = c.dataset.str;
     rvRenderFilters();
     rvRenderList();
     rvRenderBulk();
   };
-  for (const id of ["rvChipsCat", "rvChipsTier", "rvChipsStr"]) {
+  for (const id of ["rvChipsCat", "rvChipsTier", "rvChipsStr", "rvChipsSound"]) {
     rvEl(id).addEventListener("click", chipHandler);
     rvEl(id).addEventListener("keydown", function(ev) { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); chipHandler(ev); } });
   }
@@ -2123,6 +2254,7 @@ async function rvRunCheck() {
     if (job.status !== "done") throw new Error(job.error || "check failed");
     const d = await api("/api/review/" + encodeURIComponent(vid) + "/verify");
     rv.check.res = d.result; rv.check.done = {};
+    rvLoadSound();   // the check also listened to the other speakers
   } catch (e) {
     rvEl("rvCheckState").textContent = "Check failed: " + (e.message || e);
     rv.check.busy = false;
@@ -2161,7 +2293,7 @@ function rvCheckAct(kind, i) {
     const seg = it.segment_id ? rv.byId.get(it.segment_id) : null;
     if (seg) {
       // the segment must be visible in the list: a filter that hides it (Nudity, a tier, "Unreviewed only") is cleared
-      if (!rvPass(seg)) { rv.fCat = rvKindOf(seg); rv.fTier = ""; rv.fStr = ""; rv.unrev = false; rvRenderFilters(); }
+      if (!rvPass(seg)) { rv.fCat = rvKindOf(seg); rv.fTier = ""; rv.fStr = ""; rv.fSound = ""; rv.unrev = false; rvRenderFilters(); }
       rv.sel = seg.id; rvSetWindow(seg); rvRenderAll();
     }
     RvPlayer.seek(Math.max(0, it.start - rv.lead), true);

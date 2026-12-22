@@ -112,8 +112,6 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(all(v < 0.01 for v in lv), lv)
 
     def test_centre_mode_silences_the_centre_and_keeps_the_bed(self):
-        # quiet 'others' relative to the centre would be flagged by level; here the bed is ~-6 dB below
-        # the centre, so force the plan to leave the others alone with a high threshold
         out = self.dir / "out-centre.mkv"
         render.render(self.src, self.review(), out=out, mute_mode="centre", centre_threshold_db=20.0, force=True,
                       subtitles=False, sidecar=False, log=self.log)
@@ -123,10 +121,27 @@ class EndToEndTests(unittest.TestCase):
         lv_out = self.levels(out, 4.0, 5.0)
         self.assertGreater(lv_out[2], 0.05)                 # centre back outside the mute
 
-    def test_loud_bed_is_muted_too_by_the_level_test(self):
+    def test_loud_music_under_a_word_plays_on(self):
         out = self.run_render("centre")                    # bed only -6 dB below the centre: above -12 dB
         lv = self.levels(out, 2.2, 2.8)
-        self.assertTrue(all(v < 0.01 for v in lv), lv)
+        self.assertLess(lv[2], 0.01)
+        self.assertGreater(min(lv[k] for k in (0, 1, 4, 5, 6, 7)), 0.02)
+
+    def test_the_render_follows_and_completes_the_stored_plan(self):
+        out = self.dir / "out-plan.mkv"
+        rv = self.review(mute_auto={"all": True, "why": "heard", "music": False, "listened": True, "at": [2.0, 3.0]})
+        doc = json.loads(rv.read_text())
+        doc["mute_plan"] = {"stream": 0, "layout": "7.1", "centre": True}
+        rv.write_text(json.dumps(doc))
+        render.render(self.src, rv, out=out, mute_mode="centre", force=True, subtitles=False, sidecar=False, log=self.log)
+        self.assertTrue(all(v < 0.01 for v in self.levels(out, 2.2, 2.8)))
+        # a review without decisions gets them from the render
+        rv = self.review()
+        render.render(self.src, rv, out=out, mute_mode="centre", force=True, subtitles=False, sidecar=False, log=self.log)
+        doc = json.loads(rv.read_text())
+        self.assertTrue(doc["mute_plan"]["centre"])
+        self.assertTrue(doc["segments"][0]["mute_auto"]["music"])
+        self.assertFalse(doc["segments"][0]["mute_auto"]["all"])
 
     def test_segment_marked_mute_all_silences_everything(self):
         out = self.dir / "out-force.mkv"
@@ -142,7 +157,7 @@ class EndToEndTests(unittest.TestCase):
         words = [profanity.Word(1.2, 1.6, "shit", "shit")]
         with mock.patch.object(whispercpp, "transcribe", return_value=(words, {})):
             pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], threshold_db=20.0, log=self.log)
-        self.assertEqual((pl["level"], pl["heard"]), (0, 1))
+        self.assertEqual(pl["heard"], 1)
         self.assertIn("listed word", pl["others"][0]["why"])
         # a word heard far from the mute (another window position) does not count
         far = [profanity.Word(2.9, 3.2, "shit", "shit")]
@@ -150,7 +165,7 @@ class EndToEndTests(unittest.TestCase):
             pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], threshold_db=20.0, log=self.log)
         self.assertEqual(pl["heard"], 0)
 
-    def test_plan_without_a_speech_model_uses_the_level_test_alone(self):
+    def test_plan_without_a_speech_model_leaves_spoken_words(self):
         from unittest import mock
         from cleanfilter import whispercpp
         with mock.patch.object(whispercpp, "transcribe", side_effect=RuntimeError("no whisper")):
@@ -158,19 +173,22 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((pl["others"], pl["transcribed"]), ([], False))
 
     def test_plan_memo_skips_known_windows(self):
+        from unittest import mock
         memo = {}
-        centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=-12.0, memo=memo)
+        with mock.patch.object(centre, "loud_db", return_value=-60.0):
+            centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, memo=memo)
         self.assertEqual(len(memo), 1)
         with mock_read() as rw:
-            pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=-12.0, memo=memo)
+            pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, memo=memo)
         rw.assert_not_called()
         self.assertEqual(len(pl["others"]), 1)
 
-    def test_plan_reports_level_ratio(self):
+    def test_plan_tags_loud_music(self):
         pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=-12.0)
-        self.assertEqual(pl["level"], 1)
+        self.assertEqual((pl["music"], pl["others"]), (1, []))
+        self.assertTrue(pl["windows"][0]["music"])
         pl = centre.plan(self.src, 0, [{"start": 2.0, "end": 3.0}], transcribe=False, threshold_db=0.0)
-        self.assertEqual(pl["others"], [])
+        self.assertEqual(pl["music"], 0)
 
 
 

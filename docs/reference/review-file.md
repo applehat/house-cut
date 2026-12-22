@@ -48,6 +48,11 @@ The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (sche
   how muted words look in this film's subtitles. Missing = the global default.
 * `subtitle_text` (optional, per segment): replacement text for this segment's word in the
   subtitles (`""` drops it); for a crude sentence it replaces the whole line.
+* `mute_auto` (language mutes on a surround track): what the app picked. `all` (silence every channel, or
+  only the dialogue channel), `why` (`shouted`, `heard`, `spoken`), `music` (loud music in the other channels), `listened`
+  (the other channels were transcribed) and `at` (the edges it was made for). `mute_all` true / false is the choice made in
+  the review, or by the mute check, and wins. `mute_plan` (top level) says which audio track the picks are for and
+  whether it has a dialogue channel.
 * `treatment` (cuts only): `bridge`, `plain` or `obscure` (reserved; renders as `bridge` for
   now). Missing = the default: `bridge` for "sex scene" segments and cuts of 5 s or more,
   otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".

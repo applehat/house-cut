@@ -140,6 +140,10 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
 .rv-acts button { border: none; border-radius: 0; padding: 6px 4px; font-size: 12px; background: var(--surface-2); color: var(--muted); min-height: 30px; }
 .rv-acts button + button { border-left: 1px solid var(--border); }
 .rv-acts button.sel-mute { background: var(--blue-dim); color: var(--blue); font-weight: 600; }
+.rv-acts button.sel-muteall { background: var(--blue); color: #fff; font-weight: 600; }
+.rv-qa.sel-muteall { background: var(--blue); color: #fff; border-color: var(--blue); }
+.rv-acts button:disabled { opacity: 0.4; }
+.rv-sound { font-size: 12px; color: var(--muted); line-height: 1.5; }
 .rv-scope { align-items: center; gap: 6px; flex-wrap: wrap; }
 .rv-scope button.sel-mute { background: var(--blue-dim); color: var(--blue); border-color: var(--blue); font-weight: 600; }
 .rv-acts button.sel-cut { background: var(--red-dim); color: var(--red); font-weight: 600; }
@@ -318,6 +322,7 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
   .rv-row { grid-template-columns: 168px minmax(0, 1fr) auto; grid-template-areas: "thumb info chk" "thumb acts acts"; }
   .rv-thumb::after { content: none; }
   .rv-row:not(.has-thumb) { grid-template-columns: minmax(0, 1fr) 232px auto; grid-template-areas: "info acts chk"; }
+  .rv-row:not(.has-thumb):has(.rv-acts.three) { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "info chk" "acts acts"; row-gap: 8px; }
   .rv-row.has-thumb .rv-acts { align-self: end; }
   .rv-row .rv-acts button { min-height: 28px; }
 }

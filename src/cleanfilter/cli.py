@@ -344,6 +344,14 @@ def analyze_one(video: Path, a) -> Path:
     if cr is not None:
         from . import crude
         crude.merge_into_review(doc, cr["segments"], cr["info"])
+    try:    # shown in the review; the render decides whatever is missing here
+        from . import muteplan
+        t1 = time.time()
+        if muteplan.ensure(video, doc, transcribe=True):
+            analysis["mute_plan_s"] = round(time.time() - t1, 1)
+            analysis["elapsed_s"] = round(time.time() - t0, 2)
+    except Exception as e:
+        print(f"[centre] WARNING: could not decide which mutes silence every channel: {e}", file=sys.stderr, flush=True)
     rd = review_dir(a.review_dir) or wd
     rd.mkdir(parents=True, exist_ok=True)
     rp = review.review_path_for(video, rd)
@@ -851,8 +859,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "(dialogue) channel, and the other channels only where they carry the word too, so music "
                         "and effects play through (default: the film's review setting, else centre)")
     q.add_argument("--centre-threshold", type=float, default=-12.0,
-                   help="--mute-mode centre: silence the other channels too where their level relative to the "
-                        "centre channel is above this many dB (default -12)")
+                   help="--mute-mode centre: tag a mute \"loud music here\" where the other channels are above "
+                        "this many dB relative to the centre channel (default -12); a tag only")
     q.set_defaults(func=cmd_render)
 
     q = sp.add_parser("verify", help="listen to a review's clean audio and report listed words still recognisable")

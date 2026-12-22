@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, llm, media, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
+from . import __version__, autoanalyze, devices, encoders, llm, media, muteplan, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from . import render as render_mod
@@ -689,7 +689,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 seg_dict.setdefault(k, v)
             new_segs.append(seg_dict)
 
-        changed = doc.get("segments") != new_segs
+        muteplan.keep_newer(doc.get("segments") or [], new_segs)
+        changed = muteplan.without(doc.get("segments") or []) != muteplan.without(new_segs)
         doc["segments"] = new_segs
         if body.subtitles is not None:
             style = (body.subtitles.style or "").strip().lower() or None
@@ -911,6 +912,27 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         approved = review.approve(rp, by=by)
         return {"video": index.enrich(item, jobs), "review": approved}
 
+    mute_plan_lock = threading.Lock()
+
+    @app.post("/api/review/{video_id}/mute-plan")
+    def api_mute_plan(video_id: str) -> dict[str, Any]:
+        """What each mute of a review silences (every channel or the dialogue channel) and why. Reviews made
+        before this was stored get it here from the loudness of each word; listening for the word in the
+        other channels is left to the mute check and the render (`listened` false until then)."""
+        item = _require_video(video_id)
+        rp = review.review_path_for(item["path"], cfg.review_dir)
+        if not rp.exists():
+            raise HTTPException(status_code=404, detail="No review file found; run Analyze first")
+        with mute_plan_lock:
+            doc = read_json(rp)
+            try:
+                new = muteplan.ensure(item["path"], doc, transcribe=False)
+            except Exception as exc:
+                raise HTTPException(status_code=500, detail=f"Could not read the soundtrack: {str(exc)[:200]}")
+            muteplan.record(rp, doc, new)
+        return {"mute_plan": doc.get("mute_plan"),
+                "decisions": {s["id"]: s["mute_auto"] for s in doc["segments"] if s.get("mute_auto") and s.get("id")}}
+
     @app.get("/api/media/{video_id}/stream")
     def api_stream_media(video_id: str) -> FileResponse:
         """Serve original video with HTTP Range support (Starlette FileResponse)."""
@@ -1011,7 +1033,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="mode must be 'all' or 'centre'")
         inside = [s for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur]
         from . import centre as centre_mod
-        sig = hashlib.sha1(json.dumps([mm, render_mod.duck_db(), centre_mod.loud_db(), [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
+        sig = hashlib.sha1(json.dumps(["loud music is a tag", mm, render_mod.duck_db(), centre_mod.loud_db(), [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
                                             for s in sorted(inside, key=lambda s: s["start"])]]).encode()).hexdigest()[:12]
         cout = cfg.preview_dir / f"{key[:-4]}_clean_{sig}.mp4"
         if not cout.exists():

@@ -15,9 +15,13 @@ stacks with the player pinned at the top, and dialogs open as bottom sheets.
 The review is a list you skim: accept what is suggested and spot-check. Each row shows
 the time, the word or line, **what the clean subtitles will read** for it (the replacement word, the
 whole cleaned line for a line mute, `[...]` or your own text for a crude line), the language model's
-**suggested subtitle** with a *Use* button, and the mute / keep switch. *Use all N suggested subtitles*
-above the list applies every suggestion at once. Tap a row to play it; on a phone its details (what goes
-silent on surround tracks, custom subtitle text, start and end) open under the row and a second tap
+**suggested subtitle** with a *Use* button, and the switch: **Mute all** (every speaker goes silent),
+**Mute dialogue** (only the speech; music and effects play on) or **Keep**. The lit button is what will happen,
+and the line above it says why ("Everything goes silent: shouted"). Switching between the two mutes plays the line so
+you can hear the difference. See [Muting on surround tracks](../how-it-works/language.md#muting-on-surround-tracks);
+a film without a dialogue channel (stereo) shows just *Mute* and *Keep*. *Use all N suggested subtitles*
+above the list applies every suggestion at once. Tap a row to play it; on a phone its details (custom
+subtitle text, start and end) open under the row and a second tap
 closes them. There is no one-by-one review queue.
 
 ## Filters
@@ -26,7 +30,8 @@ The chips at the top of the list pick the kind of content: *Language*, *Nudity*,
 *Sex scenes*, *Crude sentences* or *Manual* (only kinds this film has). Under *Language* you can
 narrow to a word tier (*Strong*, *Moderate*, *Blasphemy*, *Mild*; a word in two tiers counts under
 both) and switch between **By time** and **By word** (all occurrences of a word together, with
-one-click mute or keep for the whole group). Every chip's number is the number of rows it shows.
+one-click mute or keep for the whole group). On a surround film a second set narrows the mutes to *Mute all*,
+*Mute dialogue*, *Loud music here* (music plays on loudly under the word: worth a listen) or *Changed by you*. Every chip's number is the number of rows it shows.
 
 ## Likely and less certain
 
@@ -42,9 +47,10 @@ are not in the list at all; the nudity JSON keeps them under `rejected`.
 ## Bulk actions
 
 The *Bulk actions* panel follows the filters: per tier under Language
-("Mute all strong"), and per kind for the others ("Blur all likely nudity", "Cut all sex scenes";
+("Mute strong words"), and per kind for the others ("Blur all likely nudity", "Cut all sex scenes";
 "likely" leaves the less certain ones alone). With a kind picked it shows only that kind's
-actions. *Reset to suggested* puts back what the detector suggested.
+actions. *Switch the N mutes in the list to* sets every mute the filters show to *Mute all*, *Mute dialogue* or back to
+*Automatic*: filter to *Loud music here* and mute them all in one tap. *Reset to suggested* puts back what the detector suggested.
 
 ## Original / Clean
 
@@ -54,9 +60,7 @@ The switch above the player chooses what you hear and see.
 through the same mute graph the render uses (the film's mute mode, the main audio track with its real
 channel layout, then a stereo downmix), using your keep / mute choices as they are right now,
 saved or not; change a segment and the clip is rebuilt. Blurred regions are blurred and cuts are
-skipped on the picture. In *centre* mute mode the preview uses the level test but not the
-channel-group transcription, so it can leave a word in the surround channels that the render
-would silence; use *Check mutes* for the real answer. The original is streamed straight from the
+skipped on the picture. What each mute silences is what its row shows. The original is streamed straight from the
 file only in *Original* mode, and only when the browser can play the file and its main
 soundtrack is the first audio track.
 
@@ -111,7 +115,7 @@ itself.
 Listens to the clean audio of the saved review and lists listed words that can still be
 recognised (see [What each step does](../how-it-works/language.md#checking-the-mutes)). Each row jumps to that time; **Widen** and
 **Add mute** fix it in one click. *Muting on surround tracks* (under the title) chooses, per film, between
-silencing every channel and silencing only the dialogue channel.
+silencing everything everywhere and the per-row choice.
 
 ## Saving
 

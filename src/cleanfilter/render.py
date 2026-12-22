@@ -302,9 +302,12 @@ def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_ex
 
 def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forced: list[dict],
                 threshold_db: float = -12.0, dry_run: bool = False, log=sys.stderr,
-                memo: dict | None = None, only=None, readers: dict | None = None) -> tuple[dict[int, list[dict]], dict]:
+                memo: dict | None = None, only=None, readers: dict | None = None,
+                auto: list[dict] | None = None, auto_stream: int | None = None) -> tuple[dict[int, list[dict]], dict]:
     """For centre-aware muting: per audio stream, the spans in which the non-centre channels are
-    silenced too (see centre.plan). Returns ({stream: spans}, {stream: notes}); empty for mode 'all'."""
+    silenced too (see centre.plan). Returns ({stream: spans}, {stream: notes}); empty for mode 'all'.
+    `auto` are the decisions stored in the review for track `auto_stream` (muteplan.auto_spans); on another
+    track only its every-channel ones count, and the rest is decided from that track's own audio."""
     others: dict[int, list[dict]] = {}
     notes: dict = {}
     if not mutes or mute_mode != "centre":
@@ -317,18 +320,19 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
         if lay["centre"] is None or not lay["ffmpeg_layout"]:
             notes[ai] = "full mute (no centre channel)"
             continue
+        decided = forced + [x for x in auto or [] if ai == auto_stream or not x.get("centre_only")]
         if dry_run:
-            others[ai] = [f for f in forced if not f.get("centre_only")]
+            others[ai] = [f for f in decided if not f.get("centre_only")]
             notes[ai] = "centre-aware (plan skipped in a dry run)"
             continue
         print(f"[centre] audio stream {ai} ({lay['layout']}): checking {len(mutes)} mutes", file=log, flush=True)
-        pl = centre_mod.plan(video, ai, mutes, lay=lay, threshold_db=threshold_db, forced=forced, log=log,
+        pl = centre_mod.plan(video, ai, mutes, lay=lay, threshold_db=threshold_db, forced=decided, log=log,
                              memo=memo, reader=(readers or {}).get(ai))
         others[ai] = pl["others"]
         notes[ai] = {k: v for k, v in pl.items() if k not in ("others", "windows")}
         print(f"[centre] stream {ai}: {len(pl['others'])} of {len(mutes)} mutes also silence the "
-              f"other channels ({pl['level']} by level, {pl.get('loud', 0)} shouted, {pl['heard']} heard there, "
-              f"{pl['forced']} set by hand)", file=log, flush=True)
+              f"other channels ({pl['forced']} already set in the review, {pl['loud']} more shouted, "
+              f"{pl['heard']} more heard there)", file=log, flush=True)
     return others, notes
 
 
@@ -376,8 +380,8 @@ def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: 
     input 1 (the source file, opened `pre` seconds before the window) audio stream `stream` and ends in a stereo [a] output. Spans are in movie
     time; the window starts at `clip_start`. Returns (graph, notes). Mirrors render(): the spans are
     merged like the render does, a centre-aware mute silences the centre channel and the other channels
-    where `centre.plan` (level test; no transcription, which is too slow for a preview) or a hand-set
-    "mute everything" span says so."""
+    where the span says so (the review screen sends the choice it shows). A span without a choice gets
+    `centre.plan`'s, without the transcription, which is too slow for a preview."""
     mutes = merge([dict(s) for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur], gap=0.0)
     forced = forced_spans(spans)
     notes: dict = {"mutes": len(mutes), "mode": mute_mode}
@@ -941,8 +945,18 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         tdp = Path(td)
         tmp_video = tdp / f"main{ext}"
         plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin) if blurs else None
+        auto = []
+        if doc is not None and mute_mode == "centre" and mutes and audio_plan["keep"]:
+            from . import muteplan
+            if not dry_run:
+                # decide what the review has no answer for yet, and write it there: the review shows what was done
+                new = muteplan.ensure(video, doc, transcribe=True, stream=audio_plan["keep"][0], log=log,
+                                      muted_only=True, threshold_db=centre_threshold_db)
+                muteplan.record(edl_p, doc, new)
+            auto = muteplan.auto_spans(doc["segments"])
         others, centre_notes = plan_others(video, info, mutes, mute_mode, forced_all, centre_threshold_db,
-                                           dry_run, log, only=audio_plan["keep"])
+                                           dry_run, log, only=audio_plan["keep"], auto=auto,
+                                           auto_stream=audio_plan["keep"][0] if audio_plan["keep"] else None)
         def make(gpu):
             return build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
                          container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,

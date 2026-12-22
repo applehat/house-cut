@@ -88,20 +88,33 @@ understood by a person, and it is only as good as the wordlist.
 
 ## Muting on surround tracks
 
-By default a mute on a surround track silences **the centre (dialogue) channel
-always, and the other channels only where they carry the word too**, so the music and effects of the scene play
-on instead of a hole in the sound. A **shouted word** (the dialogue channel peaks at -21 dBFS or
-more over its loudest 0.3 s; `CLEANFILTER_LOUD_DB`, 0 switches the rule off) silences every channel: its echo
-in the other channels stays audible. (`CLEANFILTER_DUCK_DB` can also turn the other channels down by
-that many dB during every dialogue-channel mute; off by default, it sounded abrupt.) In the review, each muted segment has
-*Silence during this mute*: **Automatic** (the rules above), **Dialogue only** or **Everything**
-(`mute_all` false / true on the segment); tapping a choice replays the segment so you can compare them.
-`--mute-mode all`, or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog,
-silences every channel instead. The other channels are silenced
-over a mute when their level relative to the centre is above -12 dB (`--centre-threshold`), when a transcription of
-just those channels hears a listed word there, or when the segment is marked *mute everything* (the mute check
-does that when a word stays audible). Stereo and mono tracks, and surround layouts without a centre channel, are
-always muted fully, and so are the stereo downmix tracks in the same file.
+A surround track has a separate **dialogue channel** (the centre). A mute can silence only that channel, so the
+music and effects of the scene play on instead of a hole in the sound, or it can silence everything. For each
+mute the app picks one, and the review shows the pick and the reason on the row:
+
+| Pick | When | Reason on the row |
+| --- | --- | --- |
+| **Mute all** | The word is shouted: the dialogue channel peaks at -21 dBFS or more over its loudest 0.3 s (`CLEANFILTER_LOUD_DB`, 0 switches the rule off). A shout echoes in the other speakers. | *shouted* |
+| **Mute all** | A transcription of just the other channels hears a listed word there. | *the word is also in the other speakers* |
+| **Mute dialogue** | Everything else. | *normal speech* |
+
+Tap *Mute all*, *Mute dialogue* or *Keep* on the row to change it. Your choice always wins, and the
+preview, the mute check and the render all use what the row shows.
+
+**Loud music here** is a tag, not a rule. It marks *Mute dialogue* rows where the other channels are louder than
+-12 dB relative to the dialogue (`--centre-threshold`). Such rows used to be muted completely; in the 5.1
+film that was measured, the rule fired on 63 of 261 mutes and a transcription heard the word in the other speakers in none
+of them. They now start as *Mute dialogue*, and the filter chip lists them so you can check them.
+
+The picks are made at the end of the analysis and stored in the review. A review from an older version gets them
+when it is opened, from loudness only; *Check mutes* or the render then listens to the other speakers and switches a row
+to *Mute all* if the word is there. The mute check also sets *Mute all* on a word it can still hear.
+
+*Muting on surround tracks* in the review (stored per film) or the Render dialog, or `--mute-mode all`, silences
+every channel for the whole film. `CLEANFILTER_DUCK_DB` can turn the other channels down by that many dB during
+every *Mute dialogue*; it is off by default because it sounded abrupt. Stereo and mono tracks, and surround
+layouts without a centre channel, have no dialogue channel: every mute silences everything there, the review
+says so and shows just *Mute* and *Keep*. The stereo downmix in the clean copy is made after the mutes.
 
 ## Which audio track is used
 
