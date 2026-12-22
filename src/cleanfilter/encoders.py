@@ -62,6 +62,39 @@ def choose(source_codec: str | None, pref: str = "auto", out_codec: str = "auto"
             "args": ["-crf", "18", "-preset", "medium"], "hw": False}
 
 
+@functools.lru_cache(maxsize=None)
+def nvidia_opencl_device() -> str | None:
+    """The OpenCL device of the NVIDIA card for ffmpeg ("0.0"), "" when the default device is the only
+    one, or None when there is no usable OpenCL device. A machine with an Intel and an NVIDIA GPU has
+    two, and ffmpeg refuses to choose."""
+    import re
+    try:
+        r = subprocess.run(["ffmpeg", "-hide_banner", "-v", "verbose", "-init_hw_device", "opencl=ocl", "-f", "lavfi",
+                            "-i", "nullsrc=s=16x16", "-frames:v", "1", "-f", "null", "-"],
+                           capture_output=True, text=True, timeout=30)
+    except Exception:
+        return None
+    if r.returncode == 0:
+        return ""
+    devs = re.findall(r"(\d+\.\d+): (.+)", r.stderr or "")
+    for idx, name in devs:
+        if "nvidia" in name.lower():
+            return idx
+    return None
+
+
+def gpu_convert(choice: dict) -> dict | None:
+    """Settings for decoding, scaling and tone-mapping on an NVIDIA card (NVDEC, scale_cuda,
+    tonemap_opencl) when the encoder is NVENC: on a 4K HDR film this ran at 208 frames a second against
+    56 with the same steps on the CPU. None when it does not apply; the caller falls back to the CPU
+    route when the GPU route fails to start (driver, codec or filter missing)."""
+    if not str(choice.get("encoder", "")).endswith("_nvenc"):
+        return None
+    if os.environ.get("CLEANFILTER_GPU_CONVERT", "1").strip().lower() in ("0", "false", "no", "off"):
+        return None
+    return {"opencl": nvidia_opencl_device()}
+
+
 def input_args(choice: dict) -> list[str]:
     if choice["encoder"].endswith("_vaapi"):
         return ["-vaapi_device", VAAPI_DEVICE]

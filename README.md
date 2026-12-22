@@ -733,6 +733,11 @@ experimental and always check its segments in review.
   at roughly 4 GB; measured on a 100 s excerpt), `4k-sdr` only converts HDR to SDR, `4k-hdr` only lowers the
   bitrate, `original` leaves the picture alone. A source that already fits the profile is copied untouched
   unless a blur, a blanked scene or a spliced cut has to change it.
+  With an NVIDIA card the film is decoded, scaled and tone-mapped on the card (NVDEC, `scale_cuda`,
+  `tonemap_opencl`) and encoded with NVENC: a 4K HDR film converted at about 8 times real time on an
+  RTX 3070 Ti, against 2.3 times with the same steps on the CPU (measured on excerpts). Spliced cuts and
+  blur still convert on the CPU, as do machines without NVENC; if the GPU route fails to start the render
+  falls back to the CPU by itself. `CLEANFILTER_GPU_CONVERT=0` forces the CPU route.
 * **Sound** (`--sound`, default `$CLEANFILTER_SOUND` or `5.1`): the mutes are made on the full surround
   track, then it is mixed down: `5.1` (one AC-3 640 kbit/s track; a 5.1 or stereo source stays as it is),
   `stereo`, `both`, or `original` (every kept track in its own layout). With a profile other than

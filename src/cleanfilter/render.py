@@ -138,7 +138,8 @@ def picture_plan(vs: dict, picture: str) -> dict:
     nothing else touches the picture)."""
     w, h = int(vs.get("width") or 0), int(vs.get("height") or 0)
     hdr = (vs.get("color_transfer") or "") in HDR_TRANSFERS
-    plan = {"filters": [], "tags": [], "reencode": False, "quality": None, "note": "as the source"}
+    plan = {"filters": [], "tags": [], "reencode": False, "quality": None, "note": "as the source",
+            "size": None, "tonemap": False, "deep": "10" in (vs.get("pix_fmt") or "")}
     if picture not in PICTURES or picture == "original" or not w or not h:
         return plan
     small = picture == "1080p-sdr" and (w > 1920 or h > 1080)
@@ -149,7 +150,9 @@ def picture_plan(vs: dict, picture: str) -> dict:
         else:
             th, tw = 1080, max(2, int(round(w * 1080 / h / 2)) * 2)
         plan["filters"].append(f"zscale=w={tw}:h={th}:f=bicubic" if sdr else f"scale={tw}:{th}:flags=bicubic")
+        plan["size"] = (tw, th)
     if sdr:
+        plan["tonemap"] = True
         plan["filters"].append(TONEMAP)
         plan["tags"] = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
     if small or sdr or (picture == "4k-hdr" and (w > 1920 or h > 1080)):
@@ -157,6 +160,28 @@ def picture_plan(vs: dict, picture: str) -> dict:
         plan["quality"] = PICTURE_QUALITY[picture]
         plan["note"] = {"1080p-sdr": "1080p" if not sdr else "1080p SDR", "4k-sdr": "SDR", "4k-hdr": "lower bitrate"}[picture]
     return plan
+
+
+def gpu_picture(pic: dict, gpu: dict) -> tuple[list[str], list[str]] | None:
+    """(input options, filters) that do the picture profile on the NVIDIA card: the film is decoded
+    by NVDEC, scaled there, tone-mapped with OpenCL and handed back as ordinary frames for the filters
+    that follow (blanked scenes) and the encoder. None when the plan needs OpenCL and there is none."""
+    if pic["tonemap"] and gpu.get("opencl") is None:
+        return None
+    opts = []
+    if pic["tonemap"]:
+        dev = gpu["opencl"]
+        opts += ["-init_hw_device", "opencl=ocl" + (f":{dev}" if dev else ""), "-filter_hw_device", "ocl"]
+    opts += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
+    fmt = "p010le" if pic["deep"] else "nv12"
+    f = []
+    if pic["size"]:
+        f.append(f"scale_cuda={pic['size'][0]}:{pic['size'][1]}:format={fmt}")
+    f += ["hwdownload", f"format={fmt}"]
+    if pic["tonemap"]:
+        f += ["hwupload", "tonemap_opencl=tonemap=hable:desat=0:t=bt709:m=bt709:p=bt709:format=nv12",
+              "hwdownload", "format=nv12"]
+    return opts, f
 
 
 def _with_quality(args: list[str], q: int | None) -> list[str]:
@@ -472,7 +497,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
           blur_margin: float = 0.15, mute_mode: str = "all",
           others: dict[int, list[dict]] | None = None, audio_streams: list[int] | None = None,
           audio_langs: dict[int, str | None] | None = None, blanks: list[dict] | None = None,
-          picture: str = "original", sound: str = "original") -> tuple[list[str], dict, dict]:
+          picture: str = "original", sound: str = "original", gpu: dict | None = None) -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
 
     cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
@@ -509,6 +534,9 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     blanks = [dict(b) for b in (blanks or [])]
     pic = picture_plan(vs, picture)
     reencode_video = bool(cuts or blur or blanks or pic["reencode"])
+    # the picture profile on the graphics card: only when nothing before it needs ordinary frames at the
+    # source size (spliced cuts with cards, the blur overlay)
+    gpu_pic = gpu_picture(pic, gpu) if (gpu and pic["reencode"] and not cuts and not blur) else None
 
     cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-stats", "-y"]
     fc: list[str] = []
@@ -540,6 +568,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["video"] = f"re-encode (region blur{', cuts' if cuts else ''}) with {enc['encoder']}"
     else:
         cmd += encoders.input_args(enc) if reencode_video else []
+        cmd += gpu_pic[0] if gpu_pic else []
         cmd += ["-i", str(video)]
         vin, ain = "0:v:0", "0"
         why = [x for x in ("frame-accurate cuts" if cuts else "", "blanked scenes" if blanks else "",
@@ -684,7 +713,9 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["bleep"] = True
 
     # ---- the picture after cuts and blur: blanked scenes, the picture profile, the encoder's own filters
-    post: list[str] = []
+    post: list[str] = list(gpu_pic[1]) if gpu_pic else []
+    if gpu_pic:
+        notes["video"] += " (decode, scale and tone-map on the GPU)"
     if blanks:
         bl = cutplan.map_ranges(blanks, cuts) if cuts else blanks
         en = "+".join(f"between(t,{float(b['start']):.3f},{float(b['end']):.3f})" for b in bl)
@@ -699,7 +730,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
                             f"x=(w-text_w)/2:y=(h-text_h)/2:enable='{en}'")
         notes["blanked"] = [(round(float(b["start"]), 3), round(float(b["end"]), 3)) for b in blanks]
     if reencode_video:
-        post += pic["filters"] + list(enc["pre_filters"])
+        post += ([] if gpu_pic else pic["filters"]) + list(enc["pre_filters"])
     if post:
         src = "[vout]" if cuts else f"[{vin}]"
         fc.append(src + ",".join(post) + "[vfin]")
@@ -788,7 +819,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            subtitle_style: str | None = None, substitutions: str | None = None,
            mute_mode: str | None = None, centre_threshold_db: float = -12.0,
            keep_other_audio: bool = False, picture: str = "original", sound: str = "original",
-           cuts_default: str = "splice", log=sys.stderr) -> dict:
+           cuts_default: str = "splice", gpu_convert: bool = True, log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
     snap=False: keep cut edges exactly where the review put them (fades and cards still apply).
 
@@ -904,13 +935,18 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         plan = BlurPlan(blurs, mode=blur_boxes, margin=blur_margin) if blurs else None
         others, centre_notes = plan_others(video, info, mutes, mute_mode, forced_all, centre_threshold_db,
                                            dry_run, log, only=audio_plan["keep"])
-        cmd, notes, pipe = build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
-                                 container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
-                                 blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
-                                 blur_margin=blur_margin, mute_mode=mute_mode, others=others,
-                                 audio_streams=audio_plan["keep"],
-                                 audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]},
-                                 blanks=blanks, picture=picture, sound=sound)
+        def make(gpu):
+            return build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
+                         container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
+                         blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
+                         blur_margin=blur_margin, mute_mode=mute_mode, others=others,
+                         audio_streams=audio_plan["keep"],
+                         audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]},
+                         blanks=blanks, picture=picture, sound=sound, gpu=gpu)
+
+        gpu = encoders.gpu_convert(enc) if (gpu_convert and enc["encoder"] != "copy") else None
+        cmd, notes, pipe = make(gpu)
+        on_gpu = "on the GPU" in str(notes.get("video"))
         notes["audio_tracks"] = {"kept": audio_plan["keep"], "dropped": audio_plan["dropped"],
                                  "languages": {str(t["index"]): t["language"] for t in audio_plan["tracks"]}}
         if centre_notes:
@@ -932,7 +968,19 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             if any(not s.get("samples") for s in blurs):
                 notes["blur_warning"] = "some blur segments had no boxes (e.g. from an .edl); those ranges were fully blurred"
         else:
-            subprocess.run(cmd, check=True)
+            rc = subprocess.run(cmd).returncode
+            if rc != 0 and on_gpu:
+                # the graphics-card route did not run (driver, codec or filter missing): the same on the CPU
+                print("[render] the GPU decode / tone-map route failed; converting on the CPU instead (slower)",
+                      file=log, flush=True)
+                cmd, notes2, pipe = make(None)
+                notes.update({k: v for k, v in notes2.items() if k in ("video",)})
+                notes["gpu_convert"] = "failed, CPU used"
+                pretty = "ffmpeg " + " ".join(shlex.quote(c) for c in cmd[1:])
+                print(pretty, file=log)
+                rc = subprocess.run(cmd).returncode
+            if rc != 0:
+                raise SystemExit(f"ffmpeg failed with code {rc}")
         t_main = time.time() - t0
 
         # ---- subtitles

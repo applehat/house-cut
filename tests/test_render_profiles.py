@@ -109,3 +109,28 @@ class BlankedSceneTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GpuPictureTests(unittest.TestCase):
+    def test_nvidia_route_scales_and_tone_maps_on_the_card(self):
+        pic = render.picture_plan(UHD_HDR, "1080p-sdr")
+        opts, f = render.gpu_picture(pic, {"opencl": "0.0"})
+        self.assertEqual(opts[:4], ["-init_hw_device", "opencl=ocl:0.0", "-filter_hw_device", "ocl"])
+        self.assertEqual(opts[4:], ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"])
+        self.assertEqual(f[0], "scale_cuda=1920:1080:format=p010le")
+        self.assertIn("tonemap_opencl", f[4])
+        self.assertEqual(f[-1], "format=nv12")
+
+    def test_no_opencl_means_no_gpu_tone_map(self):
+        self.assertIsNone(render.gpu_picture(render.picture_plan(UHD_HDR, "1080p-sdr"), {"opencl": None}))
+
+    def test_sdr_downscale_needs_no_opencl(self):
+        pic = render.picture_plan({"width": 3840, "height": 2160, "color_transfer": "bt709", "pix_fmt": "yuv420p"}, "1080p-sdr")
+        opts, f = render.gpu_picture(pic, {"opencl": None})
+        self.assertEqual(opts, ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"])
+        self.assertEqual(f, ["scale_cuda=1920:1080:format=nv12", "hwdownload", "format=nv12"])
+
+    def test_only_nvenc_gets_the_gpu_route(self):
+        from cleanfilter import encoders
+        self.assertIsNone(encoders.gpu_convert({"encoder": "libx265"}))
+        self.assertIsNone(encoders.gpu_convert({"encoder": "hevc_qsv"}))
