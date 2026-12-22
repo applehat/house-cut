@@ -94,10 +94,12 @@ darned
 bloody
 
 # Taking the Lord's name in vain / blasphemous or irreverent exclamations.
-# Bare "God", "Lord", "Jesus" are NOT listed on purpose (normal references,
-# prayer, worship). Add "jesus" or "christ" below yourself if you want every
-# exclamatory use muted; be aware of false positives in religious films.
+# Bare "jesus" and "christ" are listed: in most films they are exclamations.
+# Remove them for religious films. Bare "God" and "Lord" are NOT listed
+# (far too many ordinary uses); the phrases below cover the exclamations.
 [tier:blasphemy]
+jesus
+christ
 oh my god
 oh my gosh
 omg

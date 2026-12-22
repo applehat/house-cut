@@ -250,14 +250,14 @@ const RvPlayer = {
     const out = [];
     for (const s of segs) {
       if (s.action !== "mute" || !(s.end > w.cs && s.start < w.ce)) continue;
-      out.push([Number(s.start), Number(s.end), s.mute_all ? "a" : ""]);
+      out.push([Number(s.start), Number(s.end), s.mute_all === true ? "a" : s.mute_all === false ? "c" : ""]);
     }
     out.sort(function(a, b) { return a[0] - b[0]; });
-    return out.map(function(m) { return m[0].toFixed(3) + "-" + m[1].toFixed(3) + (m[2] ? "-a" : ""); }).join(",");
+    return out.map(function(m) { return m[0].toFixed(3) + "-" + m[1].toFixed(3) + (m[2] ? "-" + m[2] : ""); }).join(",");
   },
   _muteMode() {
     const a = currentReview && currentReview.audio;
-    return a && a.mute_mode === "centre" ? "centre" : "all";
+    return a && a.mute_mode === "all" ? "all" : "centre";
   },
 
   // A segment was switched or moved while its clip is loaded: fetch the clip again with the new mutes.
@@ -348,7 +348,8 @@ const RvPlayer = {
   },
   _url(w) {
     let u = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0";
-    if (this.clean) u += "&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
+    // "r" changes whenever the muting rules change, so a browser never replays a clip made with older rules
+    if (this.clean) u += "&r=4&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
     return u;
   },
 
@@ -1055,6 +1056,7 @@ function rvRenderPanel() {
       : why ? '<div class="rv-why">Why it was flagged: ' + esc(why) + "</div>" : "") +
     (s.reason ? '<details class="rv-reason"><summary>Detector notes</summary><div class="subtext" style="margin:0;word-break:normal;">' + esc(s.reason) + "</div></details>" : "") +
     rvSourceHtml(s) +
+    rvMuteScopeHtml(s) +
     rvSubNoteHtml(s, true) +
     '<div class="rv-p-row">' +
       '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
@@ -1077,6 +1079,29 @@ const RV_SOURCES = {
   verify: "Added by the mute check: the word was still audible",
   check: "Added from the mute check",
 };
+
+// Surround tracks: what goes silent during this mute. Automatic = the dialogue channel, and every channel
+// when the word is shouted or also carried by the other channels. Tapping a choice replays the segment.
+function rvMuteScopeHtml(s) {
+  if (s.action !== "mute") return "";
+  const cur = s.mute_all === true ? "a" : s.mute_all === false ? "c" : "auto";
+  const b = function(v, label, title) {
+    return '<button class="sm' + (cur === v ? " sel-mute" : "") + '" data-p="scope:' + v + '" title="' + title + '">' + label + "</button>";
+  };
+  return '<div class="rv-p-row rv-scope"><span class="subtext" style="margin:0;">Silence during this mute (surround sound):</span>' +
+    b("auto", "Automatic", "Dialogue channel; every channel when the word is shouted or heard in the other channels") +
+    b("c", "Dialogue only", "Only the dialogue channel goes silent; music and effects play on, turned down") +
+    b("a", "Everything", "Every channel goes silent") + "</div>";
+}
+
+function rvSetMuteScope(s, v) {
+  if (v === "a") s.mute_all = true;
+  else if (v === "c") s.mute_all = false;
+  else delete s.mute_all;
+  rvMarkDirty();
+  rvRenderPanel();
+  rvPlaySeg(s.id);
+}
 
 function rvSourceHtml(s) {
   const t = RV_SOURCES[s.source];
@@ -1807,6 +1832,7 @@ function rvKey(ev) {
     else if (b.dataset.p === "split") rvSplitSelected();
     else if (b.dataset.p === "summary") rvWriteSummary(s);
     else if (b.dataset.p === "subauto") rvSetSubText(s, null);
+    else if (b.dataset.p && b.dataset.p.indexOf("scope:") === 0) rvSetMuteScope(s, b.dataset.p.slice(6));
   });
   rvEl("rvPanel").addEventListener("change", function(ev) {
     const s = rvSelSeg();

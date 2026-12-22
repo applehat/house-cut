@@ -40,8 +40,8 @@ def _ranges(doc: dict) -> tuple[list[dict], list[dict], list[dict]]:
     segs = doc.get("segments", [])
     silent = [dict(s) for s in segs if s.get("action") in ("mute", "cut", "skip")]
     mutes = merge([{"start": float(s["start"]), "end": float(s["end"]), "action": "mute"} for s in silent], gap=0.0)
-    forced = [{"start": float(s["start"]), "end": float(s["end"])} for s in segs
-              if s.get("action") == "mute" and s.get("mute_all")]
+    from .render import forced_spans
+    forced = forced_spans(segs)
     keeps = [s for s in segs if s.get("action") == "keep"]
     return mutes, forced, keeps
 
@@ -64,7 +64,7 @@ def clean_audio(video: Path, doc: dict, wav: Path, *, stream: int, mute_mode: st
         fc = ";".join(stmts + ["[m]aresample=16000,aformat=channel_layouts=mono[o]"])
     else:
         fc = f"[0:a:{stream}]aresample=16000,aformat=channel_layouts=mono[o]"
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), "-filter_complex", fc, "-map", "[o]",
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(video), *media.filter_complex_args(fc), "-map", "[o]",
                     "-c:a", "pcm_s16le", str(wav)], check=True)
     return {"mute_mode": "centre-aware" if use else "all channels", "centre_plan": notes.get(stream)}
 
@@ -167,6 +167,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
         stream: int | None = None, model: str | None = None, language: str | None = None, device: str = "auto",
         backend: str | None = None, threshold_db: float = -12.0, tiers: list[str] | None = None,
         wordlist: str | None = None, log=sys.stderr) -> dict:
+    from . import render
     from .wordlist import WordList
     video, review_path = Path(video), Path(review_path)
     doc = read_json(review_path)
@@ -176,7 +177,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     # tracks that line up with it); --audio-stream N checks just that one
     tracks = [stream] if stream is not None else media.plan_audio_tracks(video, language, False, log)["keep"]
     stream = tracks[0]
-    mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or "all").lower()
+    mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or render.DEFAULT_MUTE_MODE).lower()
     t0 = time.time()
     rounds_out, changes_all, first, memos = [], [], None, {t: {} for t in tracks}
     items: list[dict] = []

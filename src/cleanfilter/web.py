@@ -375,8 +375,8 @@ class AnalyzeRequest(BaseModel):
     tiers: str = "default"
     no_profanity: bool = False
     no_nudity: bool = False
-    scenes: bool = False  # scene-level sex-scene detection (experimental)
-    crude: bool = True  # crude-line filter: lines sexual or crude by meaning (local language model)
+    scenes: bool = True  # scene-level sex-scene detection
+    crude: bool = True  # crude-line filter: lines sexual or crude by meaning
     thorough: bool | None = None  # also transcribe the centre channel (None = automatic: on with a GPU)
     fps: float = 2.0
     threshold: float = 0.45
@@ -972,7 +972,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if mm not in ("all", "centre"):
             raise HTTPException(status_code=400, detail="mode must be 'all' or 'centre'")
         inside = [s for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur]
-        sig = hashlib.sha1(json.dumps([mm, [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
+        from . import centre as centre_mod
+        sig = hashlib.sha1(json.dumps([mm, render_mod.duck_db(), centre_mod.loud_db(), [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
                                             for s in sorted(inside, key=lambda s: s["start"])]]).encode()).hexdigest()[:12]
         cout = cfg.preview_dir / f"{key[:-4]}_clean_{sig}.mp4"
         if not cout.exists():
@@ -987,7 +988,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                         "ffmpeg", "-hide_banner", "-v", "error", "-y",
                         "-i", str(out),
                         "-ss", f"{clip_start - pre:.3f}", "-i", str(p),
-                        "-filter_complex", graph,
+                        *media.filter_complex_args(graph),
                         "-map", "0:v:0", "-map", "[a]",
                         "-c:v", "copy", "-c:a", "aac", "-b:a", "128k", "-ac", "2", "-t", f"{clip_dur:.3f}",
                         "-movflags", "+faststart", str(tmp),
@@ -1002,6 +1003,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                     tmp.replace(cout)
         headers["X-Clean"] = "1"
         headers["X-Mute-Mode"] = mm
+        # the same URL can give different audio after a muting rule changes: the browser must ask again
+        headers["Cache-Control"] = "no-cache"
         return FileResponse(cout, media_type="video/mp4", headers=headers)
 
     # ---------------------------------------------------------- Review UI support
@@ -1181,8 +1184,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--no-profanity")
         if body.no_nudity:
             cmd.append("--no-nudity")
-        if body.scenes:
-            cmd.append("--scenes")
+        cmd.append("--scenes" if body.scenes else "--no-scenes")
         cmd.append("--crude" if body.crude else "--no-crude")
         if body.thorough is not None:
             cmd.append("--thorough" if body.thorough else "--no-thorough")

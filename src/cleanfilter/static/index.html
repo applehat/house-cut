@@ -289,7 +289,7 @@
         </select></label>
         <label title="Surround soundtracks: 'Dialogue channel' silences only the centre channel (where the speech is) plus any other channel that also carries the word, so music and effects play on. 'Everything' silences every channel. Stereo tracks are always fully muted.">Muting on surround tracks
         <select id="rvMuteMode" onchange="rvSetMuteMode(this.value)">
-          <option value="">Default</option>
+          <option value="">Default (dialogue channel)</option>
           <option value="centre">Dialogue channel (music and effects play on)</option>
           <option value="all">Everything (all channels)</option>
         </select></label></div>
@@ -430,8 +430,8 @@
       <div class="subtext" style="margin:4px 0 6px;">What to detect</div>
       <label class="check-row"><input type="checkbox" id="asProfanity"> Profanity</label>
       <label class="check-row"><input type="checkbox" id="asNudity"> Nudity</label>
-      <label class="check-row"><input type="checkbox" id="asScenes"> Sex scenes (experimental, adds about 10 to 30 minutes)</label>
-      <label class="check-row"><input type="checkbox" id="asCrude"> Crude and sexual lines without swear words (about 10 minutes on a GPU, much longer on a CPU)</label>
+      <label class="check-row"><input type="checkbox" id="asScenes" checked> Sex scenes (adds about 10 to 30 minutes)</label>
+      <label class="check-row"><input type="checkbox" id="asCrude" checked> Crude lines without swear words: innuendo, crude jokes, slurs (uses the language model from Settings, or a weaker local filter)</label>
       <div class="field"><label for="asThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
         <select id="asThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="subtext" style="margin:10px 0 6px;">Timing</div>
@@ -537,10 +537,10 @@
     </div>
     <label class="check-row"><input type="checkbox" id="anProfanity" checked> Detect profanity</label>
     <label class="check-row"><input type="checkbox" id="anNudity" checked> Detect nudity</label>
-    <label class="check-row"><input type="checkbox" id="anScenes"> Detect sex scenes (experimental, adds about 10 to 30 minutes)</label>
+    <label class="check-row"><input type="checkbox" id="anScenes" checked> Detect sex scenes (adds about 10 to 30 minutes)</label>
     <div class="field"><label for="anThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
       <select id="anThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
-    <label class="check-row"><input type="checkbox" id="anCrude" checked> Detect crude and sexual lines without swear words (about 10 minutes on a GPU, much longer on a CPU; downloads a 3 to 4 GB language model on first use)</label>
+    <label class="check-row"><input type="checkbox" id="anCrude" checked> Detect crude lines without swear words: innuendo, crude jokes, slurs (uses the language model from Settings, or a weaker local filter)</label>
     <div class="modal-footer">
       <button onclick="closeModals()">Cancel</button>
       <button class="primary" onclick="submitAnalyze()">Start Analyze Job</button>
@@ -590,7 +590,7 @@
     </div>
     <label class="check-row"><input type="checkbox" id="rnBleep"> Use 1 kHz bleep instead of silence</label>
     <div class="field"><label for="rnMute">Muting on surround tracks</label>
-      <select id="rnMute"><option value="">Film's setting (default: everything)</option><option value="centre">Dialogue channel (music and effects play on)</option><option value="all">Everything (all channels)</option></select></div>
+      <select id="rnMute"><option value="">Film's setting (default: dialogue channel)</option><option value="centre">Dialogue channel (music and effects play on)</option><option value="all">Everything (all channels)</option></select></div>
     <label class="check-row"><input type="checkbox" id="rnKeepAudio"> Keep soundtrack tracks in other languages (default: the main track first, plus aligned same-language tracks)</label>
     <label class="check-row"><input type="checkbox" id="rnVerify" checked> Check the muted audio afterwards (a few minutes; never blocks the output)</label>
     <label class="check-row"><input type="checkbox" id="rnVerifyFix"> Repair mutes first: widen mutes that leak a word, add mutes for words nobody listed</label>

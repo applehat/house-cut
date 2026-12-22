@@ -335,3 +335,30 @@ def audio_layout(path: str | Path, stream: int = 0) -> dict:
     if not auds:
         return {"channels": 0, "layout": "", "centre": None, "ffmpeg_layout": None}
     return layout_of(auds[min(max(stream, 0), len(auds) - 1)])
+
+
+_FILTER_FILE_OPT: str | None = None
+
+
+def filter_complex_args(graph: str, limit: int = 6000) -> list[str]:
+    """ffmpeg arguments for a -filter_complex graph. A long graph (a film with hundreds of mutes) does not
+    fit on a command line (Windows allows about 32,000 characters in total), so it goes into a temporary
+    file that ffmpeg reads; the file is removed when the program exits."""
+    global _FILTER_FILE_OPT
+    if len(graph) <= limit:
+        return ["-filter_complex", graph]
+    import atexit
+    import os
+    import tempfile
+    if _FILTER_FILE_OPT is None:
+        try:
+            h = subprocess.run(["ffmpeg", "-hide_banner", "-h", "long"], capture_output=True, text=True).stdout
+        except OSError:
+            h = ""
+        # ffmpeg up to 7.x has -filter_complex_script; later builds only -/filter_complex
+        _FILTER_FILE_OPT = "-filter_complex_script" if ("-filter_complex_script" in h or not h) else "-/filter_complex"
+    fd, name = tempfile.mkstemp(prefix="cleanfilter-graph-", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(graph)
+    atexit.register(lambda p=name: os.path.exists(p) and os.remove(p))
+    return [_FILTER_FILE_OPT, name]

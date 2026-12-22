@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shlex
 import subprocess
@@ -116,7 +117,18 @@ def _mute_expr(mutes: list[dict]) -> str:
     return "+".join(f"between(t,{s['start']:.3f},{s['end']:.3f})" for s in mutes)
 
 
-DEFAULT_MUTE_MODE = "all"  # "all": silence every channel; "centre": see mute_graph
+# "centre" (default): on surround tracks silence the dialogue channel only, see mute_graph (stereo tracks are
+# always fully muted); "all": silence every channel
+DEFAULT_MUTE_MODE = "centre"
+
+
+def duck_db() -> float:
+    """How far (dB) the non-dialogue channels are turned down during a dialogue-channel mute, so a shouted
+    word that echoes faintly in them is not heard. 0 = leave them alone. CLEANFILTER_DUCK_DB overrides."""
+    try:
+        return max(0.0, float(os.environ.get("CLEANFILTER_DUCK_DB", "18")))
+    except ValueError:
+        return 18.0
 
 
 def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_expr: str | None = None,
@@ -125,20 +137,29 @@ def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_ex
 
     Full mute (lay=None, or a track with no centre channel): every channel goes to zero.
     Centre-aware (lay = media.layout_of(...) of a surround stream): the centre channel, where the
-    dialogue is, is zeroed over `expr`; the other channels (music, effects, ambience, LFE) are zeroed
-    only over `others_expr` (the spans where they carry the word too, see centre.plan) or not at all."""
+    dialogue is, is zeroed over `expr`; the other channels (music, effects, ambience, LFE) are turned down
+    by duck_db() over `expr` and zeroed over `others_expr` (the spans where they carry the word too, see
+    centre.plan)."""
     if not lay or lay.get("centre") is None or not lay.get("ffmpeg_layout"):
         return [f"{src}volume=enable='{expr}':volume=0{dst}"]
     n, c, name = lay["channels"], lay["centre"], lay["ffmpeg_layout"]
     outs = [f"[{tag}k{k}]" for k in range(n)]
     stmts = [f"{src}channelsplit=channel_layout={name}" + "".join(outs)]
     joined = []
+    duck = duck_db()
+    gain = f"{10 ** (-duck / 20):.4f}"
     for k in range(n):
         if k == c:
             stmts.append(f"{outs[k]}volume=enable='{expr}':volume=0[{tag}m{k}]")
             joined.append(f"[{tag}m{k}]")
-        elif others_expr:
-            stmts.append(f"{outs[k]}volume=enable='{others_expr}':volume=0[{tag}m{k}]")
+            continue
+        chain = []
+        if duck > 0:
+            chain.append(f"volume=enable='{expr}':volume={gain}")
+        if others_expr:
+            chain.append(f"volume=enable='{others_expr}':volume=0")
+        if chain:
+            stmts.append(f"{outs[k]}" + ",".join(chain) + f"[{tag}m{k}]")
             joined.append(f"[{tag}m{k}]")
         else:
             joined.append(outs[k])
@@ -166,7 +187,7 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
             notes[ai] = "full mute (no centre channel)"
             continue
         if dry_run:
-            others[ai] = forced
+            others[ai] = [f for f in forced if not f.get("centre_only")]
             notes[ai] = "centre-aware (plan skipped in a dry run)"
             continue
         print(f"[centre] audio stream {ai} ({lay['layout']}): checking {len(mutes)} mutes", file=log, flush=True)
@@ -175,14 +196,29 @@ def plan_others(video: Path, info: dict, mutes: list[dict], mute_mode: str, forc
         others[ai] = pl["others"]
         notes[ai] = {k: v for k, v in pl.items() if k not in ("others", "windows")}
         print(f"[centre] stream {ai}: {len(pl['others'])} of {len(mutes)} mutes also silence the "
-              f"other channels ({pl['level']} by level, {pl['heard']} heard there, "
+              f"other channels ({pl['level']} by level, {pl.get('loud', 0)} shouted, {pl['heard']} heard there, "
               f"{pl['forced']} set by hand)", file=log, flush=True)
     return others, notes
 
 
+def forced_spans(segs: list[dict]) -> list[dict]:
+    """The reviewer's per-segment choice for surround tracks: mute_all true = silence every channel,
+    mute_all false = the dialogue channel only (marked centre_only), absent = automatic."""
+    out = []
+    for s in segs:
+        if s.get("action") != "mute" or s.get("mute_all") is None:
+            continue
+        d = {"start": float(s["start"]), "end": float(s["end"])}
+        if not s["mute_all"]:
+            d["centre_only"] = True
+        out.append(d)
+    return out
+
+
 def parse_preview_mutes(spec: str | None, limit: int = 200) -> list[dict]:
     """Parse the preview's mute list: "start-end" items joined by commas (movie seconds); a trailing
-    "-a" marks a span that silences every channel even in centre mode."""
+    "-a" marks a span that silences every channel even in centre mode, "-c" one that silences the dialogue
+    channel only whatever the plan says."""
     out: list[dict] = []
     for item in (spec or "").split(","):
         item = item.strip()
@@ -195,7 +231,9 @@ def parse_preview_mutes(spec: str | None, limit: int = 200) -> list[dict]:
             raise ValueError(f"bad mute span {item!r}")
         if not (math.isfinite(a) and math.isfinite(b)) or b <= a or a < 0:
             raise ValueError(f"bad mute span {item!r}")
-        out.append({"start": a, "end": b, "action": "mute", "mute_all": len(parts) > 2 and parts[2] == "a"})
+        flag = parts[2] if len(parts) > 2 else ""
+        out.append({"start": a, "end": b, "action": "mute",
+                    "mute_all": True if flag == "a" else False if flag == "c" else None})
         if len(out) > limit:
             raise ValueError("too many mute spans")
     return out
@@ -210,7 +248,7 @@ def preview_audio_filter(video: Path, stream: int, clip_start: float, clip_dur: 
     where `centre.plan` (level test; no transcription, which is too slow for a preview) or a hand-set
     "mute everything" span says so."""
     mutes = merge([dict(s) for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur], gap=0.0)
-    forced = [s for s in spans if s.get("mute_all")]
+    forced = forced_spans(spans)
     notes: dict = {"mutes": len(mutes), "mode": mute_mode}
     trim = [f"[1:a:{stream}]atrim=start={pre:.3f},asetpts=PTS-STARTPTS[pv_in]"]  # input 1 starts `pre` s early
     src = "[pv_in]"
@@ -546,7 +584,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         vmap = "[vout]" if cuts else (f"[{vin}]" if blur else vin)
 
     if fc:
-        cmd += ["-filter_complex", ";".join(fc)]
+        cmd += media.filter_complex_args(";".join(fc))
     cmd += ["-map", vmap]
     if na:
         if a_out:
@@ -637,8 +675,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                              "review JSON, or pass --force.")
         segs = load_segments(edl)
     mutes = merge([dict(s) for s in segs if s["action"] == "mute"], gap=0.0)
-    forced_all = [{"start": float(s["start"]), "end": float(s["end"])} for s in segs
-                  if s["action"] == "mute" and s.get("mute_all")]
+    forced_all = forced_spans(segs)
     mute_mode = (mute_mode or ((doc or {}).get("audio") or {}).get("mute_mode") or DEFAULT_MUTE_MODE).lower()
     if mute_mode not in ("all", "centre"):
         raise SystemExit("mute mode must be 'all' or 'centre'")
