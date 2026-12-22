@@ -7,7 +7,7 @@ Status as of Dec 21, 2026. This is the source of truth for remaining work, so re
 - **Never modify or delete original media files.** Output is a separate clean edition.
 - **Unraid rule:** any container on the Unraid server must be created and managed through the Unraid Docker UI (dockerMan template or Add Container). Never start one with a raw `docker run`. Ask before stopping or restarting any existing container, and never reboot the server (an OS update reboot is pending).
 - Ask before large library-wide operations.
-- Keep everything local and free (FFmpeg, whisper, NudeNet, CLIP, local models only).
+- Keep everything local and free (FFmpeg, whisper, NudeNet, CLIP, local models only). One optional exception, off until the owner sets it up: the crude-line pass can send the subtitle text to a language model the owner chose (DeepSeek by default, or a server on the LAN).
 - Filtering taste:
   - Revealing clothing gets blurred.
   - Full nudity gets obscured more heavily, up to a solid box.
@@ -97,8 +97,14 @@ Numbers in `docs/multipass-report.md` ("Close pass").
   - Revealing (covered breast/buttocks/genitalia; exposed belly optional): light blur on the box.
   - Partial (exposed breast/buttocks; exposed male breast optional): heavy pixelate.
   - Full (exposed genitalia/anus): solid black box. If it lasts several seconds, escalate to the scene treatment (step 4).
-- **Crude-sentence filter: done (Dec 21, 2026), experimental, off by default** (`analyze --crude`, Analyze checkbox, `detect-crude`).
-  - `src/cleanfilter/crude.py`. Transcript sentences (Whisper words split at . ? ! or pauses) and the fullest English subtitle track's cues are scored; overlapping hits become one segment with transcript timing.
+- **Crude lines: configurable language model (Dec 21, 2026), on by default** (Analyze, CLI, auto-analysis; `--no-crude`, `--no-llm`).
+  - `src/cleanfilter/llm.py`: general OpenAI-compatible client (settings, retries, token usage, DeepSeek balance), reusable by other passes. `src/cleanfilter/crude_llm.py`: the script in overlapping chunks of 100 lines, strict JSON, validated; a refused or cut-off chunk is split. Prompt in `config/crude-prompt.txt`.
+  - Flagged lines are timed with the close pass's aligner, one segment per line. Checked on D&W audio (20 lines): silencing the spans left only common words ("to", "and") audible to Whisper; its last line is 8 s later than its subtitle cue.
+  - Not configured or failing: the local filter below plus `config/crude-terms.txt`. Against hand labels (`tests/fixtures/crude_labels.json`) it mutes 29 of 78 crude lines in Deadpool and 35 of 89 in D&W, no clean line in either; the classifier alone had 14 and 11. The term list was written after reading both films, so expect less on others.
+  - A local Qwen3-4B judge was tried and dropped: 69 of 78 on Deadpool, the film it was tuned on, with 47 of 1,259 clean lines muted, 3 to 4 GB of weights and minutes on a GPU, about an hour estimated on a CPU.
+  - Left to do: measure recall, cost and refusals with the real DeepSeek API (`scripts/experiments/crude_eval.py`).
+- **Local crude-sentence filter (Dec 21, 2026), now the fallback.**
+  - `src/cleanfilter/crude.py`. Scores the fullest English subtitle track, or the Whisper transcript when there is none.
   - Category `crude sentence`, label quotes the line, action mute for the whole span, subtitle becomes `[...]`. Score >= 0.5: mute (confirmed). 0.25 to 0.5: review-only `keep` with `confirmed: false`, like unconfirmed nudity.
   - Listed swear words are softened with the clean substitution map before scoring ("ass" -> "butt", also inside "ass-kicking"); this keeps "butt"-level lines out, as the owner asked.
   - Model comparison on Deadpool (2016), English subtitle track (1,548 cues), CPU, judged by hand:
@@ -112,7 +118,6 @@ Numbers in `docs/multipass-report.md` ("Close pass").
     | Qwen2.5-1.5B-Instruct, ONNX int8 | 1.6 GB | Apache-2.0 | 0.47 s/line (~12 min) | "I give you a blow job" 0.04, "Yeah, sir, you called for it" 0.97. Unusable. |
 
   - Recall is moderate. Of about 20 clearly sexual Deadpool lines, 10 are muted and 3 more appear as review-only ("clown porn", "pure pornography", "sex object"). Missed: euphemisms such as "I spanked it to Bernadette Peters", "sandpaper dildo", "mouth-sexed a can of helium", "hate-fucking", "Hip-deep in hookers".
-  - Left to do: measure on more films (transcript and subtitles) before turning it on by default; a larger local LLM could help recall but is too slow on CPU; the fp32 model was not compared with the int8 one.
 - **Clean subtitles: done (Dec 21, 2026).** `src/cleanfilter/subclean.py`, `config/subtitle-substitutions.txt`.
   - Subtitle masking now follows the review. A word is cleaned only if its language segment is muted (matched by word and time, 3.5 s tolerance, the closest segment decides, one segment may cover several cues); kept words stay. Manual mutes clean the words inside them; muted crude sentences become `[...]`.
   - Decision: a listed word with no segment nearby is still masked (safe default for children reading along). On Deadpool this catches about 50 words Whisper missed. Part of the cause was fixed: the subtitle cross-check read the FORCED track (1 cue), and now reads a full one, so re-analysing adds those words as segments.
@@ -209,7 +214,7 @@ The owner stopped nudity work here to finish the language pass first; the film b
 
 ## Agreed order of remaining work
 1. Bridge cards for skipped scenes (done, see step 4).
-2. Clean subtitles and the crude-sentence filter (done, see step 3; the crude filter stays off by default, and auto-analysis does not run it yet).
+2. Clean subtitles and the crude-sentence filter (done, see step 3).
 3. Auto-analysis by age rating (built, see below).
 4. Running natively on a Windows GPU (done, see "Native Windows GPU analysis" under Environment).
 5. Nudity tiers (deferred).

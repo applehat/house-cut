@@ -28,6 +28,10 @@ services:
       # Optional: trigger a Plex library scan after each render
       # - PLEX_URL=http://plex-host:32400
       # - PLEX_TOKEN=
+      # Optional: language model for crude lines (or use the Settings page). Sends the dialogue text to that provider.
+      # - CLEANFILTER_LLM_KEY=                      # a key alone means DeepSeek
+      # - CLEANFILTER_LLM_URL=http://192.168.1.50:11434/v1
+      # - CLEANFILTER_LLM_MODEL=
 
     # ---- GPU passthrough ----
     # NVIDIA (NVENC + CUDA), published image:
