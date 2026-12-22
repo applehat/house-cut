@@ -1,6 +1,74 @@
 # Roadmap and handoff notes
 
-Status as of Dec 21, 2026. This is the source of truth for remaining work, so read it before changing anything.
+Status as of Dec 22, 2026. This is the source of truth for remaining work, so read it before changing anything.
+The owner paused the project on Dec 22 after the first full clean copy (Deadpool & Wolverine) played from Plex.
+
+## Where things stand (Dec 22, 2026)
+- **First film done end to end** on the owner's Windows PC (RTX 3070 Ti): analysis, language-model crude
+  pass, review on a phone, mute repair, render to `\\tower\Media\Movies-cleaned`, Plex scan. 56 GB 4K HDR
+  remux to 7.3 GB 1080p SDR, 32 minutes of rendering. The owner watched it and asked for the stereo
+  mix to become the default (done).
+- **Defaults the owner chose** (Dec 21-22, asked one by one): crude lines on; sex-scene detection on; mild
+  word tier off; bare "jesus"/"christ" listed, bare "god"/"lord" not; mute repair before render on;
+  auto-analysis off until enabled; dialogue-channel muting on surround tracks with a full mute for
+  shouted words; cuts blank the picture; picture 1080p SDR; sound stereo (default track) plus 5.1; output
+  to the clean library when one is set.
+- **How the owner reviews:** he accepts the suggestions and spot-checks, mostly on a phone. Never build
+  one-by-one review flows. Ask before changing defaults or starting paid work.
+- **Language model:** DeepSeek (`deepseek-flash`) through the Settings card; about $0.20 to $0.29 per film.
+  This is the one exception to "local and free", and it is off until a key is entered.
+- **Tower** runs the CUDA image from `main`. Its Quadro M4000 encodes with NVENC but cannot decode HEVC, so
+  for an HEVC source the GPU picture route fails to start and the render falls back to the CPU route by
+  itself (untested there). The language-model key and Plex sign-in have to be entered in tower's own
+  Settings tab; tower has not rendered a film with this build.
+
+## Next up (in the order the owner and I would take them)
+1. **Fast re-renders.** (a) Keep each film's decoded audio (speech quality, per track) in the work folder,
+   keyed by file size and date, with a size cap: the analysis, crude-line timing, mute repair and Check mutes
+   each decode it again today (about 3 minutes each). (b) When only mutes or subtitles changed since the
+   last render, take the picture from the existing clean copy and rebuild only audio and subtitles.
+2. **Job status and cancel.** A step list for the whole job, real percentages and time left (the encode and
+   the listening both report progress), result lines as steps finish, the same status on the review page,
+   and a cancel button. Today a job shows one stage line, "98%" from its first minute, and can only be
+   stopped by killing its processes (the job then shows as failed).
+3. **Loudness option** for the render: raise the dialogue channel, narrow the dynamic range, normalise to a
+   TV level; default to be decided by ear on an excerpt. The stereo mix already puts dialogue at full level.
+4. **Mute repair is not stable between runs.** Three runs on the same review found 18, 6 and 10 words, each
+   time ending at 0. Find out whether Whisper's output varies or the saved fixes are not all applied.
+5. **Transcript reuse loose ends.** A re-analysis with nothing changed re-timed 32 of 262 words (should be 0,
+   and then no audio decode: seconds, not 4 minutes); confirm the mute count matches a fresh analysis now
+   that the dialogue-channel words are saved.
+6. **Plex scan scope.** After a render every library is refreshed; refresh only the section that holds the
+   output, and re-analyse the item when a file is replaced (Plex kept the old track list until asked).
+7. **Subtitle clock in the output.** The source subtitle file of the first film drifts up to 5.7 s against
+   the audio. The detection corrects for it; whether the written tracks do is unchecked. Also unchecked:
+   that Plex shows the forced track by default.
+8. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
+   route (its tone-mapping looked far too dark in a test); the Docker image has not run the route.
+9. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure
+   against the hand labels in `tests/` and `scripts/experiments/crude_eval.py`. The playful subtitle style
+   has no replacement for "Christ". Reasoning tokens are most of the cost; try a non-reasoning model.
+10. **Settings in the UI** for the picture, sound and cut defaults (today: Render dialog per render, or
+    environment variables).
+11. **Nudity** (parked, see below), **README screenshots**, nudity tiers (deferred).
+12. **Housekeeping for the owner:** rotate the Unraid API key that was pasted in a chat; delete the stray
+    empty review file in `\\tower\Media\TV Series\Bluey` (the share was read-only for the tools then).
+
+## What was learned the hard way (Dec 21-22)
+- Render a short excerpt and look at frames and bitrate before a full render. The first full render came
+  out at 1.3 Mbit/s for 4K: a spliced video stream carries no frame rate and the encoder's rate control
+  collapsed (fixed with `fps=` after the concat).
+- Measure where the time goes before a long job. The picture conversion ran on the CPU at 56 fps with an
+  RTX card idle; on the card it runs at 208 fps.
+- A film with hundreds of mutes builds a filter graph longer than a Windows command line allows
+  (`media.filter_complex_args` writes it to a file).
+- Fast seeks on open-GOP HEVC / `.m2ts` give corrupt frames and audio that is about 0.7 s off; decode from
+  earlier and trim (`frames.py`, the clip endpoint), or decode the whole track once (`closepass.FilmAudio`,
+  `verify.AudioCache`).
+- Browsers replay cached preview clips; the review page adds `r=<n>` to clip URLs and clean clips are
+  sent `no-cache`. Bump `r` when a muting rule changes.
+- The dev server and the command line must share one config folder (`CLEANFILTER_CONFIG`), or the saved
+  language-model key and Plex sign-in are invisible to one of them.
 
 ## Owner preferences (must follow)
 - **Review first, then render.** Analysis produces an editable segment list (mute / cut / blur / keep). Rendering happens only after approval.
@@ -212,7 +280,7 @@ The owner stopped nudity work here to finish the language pass first; the film b
 5. Scene detection stays off by default until 3-5 more films are tested; its review-only items are often false (clothed kissing).
 6. Nudity tiers (revealing / partial / full) are still deferred; ideas from Cleanplex worth trying: per-label thresholds and a verifier trained on the reviewer's own keep/blur decisions.
 
-## Agreed order of remaining work
+## Agreed order of remaining work (older list; "Next up" at the top replaces it)
 1. Bridge cards for skipped scenes (done, see step 4).
 2. Clean subtitles and the crude-sentence filter (done, see step 3).
 3. Auto-analysis by age rating (built, see below).
@@ -250,6 +318,6 @@ The owner stopped nudity work here to finish the language pass first; the film b
 - Cut and blur renders re-encode the whole video and drop Dolby Vision layers and HDR10+ metadata (the HDR10 base and mastering metadata are kept). A Dolby Vision profile 5 file has no HDR10 base and would render with wrong colours.
 - Bridge-card summaries are drafts from a 4B model; names and details can be wrong.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
-- By default a mute covers every channel of every audio track; `--mute-mode centre` is the channel-aware option for surround tracks (stereo downmix tracks in the same file are always muted fully).
+- On surround tracks a mute silences the dialogue channel by default (every channel for shouted words and words the other channels carry); `--mute-mode all` silences everything. Stereo tracks are always muted fully.
 - Without the close pass (`--no-close-pass`, or words only Whisper heard and the close pass could not confirm), word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate. With the old 0.12 s end padding about 40% of mutes left a listed word recognisable by Whisper; with 0.4 s a verification pass still finds a few (see `docs/multipass-report.md`), which is what Check mutes and `--verify-fix` are for.
 - The mute check uses the same speech model as the analysis, so it cannot find a word that model cannot recognise, and it cannot tell whether a person could still understand a half-muted word.
