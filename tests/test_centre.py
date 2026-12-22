@@ -46,11 +46,21 @@ class MuteGraphTests(unittest.TestCase):
 
     def test_centre_aware_touches_only_the_centre_unless_others_are_given(self):
         lay = media.layout_of(stream(8, "7.1"))
-        g = "\n".join(render.mute_graph("[a]", "[b]", "between(t,1,2)", lay, None, "x"))
-        self.assertEqual(g.count("volume=enable"), 1)
+        from unittest import mock
+        with mock.patch.dict("os.environ", {"CLEANFILTER_DUCK_DB": "0"}):
+            g = "\n".join(render.mute_graph("[a]", "[b]", "between(t,1,2)", lay, None, "x"))
+            self.assertEqual(g.count("volume=enable"), 1)
+            self.assertIn("[xk2]volume=enable='between(t,1,2)':volume=0[xm2]", g)
+            both = "\n".join(render.mute_graph("[a]", "[b]", "between(t,1,2)", lay, "between(t,1,2)", "x"))
+            self.assertEqual(both.count("volume=enable"), 8)
+
+    def test_other_channels_are_turned_down_during_a_centre_mute(self):
+        from unittest import mock
+        lay = media.layout_of(stream(8, "7.1"))
+        with mock.patch.dict("os.environ", {"CLEANFILTER_DUCK_DB": "20"}):
+            g = "\n".join(render.mute_graph("[a]", "[b]", "between(t,1,2)", lay, None, "x"))
+        self.assertEqual(g.count("volume=0.1000"), 7)      # every channel but the centre, by 20 dB
         self.assertIn("[xk2]volume=enable='between(t,1,2)':volume=0[xm2]", g)
-        both = "\n".join(render.mute_graph("[a]", "[b]", "between(t,1,2)", lay, "between(t,1,2)", "x"))
-        self.assertEqual(both.count("volume=enable"), 8)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
@@ -109,7 +119,10 @@ class EndToEndTests(unittest.TestCase):
                       subtitles=False, sidecar=False, log=self.log)
         lv = self.levels(out, 2.2, 2.8)
         self.assertLess(lv[2], 0.01)                       # centre silent
-        self.assertGreater(min(lv[k] for k in (0, 1, 4, 5, 6, 7)), 0.02)  # the bed plays on
+        bed = self.levels(out, 4.0, 5.0)
+        for k in (0, 1, 4, 5, 6, 7):                        # the bed plays on, turned down by about 18 dB
+            self.assertGreater(lv[k], bed[k] * 0.08)
+            self.assertLess(lv[k], bed[k] * 0.2)
         lv_out = self.levels(out, 4.0, 5.0)
         self.assertGreater(lv_out[2], 0.05)                 # centre back outside the mute
 

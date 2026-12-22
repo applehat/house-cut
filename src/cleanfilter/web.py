@@ -375,7 +375,7 @@ class AnalyzeRequest(BaseModel):
     tiers: str = "default"
     no_profanity: bool = False
     no_nudity: bool = False
-    scenes: bool = False  # scene-level sex-scene detection (experimental)
+    scenes: bool = True  # scene-level sex-scene detection
     crude: bool = False  # crude-sentence filter on transcript/subtitle lines (experimental)
     thorough: bool | None = None  # also transcribe the centre channel (None = automatic: on with a GPU)
     fps: float = 2.0
@@ -971,7 +971,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if mm not in ("all", "centre"):
             raise HTTPException(status_code=400, detail="mode must be 'all' or 'centre'")
         inside = [s for s in spans if s["end"] > clip_start and s["start"] < clip_start + clip_dur]
-        sig = hashlib.sha1(json.dumps([mm, [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
+        sig = hashlib.sha1(json.dumps([mm, render_mod.duck_db(), [[round(s["start"], 3), round(s["end"], 3), s["mute_all"]]
                                             for s in sorted(inside, key=lambda s: s["start"])]]).encode()).hexdigest()[:12]
         cout = cfg.preview_dir / f"{key[:-4]}_clean_{sig}.mp4"
         if not cout.exists():
@@ -1180,8 +1180,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--no-profanity")
         if body.no_nudity:
             cmd.append("--no-nudity")
-        if body.scenes:
-            cmd.append("--scenes")
+        cmd.append("--scenes" if body.scenes else "--no-scenes")
         if body.crude:
             cmd.append("--crude")
         if body.thorough is not None:

@@ -34,7 +34,7 @@ HISTORY_MAX = 40
 
 ANALYZE_OPTION_DEFAULTS: dict[str, Any] = {
     "source": "whisper", "model": None, "backend": None, "tiers": "default",
-    "no_profanity": False, "no_nudity": False, "scenes": False, "thorough": None,
+    "no_profanity": False, "no_nudity": False, "scenes": True, "thorough": None,
     "fps": 2.0, "threshold": 0.45, "policy": "auto",
 }
 

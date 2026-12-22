@@ -677,8 +677,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--keep-detector-json", action="store_true")
     q.add_argument("--no-profanity", action="store_true")
     q.add_argument("--no-nudity", action="store_true")
-    q.add_argument("--scenes", action=argparse.BooleanOptionalAction, default=False,
-                   help="sex-scene detection with a zero-shot image model (default: off; experimental)")
+    q.add_argument("--scenes", action=argparse.BooleanOptionalAction, default=True,
+                   help="sex-scene detection with a zero-shot image model (default: on; --no-scenes to skip)")
     q.add_argument("--scene-prompts", help="prompt file (default: $CLEANFILTER_CONFIG/scene-prompts.txt)")
     q.add_argument("--crude", action=argparse.BooleanOptionalAction, default=False,
                    help="crude-sentence filter: flag sexual/crude lines with a local text model "
@@ -757,7 +757,7 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--mute-mode", choices=["all", "centre"], default=None,
                    help="all: silence every channel over a mute. centre: on surround tracks silence the centre "
                         "(dialogue) channel, and the other channels only where they carry the word too, so music "
-                        "and effects play through (default: the film's review setting, else all)")
+                        "and effects play through (default: the film's review setting, else centre)")
     q.add_argument("--centre-threshold", type=float, default=-12.0,
                    help="--mute-mode centre: silence the other channels too where their level relative to the "
                         "centre channel is above this many dB (default -12)")

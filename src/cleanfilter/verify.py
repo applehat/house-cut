@@ -167,6 +167,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
         stream: int | None = None, model: str | None = None, language: str | None = None, device: str = "auto",
         backend: str | None = None, threshold_db: float = -12.0, tiers: list[str] | None = None,
         wordlist: str | None = None, log=sys.stderr) -> dict:
+    from . import render
     from .wordlist import WordList
     video, review_path = Path(video), Path(review_path)
     doc = read_json(review_path)
@@ -176,7 +177,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     # tracks that line up with it); --audio-stream N checks just that one
     tracks = [stream] if stream is not None else media.plan_audio_tracks(video, language, False, log)["keep"]
     stream = tracks[0]
-    mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or "all").lower()
+    mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or render.DEFAULT_MUTE_MODE).lower()
     t0 = time.time()
     rounds_out, changes_all, first, memos = [], [], None, {t: {} for t in tracks}
     items: list[dict] = []

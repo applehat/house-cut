@@ -257,7 +257,7 @@ const RvPlayer = {
   },
   _muteMode() {
     const a = currentReview && currentReview.audio;
-    return a && a.mute_mode === "centre" ? "centre" : "all";
+    return a && a.mute_mode === "all" ? "all" : "centre";
   },
 
   // A segment was switched or moved while its clip is loaded: fetch the clip again with the new mutes.

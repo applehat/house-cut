@@ -345,7 +345,7 @@ $CF verify "$V"                     # build the clean audio, listen to it, list 
 $CF verify "$V" --fix               # widen leaking mutes / add missing ones, repeat up to 3 rounds
 $CF render "$V" --verify            # check the muted audio after rendering (result in the job, never blocks)
 $CF render "$V" --verify-fix        # repair the review first, then render
-$CF render "$V" --mute-mode centre  # surround: silence the dialogue channel, let music and effects play
+$CF render "$V" --mute-mode all     # surround: silence every channel (default: the dialogue channel only)
 $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)
@@ -546,8 +546,8 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 (SDH / hearing-impaired tracks are preferred: they are the most complete), and Whisper is the second source.
 Every listed word in the subtitles gets a mute unless you set it to keep; listed words Whisper hears that the
 subtitles do not have are added too. Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`,
-`mild` (opt-in), `blasphemy` (phrases like "oh my god", "jesus christ", "for god's sake"). Bare "God" is not
-listed. `word*` is a prefix wildcard.
+`mild` (opt-in), `blasphemy` (phrases like "oh my god", "for god's sake", and bare "jesus" and "christ":
+remove those two for religious films). Bare "God" and "Lord" are not listed. `word*` is a prefix wildcard.
 
 Subtitles say *what* is said but are timed to the sentence, and a long transcription of a whole film
 drifts by up to a few seconds around shouting and music. So each word is timed by a **close pass** over
@@ -615,10 +615,12 @@ The check re-creates the clean audio with the render's filters rather than decod
 kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
 understood by a person, and it is only as good as the wordlist.
 
-**Muting on surround tracks.** Today's default silences every channel of every audio track. For surround
-tracks you can instead mute **the centre (dialogue) channel always, and the other channels only where they carry
-the word too**, so the music and effects of the scene play on instead of a hole in the sound: `--mute-mode centre`,
-or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog. The other channels are silenced
+**Muting on surround tracks.** By default a mute on a surround track silences **the centre (dialogue) channel
+always, and the other channels only where they carry the word too**, so the music and effects of the scene play
+on instead of a hole in the sound. During the mute the other channels are also turned down by 18 dB
+(`CLEANFILTER_DUCK_DB`, 0 = leave them alone), because a shouted word echoes faintly in them.
+`--mute-mode all`, or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog,
+silences every channel instead. The other channels are silenced
 over a mute when their level relative to the centre is above -12 dB (`--centre-threshold`), when a transcription of
 just those channels hears a listed word there, or when the segment is marked *mute everything* (the mute check
 does that when a word stays audible). Stereo and mono tracks, and surround layouts without a centre channel, are
@@ -693,10 +695,10 @@ scene so far. The covered shots become one segment, so a long stretch is suggest
 (`--cut-longer-than`), with a bridge card. Shot cuts come from ffmpeg's scene score.
 `--no-shot-coverage` goes back to blurring only around the hits.
 
-**Sex scenes (optional, off by default).** Scattered nudity frames do not tell you where a
-scene starts and ends, so an optional second detector looks for whole scenes. Turn it on
-with `--scenes` on `analyze`, or the *Detect sex scenes* box in the Analyze dialog (it adds
-roughly 10 to 30 minutes per film), or run it alone with `detect-scenes "$V"`.
+**Sex scenes (on by default).** Scattered nudity frames do not tell you where a
+scene starts and ends, so a second detector looks for whole scenes. It adds roughly 10 to 30 minutes
+per film; turn it off with `--no-scenes` on `analyze` or the *Detect sex scenes* box in the Analyze
+dialog, or run it alone with `detect-scenes "$V"`.
 It decodes only the keyframes, finds shot boundaries, scores each frame with a local zero-shot
 image model (SigLIP base, Apache-2.0, downloaded on first use into the models folder) against a list of text prompts, and groups the shots into scene blocks, snapping the
 edges to shot cuts and gaps in dialogue. Sound tags in subtitles such as "(moaning)" and
@@ -713,9 +715,9 @@ experimental and always check its segments in review.
 
 **Render.**
 * mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
-  (or a bleep mixed in). With `--mute-mode centre`, surround tracks are split into channels
-  (`channelsplit`), the centre gets the mute filter, the other channels only the spans the plan marks,
-  and the channels are joined again.
+  (or a bleep mixed in). With the default `--mute-mode centre`, surround tracks are split into channels
+  (`channelsplit`), the centre gets the mute filter, the other channels are turned down over the mute and
+  silenced over the spans the plan marks, and the channels are joined again.
 * cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded, with
   gentle joins or bridge cards (see [Cuts and bridge cards](#cuts-and-bridge-cards)).
 * blur: only the NudeNet boxes are blurred (Gaussian by default, soft elliptical edges),
