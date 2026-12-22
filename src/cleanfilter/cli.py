@@ -432,8 +432,8 @@ def cmd_render(a) -> int:
     print(f"[render] -> {res['output']}  ({res['elapsed_s']}s, video: {res['notes'].get('video')}, "
           f"mutes={res['mutes']} cuts={res['skips']} blurs={res['blurs']})", file=sys.stderr)
     for s in res["subtitles"]:
-        print(f"  subs {s['origin']}: {s['input_cues']} cues, dropped {s['dropped_in_cut']}, "
-              f"clipped {s['clipped']}, cleaned {s['masked_words']} words ({s.get('style', '-')}), "
+        print(f"  subs {s['origin']}: {s.get('input_cues', 0)} cues, dropped {s.get('dropped_in_cut', 0)}, "
+              f"clipped {s.get('clipped', 0)}, cleaned {s.get('masked_words', 0)} words ({s.get('style', '-')}), "
               f"kept {s.get('kept_words', 0)}, sentences {s.get('sentences_replaced', 0)}", file=sys.stderr)
     for s in res["sidecars"]:
         print(f"  sidecar {s}", file=sys.stderr)
