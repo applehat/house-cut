@@ -1,4 +1,4 @@
-"""End-to-end tests for the CleanFilter FastAPI web UI and API."""
+"""End-to-end tests for the House Cut FastAPI web UI and API."""
 from __future__ import annotations
 
 import hashlib
@@ -73,7 +73,7 @@ class TestWebUI(unittest.TestCase):
         # 1. HTML UI & /api/info
         r = self.client.get("/")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("CleanFilter", r.text)
+        self.assertIn("House Cut", r.text)
 
         info = self.client.get("/api/info").json()
         self.assertIn("encoders", info)
