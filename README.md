@@ -617,10 +617,10 @@ understood by a person, and it is only as good as the wordlist.
 
 **Muting on surround tracks.** By default a mute on a surround track silences **the centre (dialogue) channel
 always, and the other channels only where they carry the word too**, so the music and effects of the scene play
-on instead of a hole in the sound. During the mute the other channels are also turned down by 18 dB
-(`CLEANFILTER_DUCK_DB`, 0 = leave them alone), because a loud word echoes faintly in them. A **shouted word** (the dialogue channel peaks at -21 dBFS or
+on instead of a hole in the sound. A **shouted word** (the dialogue channel peaks at -21 dBFS or
 more over its loudest 0.3 s; `CLEANFILTER_LOUD_DB`, 0 switches the rule off) silences every channel: its echo
-in the other channels stays audible even when turned down. In the review, each muted segment has
+in the other channels stays audible. (`CLEANFILTER_DUCK_DB` can also turn the other channels down by
+that many dB during every dialogue-channel mute; off by default, it sounded abrupt.) In the review, each muted segment has
 *Silence during this mute*: **Automatic** (the rules above), **Dialogue only** or **Everything**
 (`mute_all` false / true on the segment); tapping a choice replays the segment so you can compare them.
 `--mute-mode all`, or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog,
@@ -720,8 +720,7 @@ experimental and always check its segments in review.
 **Render.**
 * mute only: video stream-copied, audio re-encoded with `volume=enable='between(t,a,b)':volume=0`
   (or a bleep mixed in). With the default `--mute-mode centre`, surround tracks are split into channels
-  (`channelsplit`), the centre gets the mute filter, the other channels are turned down over the mute and
-  silenced over the spans the plan marks, and the channels are joined again.
+  (`channelsplit`), the centre gets the mute filter, the other channels are silenced over the spans the plan marks, and the channels are joined again.
 * cut: kept ranges trimmed and concatenated, frame-accurate, video re-encoded, with
   gentle joins or bridge cards (see [Cuts and bridge cards](#cuts-and-bridge-cards)).
 * blur: only the NudeNet boxes are blurred (Gaussian by default, soft elliptical edges),

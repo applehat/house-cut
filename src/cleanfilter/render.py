@@ -123,12 +123,13 @@ DEFAULT_MUTE_MODE = "centre"
 
 
 def duck_db() -> float:
-    """How far (dB) the non-dialogue channels are turned down during a dialogue-channel mute, so a shouted
-    word that echoes faintly in them is not heard. 0 = leave them alone. CLEANFILTER_DUCK_DB overrides."""
+    """How far (dB) the non-dialogue channels are turned down during a dialogue-channel mute. Default 0:
+    they play on untouched (shouted words get every channel silenced instead, see centre.loud_db; turning
+    the other channels down on every mute sounded abrupt). CLEANFILTER_DUCK_DB sets it."""
     try:
-        return max(0.0, float(os.environ.get("CLEANFILTER_DUCK_DB", "18")))
+        return max(0.0, float(os.environ.get("CLEANFILTER_DUCK_DB", "0")))
     except ValueError:
-        return 18.0
+        return 0.0
 
 
 def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_expr: str | None = None,
@@ -138,7 +139,7 @@ def mute_graph(src: str, dst: str, expr: str, lay: dict | None = None, others_ex
     Full mute (lay=None, or a track with no centre channel): every channel goes to zero.
     Centre-aware (lay = media.layout_of(...) of a surround stream): the centre channel, where the
     dialogue is, is zeroed over `expr`; the other channels (music, effects, ambience, LFE) are turned down
-    by duck_db() over `expr` and zeroed over `others_expr` (the spans where they carry the word too, see
+    by duck_db() (default: not at all) over `expr` and zeroed over `others_expr` (the spans where they carry the word too, see
     centre.plan)."""
     if not lay or lay.get("centre") is None or not lay.get("ffmpeg_layout"):
         return [f"{src}volume=enable='{expr}':volume=0{dst}"]

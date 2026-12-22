@@ -349,7 +349,7 @@ const RvPlayer = {
   _url(w) {
     let u = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0";
     // "r" changes whenever the muting rules change, so a browser never replays a clip made with older rules
-    if (this.clean) u += "&r=4&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
+    if (this.clean) u += "&r=5&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
     return u;
   },
 
@@ -1090,7 +1090,7 @@ function rvMuteScopeHtml(s) {
   };
   return '<div class="rv-p-row rv-scope"><span class="subtext" style="margin:0;">Silence during this mute (surround sound):</span>' +
     b("auto", "Automatic", "Dialogue channel; every channel when the word is shouted or heard in the other channels") +
-    b("c", "Dialogue only", "Only the dialogue channel goes silent; music and effects play on, turned down") +
+    b("c", "Dialogue only", "Only the dialogue channel goes silent; music and effects play on") +
     b("a", "Everything", "Every channel goes silent") + "</div>";
 }
 
