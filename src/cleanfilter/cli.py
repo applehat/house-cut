@@ -176,8 +176,10 @@ def cmd_detect_crude(a) -> int:
         if a.subs:
             from .subtitles import parse_cues
             cues = parse_cues(Path(a.subs).read_text(encoding="utf-8", errors="replace"))
+    close = (read_json(a.profanity).get("close_pass") or {}) if a.profanity else {}
     res = crude.detect(video, words=words, cues=cues, wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
-                       device=a.device, mute_threshold=a.mute_threshold, review_threshold=a.review_threshold)
+                       audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
+                       use_llm=a.llm, device=a.device, mute_threshold=a.mute_threshold, review_threshold=a.review_threshold)
     out = Path(a.output) if a.output else src.with_name(f"{src.stem}.crude.json")
     write_json(out, res)
     i = res["info"]
@@ -191,13 +193,17 @@ def analyze_one(video: Path, a) -> Path:
     from . import profanity, nudity, review
     t0 = time.time()
     prof = nud = None
+    audio_dir = None
+    if getattr(a, "crude", False) and not a.no_profanity:
+        import tempfile    # the crude-line filter times its lines on the audio the profanity pass decodes
+        audio_dir = tempfile.TemporaryDirectory(prefix="cleanfilter-audio-", ignore_cleanup_errors=True)
     if not a.no_profanity:
         prof = profanity.detect(video, source=a.source, model=a.model, compute_type=a.compute_type,
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
                                 backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
-                                close_pass=a.close_pass)
+                                close_pass=a.close_pass, audio_dir=audio_dir.name if audio_dir else None)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
@@ -257,10 +263,25 @@ def analyze_one(video: Path, a) -> Path:
         analysis["elapsed_s"] = round(time.time() - t0, 2)
     cr = None
     if getattr(a, "crude", False):
-        from . import crude, media as _media
-        cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
-                          tiers=_tiers(a.tiers), device=a.device,
-                          duration=float((prof or nud or {}).get("duration") or 0) or _media.duration(video))
+        from . import closepass, crude, media as _media
+        close = (prof or {}).get("close_pass") or {}
+        mix, fc = (Path(audio_dir.name) / n for n in ("mix.wav", "fc.wav")) if audio_dir else (None, None)
+        audio = closepass.FilmAudio(mix, fc if fc.exists() else None) if mix is not None and mix.exists() else None
+        try:
+            cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
+                              tiers=_tiers(a.tiers), device=a.device, audio=audio,
+                              audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
+                              use_llm=a.llm, words_muted=prof is not None,
+                              duration=float((prof or nud or {}).get("duration") or 0) or _media.duration(video))
+        except Exception as e:  # on by default: a failed download must not throw the rest of the analysis away
+            print(f"[crude] WARNING: crude-line detection failed and was skipped: {e}", file=sys.stderr, flush=True)
+            analysis["crude"] = {"error": str(e)[:500]}
+        finally:
+            if audio is not None:
+                audio.close()
+    if audio_dir is not None:
+        audio_dir.cleanup()
+    if cr is not None:
         ci = cr["info"]
         print(f"[crude] {video.name}: {ci['segments']} crude-sentence segments ({ci['muted']} muted, "
               f"rest review-only) from {ci['lines']['transcript']} transcript + {ci['lines']['subtitles']} "
@@ -657,14 +678,18 @@ def build_parser() -> argparse.ArgumentParser:
     common_paths(q)
     q.set_defaults(func=cmd_detect_scenes)
 
-    q = sp.add_parser("detect-crude", help="flag sexual/crude lines (local text model) in a video, .srt or Whisper JSON")
+    q = sp.add_parser("detect-crude", help="find crude and sexual lines (language model from Settings, or the local filter) in a video, .srt or Whisper JSON")
     q.add_argument("input", help="video file, .srt/.vtt subtitle file, or profanity JSON with Whisper words")
     q.add_argument("-o", "--output")
-    q.add_argument("--subs", help="subtitle file to score as well (with a video or JSON input)")
+    q.add_argument("--subs", help="subtitle file to judge instead of the embedded track (with a video or JSON input)")
     q.add_argument("--wordlist")
     q.add_argument("--tiers", default="default")
-    q.add_argument("--mute-threshold", type=float, default=0.5)
-    q.add_argument("--review-threshold", type=float, default=0.25)
+    q.add_argument("--mute-threshold", type=float, help="score that mutes a line (default: 0.5)")
+    q.add_argument("--review-threshold", type=float, help="score that adds a line for review (default: 0.25)")
+    q.add_argument("--llm", action=argparse.BooleanOptionalAction, default=True,
+                   help="use the language model from Settings or CLEANFILTER_LLM_*, when there is one (default: on); "
+                        "--no-llm keeps everything local with the weaker filter")
+    q.add_argument("--profanity", help="profanity JSON of the same film: gives the subtitle clock offsets and audio track")
     q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     q.set_defaults(func=cmd_detect_crude)
 
@@ -680,9 +705,12 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--scenes", action=argparse.BooleanOptionalAction, default=True,
                    help="sex-scene detection with a zero-shot image model (default: on; --no-scenes to skip)")
     q.add_argument("--scene-prompts", help="prompt file (default: $CLEANFILTER_CONFIG/scene-prompts.txt)")
-    q.add_argument("--crude", action=argparse.BooleanOptionalAction, default=False,
-                   help="crude-sentence filter: flag sexual/crude lines with a local text model "
-                        "(default: off; experimental)")
+    q.add_argument("--crude", action=argparse.BooleanOptionalAction, default=True,
+                   help="crude-line filter: mute lines that are sexual or crude by meaning, judged by the "
+                        "language model set up in Settings or by a weaker local filter (default: on; --no-crude turns it off)")
+    q.add_argument("--llm", action=argparse.BooleanOptionalAction, default=True,
+                   help="use the language model from Settings or CLEANFILTER_LLM_*, when there is one (default: on); "
+                        "--no-llm keeps everything local with the weaker filter")
     prof_opts(q)
     nud_opts(q, prefix=True)
     common_paths(q)

@@ -192,6 +192,9 @@ def related(a: str, b: str) -> bool:
     return k >= 4 and na[:k] == nb[:k]
 
 
+_TAGS = re.compile(r"<[^>]+>|\{[^}]*\}")
+
+
 def _cue_words(text: str) -> list[str]:
     return [t for t in text.split() if normalize(t)]
 
@@ -669,6 +672,109 @@ def drop_duplicates(targets: list[Target]) -> tuple[list[Target], list[Target]]:
                 continue
         keep.append(t)
     return keep, drop
+
+
+# ------------------------------------------------------------------ whole lines (crude-line filter)
+LINE_OK = 0.45          # mean word score for a line's alignment to be trusted
+LINE_EDGE_OK = 0.30     # a first / last word aligned worse than this does not set the edge alone
+LINE_AGREE = 0.35       # the channels agree on an edge when they are this close (s)
+LINE_PAD = 0.20         # padding around an aligned line (s)
+LINE_WINDOWS = (1.5, 5.0)  # aligner window margins to try: the second when the first is not confident
+
+
+@dataclass
+class LineSpan:
+    start: float
+    end: float
+    timing: str              # "aligned", "wide" (channels or edges disagree: union) or "line" (cue span)
+    score: float
+    words: int = 0
+
+
+def locate_lines(indices: list[int], cues: list[tuple[float, float, str]], audio: FilmAudio, offsets=None,
+                 log=sys.stderr) -> dict[int, LineSpan]:
+    """Where whole subtitle lines are spoken: the cue and its neighbours are aligned with the audio on
+    each channel, and the line runs from its first to its last word. Never trusts the cue's own time
+    when the aligner is sure; when it is not, mutes everywhere the line could be."""
+    out: dict[int, LineSpan] = {}
+    for i in indices:
+        a, b, body = cues[i]
+        words = _cue_words(_TAGS.sub("", body))
+        shift = offsets(a) if offsets is not None else 0.0
+        ea, eb = a + shift, b + shift
+        found: list[tuple[float, float, float, float, float]] = []   # start, end, mean, first, last score
+        for margin in LINE_WINDOWS:
+            found = []
+            ca, cb = max(0.0, ea - margin), min(audio.duration, eb + margin)
+            text: list[str] = []
+            base = 0
+            j0 = i
+            while j0 > 0 and cues[j0 - 1][1] + shift > ca + 0.3 and i - j0 < 6:
+                j0 -= 1
+            j1 = i
+            while j1 + 1 < len(cues) and cues[j1 + 1][0] + shift < cb - 0.3 and j1 - i < 6:
+                j1 += 1
+            for j in range(j0, j1 + 1):
+                if j == i:
+                    base = len(text)
+                    text += words
+                else:
+                    text += _cue_words(_TAGS.sub("", cues[j][2]))
+            ca = max(0.0, min(ca, cues[j0][0] + shift - 0.5))
+            cb = min(audio.duration, max(cb, cues[j1][1] + shift + 0.5))
+            for ch in (("fc", "mix") if audio.has_centre else ("mix",)):
+                res = [w for w in _ctc(audio, ca, cb, text, ch, log) if base <= w.index < base + len(words)]
+                if res:
+                    found.append((min(w.start for w in res), max(w.end for w in res),
+                                  float(np.mean([w.score for w in res])), res[0].score, res[-1].score))
+            if found and max(f[2] for f in found) >= LINE_OK:
+                break
+        best = max(found, key=lambda f: f[2]) if found else None
+        if best is None or best[2] < LINE_OK:
+            lo, hi = ea - LINE_MARGIN, eb + LINE_MARGIN
+            for f in found:     # keep the unsure places too, unless they are far off (forced onto other speech)
+                if f[1] >= ea - 2.0 and f[0] <= eb + 2.0:
+                    lo, hi = min(lo, f[0]), max(hi, f[1])
+            out[i] = LineSpan(round(max(0.0, lo), 3), round(min(hi, audio.duration), 3), "line",
+                              round(best[2], 3) if best else 0.0, len(words))
+            continue
+        lo, hi, timing = best[0], best[1], "aligned"
+        good = [f for f in found if f[2] >= LINE_OK]
+        if max(f[0] for f in good) - min(f[0] for f in good) > LINE_AGREE or \
+                max(f[1] for f in good) - min(f[1] for f in good) > LINE_AGREE:
+            lo, hi, timing = min(f[0] for f in good), max(f[1] for f in good), "wide"
+        if best[3] < LINE_EDGE_OK and min(ea, lo) < lo:   # unsure first word: the cue may start earlier
+            lo, timing = max(ea, lo - 1.0), "wide"
+        if best[4] < LINE_EDGE_OK and max(eb, hi) > hi:
+            hi, timing = min(eb, hi + 1.0), "wide"
+        lo, hi = _refine(audio, lo, hi, lo - 0.3, hi + 0.5)
+        out[i] = LineSpan(round(max(0.0, lo - LINE_PAD), 3), round(min(hi + LINE_PAD, audio.duration), 3), timing,
+                          round(best[2], 3), len(words))
+    return out
+
+
+def aligner_offsets(cues: list[tuple[float, float, str]], audio: FilmAudio, window: float = 300.0,
+                    search: float = 8.0, per_block: int = 3, log=sys.stderr) -> dict[int, float]:
+    """Subtitle clock offsets ({block: seconds}, like profanity.estimate_sub_offsets) without a Whisper
+    pass: a few long lines per block are aligned in a wide window, and the median of the confident
+    ones is the block's offset."""
+    blocks: dict[int, list[tuple[float, float, str]]] = {}
+    for c in cues:
+        n = len(_cue_words(_TAGS.sub("", c[2])))
+        if 6 <= n <= 20 and "\u266a" not in c[2]:
+            blocks.setdefault(int(c[0] // window), []).append(c)
+    out: dict[int, float] = {}
+    for blk, cs in blocks.items():
+        cs = sorted(cs, key=lambda c: -len(_cue_words(c[2])))[:per_block]
+        got = []
+        for a, b, body in cs:
+            res = _ctc(audio, max(0.0, a - search), min(audio.duration, b + search), _cue_words(_TAGS.sub("", body)),
+                       "fc", log)
+            if res and float(np.mean([w.score for w in res])) >= 0.75:
+                got.append(min(w.start for w in res) - a)
+        if got:
+            out[blk] = round(float(np.median(got)), 2)
+    return out
 
 
 # ------------------------------------------------------------------ output

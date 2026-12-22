@@ -88,6 +88,8 @@ class Job:
     expected_output: str | None = None
     origin: str = "user"  # "user" | "auto" (started by the auto-analysis watcher)
     reason: str | None = None  # why an automatic job was started, e.g. "new, rated R"
+    llm_usage: dict[str, Any] | None = None  # language-model tokens this job used, summed over its passes
+    warning: str | None = None  # something the job worked around that its owner should fix
     verify: dict[str, Any] | None = None  # summary of the verification pass (verify jobs, and after a render)
 
     def summary(self) -> dict[str, Any]:
@@ -107,6 +109,8 @@ class Job:
             "log_count": len(self.logs),
             "origin": self.origin,
             "reason": self.reason,
+            "llm_usage": self.llm_usage,
+            "warning": self.warning,
         }
 
     def detail(self) -> dict[str, Any]:
@@ -205,6 +209,14 @@ class JobQueue:
 
     def _update_progress(self, job: Job, line: str) -> None:
         with self._lock:
+            if line.startswith("[llm-usage] "):
+                try:
+                    u = json.loads(line[len("[llm-usage] "):])
+                    old = job.llm_usage or {}
+                    job.llm_usage = {k: v + old.get(k, 0) if isinstance(v, int) else v for k, v in u.items()}
+                except (ValueError, AttributeError, TypeError):
+                    pass
+                return
             if line.startswith("[verify-result] "):
                 try:
                     job.verify = json.loads(line[len("[verify-result] "):])
@@ -299,8 +311,11 @@ class JobQueue:
 
     @staticmethod
     def _crude_progress(job: Job, line: str) -> None:
-        """Stage for crude.detect lines (optional, seconds long; runs before writing the review)."""
+        """Stage for crude.detect lines (runs before writing the review)."""
         rest = line[len("[crude] "):]
+        if rest.startswith("WARNING: THE LANGUAGE MODEL COULD NOT BE USED: "):
+            job.warning = ("Crude lines: the language model could not be used, so the weaker local filter was. "
+                           + rest.split(": ", 2)[2])
         pct = re.search(r":\s*(\d+)%", rest)
         if rest.startswith("downloading model"):
             job.stage = "crude sentences (downloading model" + (f" {pct.group(1)}%" if pct else "") + ")"
@@ -308,6 +323,10 @@ class JobQueue:
             job.stage = "crude sentences (reading subtitles)"
         elif rest.startswith("scoring"):
             job.stage = "crude sentences (" + rest + ")"
+        elif rest.startswith("asking ") or rest.startswith("timing "):
+            job.stage = "crude sentences (" + rest + ")"
+        elif rest.startswith("judging lines"):
+            job.stage = "crude sentences (judging lines" + (f" {pct.group(1)}%" if pct else "") + ")"
         elif "crude-sentence segments" in rest:
             job.stage = "crude sentences done"
         else:
@@ -427,7 +446,7 @@ class JobQueue:
                 job.status = "error"
                 job.stage = "failed"
                 job.finished_at = _iso_now()
-                shown = [x for x in job.logs if not x.startswith("[verify-result]")]
+                shown = [x for x in job.logs if not x.startswith(("[verify-result]", "[llm-usage]"))]
                 last = shown[-1] if shown else f"exit code {rc}"
                 job.error = f"Command failed (exit {rc}): {last}"
             return
@@ -437,6 +456,8 @@ class JobQueue:
             result["output"] = job.expected_output
         if job.verify is not None:
             result["verify"] = job.verify
+        if job.llm_usage is not None:
+            result["llm_usage"] = job.llm_usage
 
         if job.kind == "render" and job.plex_scan and plex.is_configured():
             with self._lock:

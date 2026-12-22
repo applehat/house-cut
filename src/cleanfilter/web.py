@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, media, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
+from . import __version__, autoanalyze, devices, encoders, llm, media, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from . import render as render_mod
@@ -376,7 +376,7 @@ class AnalyzeRequest(BaseModel):
     no_profanity: bool = False
     no_nudity: bool = False
     scenes: bool = True  # scene-level sex-scene detection
-    crude: bool = False  # crude-sentence filter on transcript/subtitle lines (experimental)
+    crude: bool = True  # crude-line filter: lines sexual or crude by meaning
     thorough: bool | None = None  # also transcribe the centre channel (None = automatic: on with a GPU)
     fps: float = 2.0
     threshold: float = 0.45
@@ -486,6 +486,13 @@ class PlexPathsRequest(BaseModel):
 
 
 # ------------------------------------------------------------------ App factory
+class LLMRequest(BaseModel):
+    # Any, all optional: a validation error would echo the body, key included
+    url: Any = None
+    model: Any = None
+    key: Any = None
+
+
 def create_app(settings: WebSettings | None = None) -> FastAPI:
     cfg = settings or WebSettings()
     cfg.preview_dir.mkdir(parents=True, exist_ok=True)
@@ -777,6 +784,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             wl = None
         smap = subclean.SubstitutionMap.load(None) if want in ("clean", "playful") else None
         cleaner = subclean.Cleaner(segs, wl, want, smap)
+        cleaner.match_lines(best["cues"])
         stats = {"masked_words": 0, "kept_words": 0, "unmatched_masked": 0, "sentences_replaced": 0,
                  "cues_removed": 0, "style": want}
         out = []
@@ -1184,8 +1192,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if body.no_nudity:
             cmd.append("--no-nudity")
         cmd.append("--scenes" if body.scenes else "--no-scenes")
-        if body.crude:
-            cmd.append("--crude")
+        cmd.append("--crude" if body.crude else "--no-crude")
         if body.thorough is not None:
             cmd.append("--thorough" if body.thorough else "--no-thorough")
         if body.overwrite:
@@ -1443,6 +1450,48 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         except plexauth.PlexAuthError as exc:
             raise HTTPException(status_code=502, detail=str(exc))
         return {**res, "source": source}
+
+    # ---------------------------------------------------------- language model (logic in llm.py)
+    # No response below ever carries the API key, only "set" or "not set".
+    @app.get("/api/llm")
+    def api_llm() -> dict[str, Any]:
+        return llm.status(config_dir())
+
+    @app.put("/api/llm")
+    def api_llm_save(body: LLMRequest) -> dict[str, Any]:
+        """An empty key keeps the stored one, unless the URL now points to another server."""
+        if llm.status(config_dir())["env_overrides"]:
+            raise HTTPException(status_code=409, detail="The connection comes from the CLEANFILTER_LLM_* settings of this app")
+        try:
+            llm.save(config_dir(), str(body.url or ""), str(body.model or ""), str(body.key or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return llm.status(config_dir())
+
+    @app.delete("/api/llm")
+    def api_llm_forget() -> dict[str, Any]:
+        llm.forget(config_dir())
+        return llm.status(config_dir())
+
+    @app.post("/api/llm/test")
+    def api_llm_test(body: LLMRequest) -> dict[str, Any]:
+        """One tiny request with what the form holds (saved or not)."""
+        try:
+            if llm.status(config_dir())["env_overrides"]:
+                conn = llm.load(config_dir())
+                if not conn["configured"]:
+                    raise ValueError(conn["error"] or "CLEANFILTER_LLM_KEY is not set")
+            else:
+                conn = llm.merge(config_dir(), str(body.url or ""), str(body.model or ""), str(body.key or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {**llm.test_connection(conn, config_dir()), "usage": llm.usage_total(config_dir())}
+
+    @app.get("/api/llm/balance")
+    def api_llm_balance() -> dict[str, Any]:
+        """The saved account's balance; null when the provider has no such endpoint or does not answer."""
+        conn = llm.load(config_dir())
+        return {"balance": llm.Client(conn).balance() if conn["configured"] else None}
 
     # Branding assets (favicon, touch icon, header logo) from the static folder.
     def _static_asset(name: str, media_type: str):

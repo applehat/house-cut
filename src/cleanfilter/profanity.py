@@ -199,6 +199,13 @@ def estimate_sub_offsets(cues: list[tuple[float, float, str]], words: list[Word]
         # a real offset stands out from the chance matches of common words
         if smooth[q] >= min_votes and smooth[q] >= 2.0 * (sum(h.values()) / max(1, len(smooth))) + 3:
             best[blk] = q * 0.25
+    return offsets_from(best, window)
+
+
+def offsets_from(best: dict[int, float], window: float = 300.0):
+    """Offset function t -> seconds from per-block estimates (also as saved in a review: clock_offsets_s)."""
+    import bisect
+    best = {int(k): float(v) for k, v in best.items()}
     centers = sorted(best)
 
     def offset(t: float) -> float:
@@ -468,14 +475,16 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
            tiers: list[str] | None = None, pad_before: float = 0.08, pad_after: float = 0.40,
            audio_stream: int | None = None, vad: bool = True, log=sys.stderr, device: str = "auto",
            cross_check_subs: bool = True, backend: str | None = None,
-           thorough: bool | None = None, mode: str | None = None, close_pass: bool | None = None) -> dict:
+           thorough: bool | None = None, mode: str | None = None, close_pass: bool | None = None,
+           audio_dir: str | Path | None = None) -> dict:
     """thorough: also transcribe the centre channel alone (surround tracks) and union the hits.
     None = automatic: on when transcription runs on a GPU, off on CPU (it would double the time).
 
     close_pass (default on): subtitles first, every listed word timed by a close look at the audio
     around it (closepass.py); mode "full" (default) adds a whole-film Whisper pass for words the
     subtitles omit, "guided" transcribes only around the subtitle cues. close_pass=False is the
-    earlier behaviour (Whisper word times, subtitle-only words as estimated suggestions)."""
+    earlier behaviour (Whisper word times, subtitle-only words as estimated suggestions).
+    audio_dir: keep the close pass's decoded WAVs (mix.wav, fc.wav) there for a later step."""
     video = Path(video)
     dur = media.duration(video)
     wl = WordList.load(wordlist, tiers)
@@ -512,7 +521,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
             return detect_close(video, sub_text=sub_text, sub_origin=sub_origin, mode=mode, wl=wl,
                                 backend=backend, model=model, language=language, threads=threads, vad=vad,
                                 device=device, audio_stream=audio_stream, thorough=thorough, dur=dur,
-                                tiers=tiers, log=log)
+                                tiers=tiers, log=log, audio_dir=audio_dir)
         except subprocess.CalledProcessError as e:
             print(f"warning: the close pass could not decode the audio ({e}); using Whisper word times",
                   file=log, flush=True)
@@ -669,7 +678,7 @@ def _guided_offsets(audio, cues, wl, backend: str, model: str, language, device,
 def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, mode: str, wl: WordList,
                  backend: str | None, model: str | None, language: str | None, threads: int, vad: bool,
                  device: str, audio_stream: int | None, thorough: bool | None, dur: float, tiers,
-                 log=sys.stderr) -> dict:
+                 log=sys.stderr, audio_dir: str | Path | None = None) -> dict:
     """Subtitles-first detection with close-pass timing (see closepass.py).
 
     mode "full": a whole-film Whisper pass (and the centre-channel pass) finds listed words the
@@ -696,7 +705,7 @@ def detect_close(video: Path, *, sub_text: str | None, sub_origin: str | None, m
     # before the folder goes (and a leftover temp file never throws the finished analysis away)
     with tempfile.TemporaryDirectory(prefix="cleanfilter-prof-", ignore_cleanup_errors=True) as td:
         t1 = time.time()
-        audio = closepass.FilmAudio.decode(video, audio_stream, lay["centre"], Path(td), log)
+        audio = closepass.FilmAudio.decode(video, audio_stream, lay["centre"], Path(audio_dir or td), log)
         timings["decode_s"] = round(time.time() - t1, 1)
         words: list[Word] = []
         meta: dict = {}

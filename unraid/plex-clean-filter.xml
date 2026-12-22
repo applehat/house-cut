@@ -32,4 +32,5 @@
   <Config Name="NVIDIA_DRIVER_CAPABILITIES" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Description="NVIDIA driver capabilities (compute + video/NVENC)" Type="Variable" Display="always" Required="false" Mask="false">all</Config>
   <Config Name="Plex URL" Target="PLEX_URL" Default="" Description="Optional. Plex server URL (e.g. http://PLEX-IP:32400) to trigger a library scan after a render" Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Plex Token" Target="PLEX_TOKEN" Default="" Description="Optional. Plex token used with Plex URL" Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="Language Model Key" Target="CLEANFILTER_LLM_KEY" Default="" Description="Optional. API key of the language model that finds crude lines (DeepSeek unless CLEANFILTER_LLM_URL is set). When set, the film's dialogue text is sent to that provider. Can also be entered in Settings." Type="Variable" Display="advanced" Required="false" Mask="true"/>
 </Container>

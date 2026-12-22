@@ -115,6 +115,7 @@ class TestWebUI(unittest.TestCase):
             "video_id": vid,
             "source": "subs",
             "no_nudity": True,
+            "crude": False,  # would download the language model
             "overwrite": True,
         })
         self.assertEqual(j.status_code, 200)

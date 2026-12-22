@@ -1,0 +1,231 @@
+# Crude and sexual terms for the crude-line pass (on by default).
+# A line of dialogue that contains one of these is flagged as a whole, whatever the language
+# model or the local filter thinks of it. Swear words belong in profanity.txt, not here.
+#
+#   [tier:mute]     the whole line is muted
+#   [tier:review]   the line is added for review only (the term often has an innocent meaning)
+#   word            one entry per line; may be a phrase
+#   word*           matches any ending
+#   # comment
+#
+# Remove a line you do not agree with, or add your own.
+
+[tier:mute]
+# sex
+blow job*
+blowjob*
+hand job*
+handjob*
+rim job*
+oral sex
+anal sex
+anal
+vaginal
+have sex
+having sex
+had sex
+sexting
+threesome*
+foursome*
+orgy
+orgies
+orgasm*
+masturbat*
+jerk off
+jerking off
+jerked off
+jack off
+jacking off
+spank the monkey
+ejaculat*
+erection*
+boner*
+hardon*
+horny
+cum
+cumming
+semen
+jizz*
+spunk
+deepthroat*
+money shot
+morning wood
+doggy style
+missionary position
+sixty nine
+gang bang*
+gangbang*
+kinky
+bdsm
+bondage
+dominatrix
+ball gag*
+butt plug*
+dildo*
+vibrator*
+strapon*
+fleshlight*
+blow up doll*
+pegging
+fisting
+teabag*
+motorboat*
+get laid
+got laid
+getting laid
+knock boots
+bump uglies
+hanky panky
+nookie
+booty call*
+friends with benefits
+one night stand*
+wet dream*
+g spot
+gspot
+clitoris
+clit
+porn*
+pornograph*
+stripper*
+strip club*
+lap dance*
+hooker*
+prostitut*
+whore*
+slut*
+skank*
+brothel*
+condom*
+lube
+viagra
+necrophil*
+bestiality
+pervert*
+molest*
+rapist*
+incest*
+# body
+penis*
+vagina*
+testicle*
+scrotum*
+ballsack*
+nutsack*
+pecker
+schlong*
+dong
+wiener*
+foreskin*
+circumcis*
+nipple*
+titties
+tits
+titty
+boob*
+booby
+hooters
+jugs
+genital*
+anus
+butthole*
+bunghole*
+rectum
+rectal
+camel toe*
+cameltoe*
+moose knuckle*
+dutch oven*
+butt crack*
+diarrhea
+turd*
+fart*
+poop*
+pee pee
+urinat*
+# disease
+gonorrhea
+chlamydia
+syphilis
+herpes
+std
+stds
+the clap
+# drugs
+cocaine
+heroin
+crystal meth
+crack pipe*
+nose candy
+devils dandruff
+booger sugar
+bolivian marching powder
+snort a line
+coked up
+# slurs
+retard
+retarded
+retards
+faggot*
+fag
+fags
+tranny
+dyke
+dykes
+
+[tier:review]
+sex
+sexy
+sexual*
+sexist
+naked
+nude
+nudity
+strip
+topless
+panties
+thong
+thongs
+crotch
+groin
+prostate
+buttocks
+butt
+butts
+nuts
+balls
+knockers
+melons
+rack
+swallow
+moan*
+spank*
+fondl*
+grope*
+hump*
+kink
+fetish*
+safe word
+happy ending*
+foreplay
+lover
+virgin*
+puberty
+pregnant
+prom sex
+weed
+joint
+stoned
+spliff*
+bong
+marijuana
+meth
+ecstasy
+molly
+junkie*
+crackhouse
+pee
+peed
+vomit*
+abortion*
+menopause

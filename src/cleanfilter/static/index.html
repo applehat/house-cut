@@ -70,7 +70,7 @@
   .view { display: none; }
   .view.active { display: block; }
   .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
-  input[type="text"], input[type="number"], input[type="time"], select {
+  input[type="text"], input[type="password"], input[type="number"], input[type="time"], select {
     background: var(--surface); color: var(--text); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 8px 11px; font-size: 14px; outline: none;
   }
@@ -157,7 +157,7 @@
     .hw-pills { display: none; }
     main { padding: 12px; }
     /* 16px inputs stop iOS Safari zooming the page on focus */
-    input[type="text"], input[type="number"], input[type="time"], select { font-size: 16px; }
+    input[type="text"], input[type="password"], input[type="number"], input[type="time"], select { font-size: 16px; }
     button { min-height: 38px; }
     button.sm { min-height: 34px; padding: 6px 11px; font-size: 13px; }
     .toolbar { gap: 8px; margin-bottom: 12px; }
@@ -431,6 +431,7 @@
       <label class="check-row"><input type="checkbox" id="asProfanity"> Profanity</label>
       <label class="check-row"><input type="checkbox" id="asNudity"> Nudity</label>
       <label class="check-row"><input type="checkbox" id="asScenes" checked> Sex scenes (adds about 10 to 30 minutes)</label>
+      <label class="check-row"><input type="checkbox" id="asCrude" checked> Crude lines without swear words: innuendo, crude jokes, slurs (uses the language model from Settings, or a weaker local filter)</label>
       <div class="field"><label for="asThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
         <select id="asThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
       <div class="subtext" style="margin:10px 0 6px;">Timing</div>
@@ -472,6 +473,31 @@
         <div class="modal-footer" style="justify-content:flex-start;margin-top:8px;"><button class="primary" onclick="plexChoose()">Use this server</button></div>
       </div>
       <div id="plexTest" style="margin-top:10px;"></div>
+    </div>
+    <div class="card" id="llmCard" style="padding:16px;max-width:760px;margin:14px auto 0;">
+      <h2 style="margin:0 0 4px;font-size:16px;">Language model for the crude-line pass</h2>
+      <div class="subtext" style="margin-bottom:10px;">
+        Optional. Finds innuendo, crude jokes and slurs that contain no swear word. While this is set up, analyzing a film
+        with crude lines on <strong>sends the film's dialogue text to this provider</strong> (its numbered subtitle lines;
+        no title, file name, audio or video). Without it, a weaker filter runs on this machine and nothing is sent.
+      </div>
+      <div class="subtext" id="llmEnvNote" style="display:none;margin-bottom:8px;">The connection comes from the CLEANFILTER_LLM_* settings of this app, which take precedence over this form.</div>
+      <div id="llmStatus" style="font-size:14px;margin-bottom:10px;"></div>
+      <div class="modal-grid">
+        <div class="field"><label for="llmPreset">Provider</label><select id="llmPreset" onchange="llmPick()"></select></div>
+        <div class="field"><label for="llmModel">Model</label><input type="text" id="llmModel" autocomplete="off" spellcheck="false"></div>
+        <div class="field"><label for="llmUrl">Base URL</label><input type="text" id="llmUrl" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.50:11434/v1"></div>
+        <div class="field"><label for="llmKey">API key</label><input type="password" id="llmKey" autocomplete="new-password" spellcheck="false"></div>
+      </div>
+      <div class="subtext" id="llmKeyHelp" style="margin:4px 0 0;"></div>
+      <div class="modal-footer" style="justify-content:flex-start;margin:10px 0 6px;">
+        <button class="primary" id="llmSaveBtn" onclick="llmSave()">Save</button>
+        <button id="llmTestBtn" onclick="llmTest()">Test connection</button>
+        <button id="llmForgetBtn" onclick="llmForget()" style="display:none;">Remove</button>
+      </div>
+      <div id="llmResult" style="font-size:14px;margin-top:6px;" role="status"></div>
+      <div class="subtext" id="llmBalance" style="margin-top:6px;"></div>
+      <div class="subtext" id="llmUsage" style="margin-top:4px;"></div>
     </div>
   </section>
 </main>
@@ -539,7 +565,7 @@
     <label class="check-row"><input type="checkbox" id="anScenes" checked> Detect sex scenes (adds about 10 to 30 minutes)</label>
     <div class="field"><label for="anThorough">Thorough dialogue pass (surround films: also listens to the centre channel, about 2 minutes extra on a GPU)</label>
       <select id="anThorough"><option value="auto">Automatic (on when a GPU is used)</option><option value="on">On</option><option value="off">Off</option></select></div>
-    <label class="check-row"><input type="checkbox" id="anCrude"> Detect crude sentences (experimental, seconds; downloads a 125 MB model on first use)</label>
+    <label class="check-row"><input type="checkbox" id="anCrude" checked> Detect crude lines without swear words: innuendo, crude jokes, slurs (uses the language model from Settings, or a weaker local filter)</label>
     <div class="modal-footer">
       <button onclick="closeModals()">Cancel</button>
       <button class="primary" onclick="submitAnalyze()">Start Analyze Job</button>
@@ -919,7 +945,7 @@ async function loadJobs() {
         '<div class="subtext">' + esc(j.stage || "") + " &middot; " + pct.toFixed(0) + "%</div>" +
         '<div class="progress-track"><div class="progress-fill' + fillCls + '" style="width:' + pct + '%;"></div></div>' +
         (j.error ? '<div class="subtext" style="color:var(--red);">' + esc(j.error) + "</div>" : "") +
-        verifyLine(j) +
+        verifyLine(j) + llmLine(j) +
       "</div>";
     }).join("");
   }
@@ -936,6 +962,12 @@ function verifyLine(j) {
     : "Mute check: " + n + " listed word" + (n === 1 ? "" : "s") + " still recognisable" + (v.fix ? " (" + was + " before the fix)" : "") +
       (v.by_kind ? " - " + v.by_kind.leak + " in a mute, " + v.by_kind.miss + " not listed" : "") + "; see Check mutes on the review screen";
   return '<div class="subtext" style="color:' + (n ? "var(--amber, #e5a00d)" : "var(--green, #3fb950)") + ';">' + esc(txt) + "</div>";
+}
+
+function llmLine(j) {
+  const u = j.llm_usage;
+  return (u ? '<div class="subtext">Language model: ' + esc(llmNum(u.prompt_tokens)) + " tokens in, " + esc(llmNum(u.completion_tokens)) + " out (" + esc(u.model || "") + ")</div>" : "") +
+    (j.warning ? '<div class="subtext" style="color:var(--amber, #e5a00d);">' + esc(j.warning) + "</div>" : "");
 }
 
 async function loadJobDetail(jobId) {
@@ -1001,6 +1033,7 @@ async function loadAuto() {
   document.getElementById("asProfanity").checked = !o.no_profanity;
   document.getElementById("asNudity").checked = !o.no_nudity;
   document.getElementById("asScenes").checked = !!o.scenes;
+  document.getElementById("asCrude").checked = o.crude !== false;
   document.getElementById("asThorough").value = o.thorough === true ? "on" : o.thorough === false ? "off" : "auto";
   document.getElementById("asQuiet").checked = s.quiet_enabled;
   document.getElementById("asQuietStart").value = s.quiet_start;
@@ -1012,6 +1045,7 @@ async function loadAuto() {
   }).join("") || '<span class="subtext">No libraries found</span>';
   document.getElementById("asPlexBtn").style.display = d.plex_configured ? "" : "none";
   loadPlex();
+  loadLlm();
   const st = d.status, bits = [];
   bits.push(s.enabled ? "Watching for new media" + (st.quiet_now ? " (quiet hours now)" : "") : "Off");
   bits.push(st.backlog + " waiting to be queued");
@@ -1038,6 +1072,7 @@ async function saveAutoSettings() {
       no_profanity: !document.getElementById("asProfanity").checked,
       no_nudity: !document.getElementById("asNudity").checked,
       scenes: document.getElementById("asScenes").checked,
+      crude: document.getElementById("asCrude").checked,
       thorough: triState(document.getElementById("asThorough").value),
     },
     quiet_enabled: document.getElementById("asQuiet").checked,
@@ -1077,6 +1112,101 @@ async function refreshRatings() {
     loadLibrary._sig = null;
     loadAuto();
   } catch (e) { toast("Plex refresh failed: " + e.message); }
+}
+
+// ---- Language model (talks to /api/llm; the server only ever says whether a key is set)
+let llmState = null;
+
+async function loadLlm() {
+  let d;
+  try { d = await api("/api/llm"); } catch (e) { return; }
+  renderLlm(d);
+  loadLlmBalance();
+}
+
+async function loadLlmBalance() {
+  const el = document.getElementById("llmBalance");
+  if (!llmState || !llmState.configured || !llmState.has_balance) { el.textContent = ""; return; }
+  let b = null;
+  try { b = (await api("/api/llm/balance")).balance; } catch (e) {}
+  el.textContent = b && b.balances.length ? "Account balance: " + b.balances.map(function(x) { return x.total + " " + x.currency; }).join(", ") +
+    (b.available ? "" : " (too low for requests: top it up)") : "";
+}
+
+function llmNum(n) { return (Number(n) || 0).toLocaleString(); }
+
+function llmShowUsage(u) {
+  document.getElementById("llmUsage").textContent = u && u.requests ? "Tokens used since " + String(u.since || "").slice(0, 10) + ": " +
+    llmNum(u.prompt_tokens) + " in, " + llmNum(u.completion_tokens) + " out (" + llmNum(u.requests) + " requests)" : "";
+}
+
+function renderLlm(d) {
+  llmState = d;
+  document.getElementById("llmEnvNote").style.display = d.env_overrides ? "" : "none";
+  document.getElementById("llmStatus").innerHTML = d.configured ? "Crude lines are judged by <strong>" + esc(d.model) + "</strong> at " + esc(d.url)
+    : d.error ? '<span style="color:var(--amber, #e5a00d);">Not usable: ' + esc(d.error) + "</span>" : "Not set up. Crude lines use the weaker local filter.";
+  const sel = document.getElementById("llmPreset");
+  sel.innerHTML = d.presets.map(function(p) { return '<option value="' + esc(p.id) + '">' + esc(p.label) + "</option>"; }).join("");
+  sel.value = d.preset;
+  document.getElementById("llmUrl").value = d.url;
+  document.getElementById("llmModel").value = d.model;
+  document.getElementById("llmKey").value = "";
+  ["llmPreset", "llmUrl", "llmModel", "llmKey", "llmSaveBtn"].forEach(function(id) { document.getElementById(id).disabled = d.env_overrides; });
+  document.getElementById("llmForgetBtn").style.display = d.source === "stored" ? "" : "none";
+  llmKeyHelp();
+  llmShowUsage(d.usage);
+}
+
+function llmKeyHelp() {
+  const p = llmState.presets.find(function(x) { return x.id === document.getElementById("llmPreset").value; }) || {};
+  document.getElementById("llmKey").placeholder = llmState.key === "set" ? "Saved (leave empty to keep it)" : p.key_required ? "Paste your key" : "Leave empty if the server needs none";
+  document.getElementById("llmKeyHelp").innerHTML = p.key_page ? 'Create a key at <a href="' + esc(p.key_page) + '" target="_blank" rel="noopener">' + esc(p.key_page.replace("https://", "")) + "</a>. It is stored in this app's config folder and sent to that provider only."
+    : "Any server with an OpenAI-style /chat/completions address: OpenAI, OpenRouter, or Ollama and llama.cpp on your own network. If you change the server, enter its key again.";
+}
+
+function llmPick() {
+  const p = llmState.presets.find(function(x) { return x.id === document.getElementById("llmPreset").value; });
+  const own = p.id === llmState.preset;
+  document.getElementById("llmUrl").value = own ? llmState.url : p.url;
+  document.getElementById("llmModel").value = own ? llmState.model : p.model;
+  llmKeyHelp();
+}
+
+function llmForm() {
+  return JSON.stringify({ url: document.getElementById("llmUrl").value, model: document.getElementById("llmModel").value, key: document.getElementById("llmKey").value });
+}
+
+function llmSay(ok, text) {
+  const el = document.getElementById("llmResult");
+  el.style.color = ok == null ? "" : ok ? "var(--green, #3fb950)" : "var(--amber, #e5a00d)";
+  el.textContent = text;
+}
+
+async function llmSave() {
+  try { renderLlm(await api("/api/llm", { method: "PUT", body: llmForm() })); }
+  catch (e) { llmSay(false, "Not saved: " + e.message); return; }
+  llmSay(true, "Saved. Use Test connection to check it.");
+  loadLlmBalance();
+}
+
+async function llmTest() {
+  const btn = document.getElementById("llmTestBtn");
+  btn.disabled = true;
+  llmSay(null, "Asking the model\u2026");
+  try {
+    const r = await api("/api/llm/test", { method: "POST", body: llmForm() });
+    const unsaved = !llmState.env_overrides && (document.getElementById("llmKey").value || document.getElementById("llmUrl").value !== llmState.url || document.getElementById("llmModel").value !== llmState.model);
+    llmSay(r.ok, (r.ok ? "Works: " : "") + r.message + (r.tokens ? " (" + llmNum(r.tokens) + " tokens)" : "") + (r.ok && unsaved ? ". Press Save to keep these settings." : ""));
+    llmShowUsage(r.usage);
+  } catch (e) { llmSay(false, e.message); }
+  btn.disabled = false;
+}
+
+async function llmForget() {
+  if (!confirm("Remove the saved language-model connection and its key?")) return;
+  try { renderLlm(await api("/api/llm", { method: "DELETE" })); } catch (e) { llmSay(false, e.message); return; }
+  llmSay(null, "Removed. Crude lines use the local filter.");
+  loadLlmBalance();
 }
 
 // ---- Sign in with Plex (talks to /api/plex/*; the server never sends a token back)

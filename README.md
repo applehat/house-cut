@@ -14,7 +14,8 @@ title**, and after you approve it renders a cleaned **Plex edition**
 `Title (Year) {edition-Clean}.mkv` next to the original, with matching retimed
 and masked subtitles. Original files are never modified or deleted.
 
-Everything runs locally: FFmpeg, faster-whisper, NudeNet, OpenCV. No cloud services.
+Everything runs locally: FFmpeg, faster-whisper, NudeNet, OpenCV. No cloud services, with one optional
+exception that is off until you set it up: a [language model](#crude-lines) that reads the dialogue to find innuendo.
 Released under the MIT license.
 
 ## Screenshots
@@ -338,7 +339,8 @@ $CF render "$V" --no-snap           # keep cut edges exactly as reviewed
 $CF render "$V" --hard-cuts         # old-style hard splices: no snapping, fades or cards
 $CF summarize "Movie (2010).cleanfilter.json"   # write bridge-card text for long cuts (local model)
 $CF render "$V" --subtitle-style clean   # stars (default) | clean | playful | remove
-$CF analyze "$V" --crude            # also flag crude/sexual sentences (experimental)
+$CF analyze "$V" --no-crude         # leave out crude lines (on by default)
+$CF analyze "$V" --no-llm           # crude lines with the local filter only; nothing is sent anywhere
 $CF analyze "$V" --thorough         # also listen to the centre channel (surround films; on by default with a GPU)
 $CF analyze "$V" --no-thorough      # skip that second pass
 $CF verify "$V"                     # build the clean audio, listen to it, list listed words still audible
@@ -356,7 +358,7 @@ $CF render "$V" --sidecar-subs             # also write .srt sidecars (subtitles
 $CF compare-reviews A.cleanfilter.json B.cleanfilter.json   # diff two analyses of the same title
 $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--cut-longer-than 10]
                          [--no-verify] [--verify-accept 0.2] [--no-tonemap] [--no-shot-coverage]
-$CF detect-crude "$V" | movie.srt [--subs movie.srt] [--mute-threshold 0.5]   # crude-sentence scores
+$CF detect-crude "$V" | movie.srt [--subs movie.srt] [--profanity profanity.json] [--no-llm]   # crude lines only
 $CF detect-scenes "$V" [--nudity review.json] [--prompts FILE]   # sex-scene blocks (experimental)
 $CF analyze "$V" --scenes                                        # include scene detection in a full analysis
 
@@ -379,7 +381,10 @@ Environment variables: `CLEANFILTER_CONFIG` (folder holding `profanity.txt`, def
 `CLEANFILTER_NUDENET_DOWNLOAD`, `CLEANFILTER_NUDENET_640M`, `PLEX_URL`, `PLEX_TOKEN`,
 `CLEANFILTER_SUBTITLE_STYLE` (global default subtitle style, `stars` if unset),
 `CLEANFILTER_SUBSTITUTIONS` (substitution map file), `CLEANFILTER_CRUDE_DOWNLOAD=0`
-(never download the crude-sentence model),
+(never download the local crude-line model), `CLEANFILTER_CRUDE_TERMS` and `CLEANFILTER_CRUDE_PROMPT`
+(paths of the crude-term list and the language model's instructions),
+`CLEANFILTER_LLM_URL`, `CLEANFILTER_LLM_MODEL`, `CLEANFILTER_LLM_KEY` (the [language model](#crude-lines);
+a key alone means DeepSeek, and a URL or key here replaces the connection saved in Settings),
 `CLEANFILTER_SUMMARY_MODEL` (bridge-card summary model: `qwen3-4b` default, `phi4-mini`,
 `qwen2.5-1.5b`), `CLEANFILTER_SUMMARY_DOWNLOAD=0` (never download the summary model),
 `CLEANFILTER_CARD_FONT` (TrueType font for bridge cards),
@@ -521,7 +526,9 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 * `category` is `profanity`, `nudity`, `sex scene`, `crude sentence` or `manual`. Nudity segments also carry
   `confirmed` (false = seen in too few nearby frames, suggested action `keep`) and `confirm`
   (how many dense frames were checked and how many hit). Crude-sentence segments quote the line
-  in `label`; `confirmed: false` marks low-score, review-only suggestions (action `keep`).
+  in `label`; `confirmed: false` marks low-score, review-only suggestions (action `keep`). Their `crude`
+  object holds the `score`, `category`, `why`, the `judge`, the `line` with its `cue_span`, and how it was timed
+  (`aligned`, `wide`, `line`, or `cue` = subtitle time). `analysis.crude.llm.usage` has the tokens used.
   Unknown extra fields on a segment are preserved when the review is saved from the web UI.
 * Profanity segments from the close pass also carry `timing` (`pinned`, `bracketed`, `steady`, `line`,
   `run`, `approximate`, `unconfirmed`), `timing_note` (the sentence shown in the panel), `word_start` /
@@ -795,18 +802,34 @@ words (`what the fuck = what the heck`, `this shit = this stuff`). Words without
 fall back to `*****`. In the review panel you can also type custom subtitle text for one
 segment.
 
-**Crude sentences (experimental, off by default).** Tick "Detect crude sentences" in
-Analyze (or `analyze --crude`) to also catch lines that are sexual or crude by meaning,
-even with no listed word ("I'd love a blow job."). Each transcript sentence and subtitle
-line is scored by a local text model, Detoxify
-[`unbiased-toxic-roberta`](https://huggingface.co/unitary/unbiased-toxic-roberta)
-(`sexual_explicit` score, ONNX export, 125 MB, Apache-2.0, downloaded into `/config/models`
-on first use). Before scoring, listed swear words are softened with the clean map
-("ass" → "butt"), so a plain swear word does not count as sexual; "butt" alone is fine.
-Lines scoring 0.5 or more become `crude sentence` segments that mute the whole line; lines
-between 0.25 and 0.5 are added as review-only *keep* suggestions (shown as *less certain* on the
-review screen). Scoring a whole film takes about 10 to 15 seconds on a CPU. It finds the
-obvious lines well but misses euphemisms, so keep reviewing.
+### Crude lines
+
+Innuendo, crude jokes and slurs often contain no swear word. *Detect crude lines* (on by default; also in
+auto-analysis) mutes such a line as a whole and shows `[...]` in the clean subtitles. Doubtful lines are added
+as review-only *keep* suggestions. The review screen says why each line was flagged.
+
+**With a language model (recommended).** Settings, *Language model for the crude-line pass*:
+
+1. Keep **DeepSeek**, create a key at [platform.deepseek.com](https://platform.deepseek.com/api_keys) and paste it, or pick
+   **Custom** for any OpenAI-compatible server: OpenAI (`https://api.openai.com/v1`), OpenRouter
+   (`https://openrouter.ai/api/v1`), or your own Ollama (`http://BOX:11434/v1`) or llama.cpp.
+2. Press **Test connection**, then **Save**.
+
+This is the only feature that sends anything about a film to someone else: **the film's dialogue text**, as numbered
+subtitle lines, goes to the provider you chose. The title, file name, audio and video are not sent. Your key is
+stored in the config folder (`llm.json`) and is never shown again; change the server and you must enter it again.
+The provider may charge for tokens: each job shows what it used, and Settings shows the running total and,
+for DeepSeek, your balance. If the provider's content filter refuses a line, that line is added for review.
+
+What the model looks for is in `crude-prompt.txt`, and lines with a term from `crude-terms.txt` are always flagged. Both are
+editable in your config folder.
+
+**Without one**, or when it cannot be reached, a local model (Detoxify
+[`unbiased-toxic-roberta`](https://huggingface.co/unitary/unbiased-toxic-roberta), Apache-2.0, 125 MB) and the
+term list do the job, and the job log says so. They find the obvious lines only: 37 to 39% of the crude
+lines in two test films.
+
+Lines are timed by aligning their words with the film's audio, because subtitle files can be seconds off.
 
 ## Cuts and bridge cards
 

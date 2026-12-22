@@ -67,6 +67,32 @@ class TestLines(unittest.TestCase):
         self.assertEqual(crude.lines_from_cues(cues), [{"start": 3.0, "end": 4.0, "text": "Hi", "source": "subtitles"}])
 
 
+class TestTerms(unittest.TestCase):
+    def setUp(self):
+        self.t = crude.Terms(ROOT / "config" / "crude-terms.txt")
+
+    def test_find(self):
+        self.assertEqual(self.t.find("Nice ball-gag, sir."), ("mute", "ball gag*"))
+        self.assertEqual(self.t.find("He has a hard-on."), ("mute", "hardon*"))
+        self.assertEqual(self.t.find("It is really hard on your knees."), (None, None))
+        self.assertEqual(self.t.find("Lungs, prostate and brain.")[0], "review")
+        self.assertEqual(self.t.find("Good morning."), (None, None))
+
+    def test_line_key(self):
+        self.assertEqual(crude.line_key("<i>- Hello,\nthere!</i>"), crude.line_key("Hello there"))
+
+
+class TestCombine(unittest.TestCase):
+    def test_terms_raise_the_score(self):
+        s = crude.combine(np.array([0.0, 0.0, 0.6, 0.95]), ["mute", "review", None, "mute"])
+        self.assertEqual(list(s), [0.9, 0.3, 0.6, 0.95])
+
+    def test_only_listed(self):
+        self.assertTrue(crude.only_listed("Shit! Fuck.", WL))
+        self.assertFalse(crude.only_listed("Shit, look at that.", WL))
+        self.assertFalse(crude.only_listed("...", WL))
+
+
 class TestSegments(unittest.TestCase):
     def test_thresholds_and_fields(self):
         lines = [{"start": 10, "end": 12, "text": "I'd love a blow job.", "source": "subtitles"},
@@ -80,22 +106,26 @@ class TestSegments(unittest.TestCase):
         self.assertEqual(a["label"], "I'd love a blow job.")
         self.assertIn('"I\'d love a blow job."', a["reason"])
         self.assertEqual((a["start"], a["end"]), (9.9, 12.1))
+        self.assertEqual(a["crude"]["cue_span"], [10, 12])
         # below the mute threshold: review-only keep, hidden as unconfirmed in the UI
         self.assertEqual((b["action"], b["confirmed"]), ("keep", False))
         self.assertIn("review only", b["reason"])
 
-    def test_transcript_and_subtitle_merge(self):
-        lines = [{"start": 50.2, "end": 52.0, "text": "you need a blow job", "source": "transcript"},
-                 {"start": 49.8, "end": 52.6, "text": "You need a blow job.", "source": "subtitles"},
-                 {"start": 80.0, "end": 81.0, "text": "only in subtitles", "source": "subtitles"}]
-        segs = crude.build_segments(lines, [0.6, 0.9, 0.7], duration=81.05)
-        self.assertEqual(len(segs), 2)
-        s = segs[0]
-        self.assertEqual((s["start"], s["end"]), (50.1, 52.1))  # transcript timing (audio) wins
-        self.assertEqual(s["confidence"], 0.9)                 # best line's score
-        self.assertEqual(s["label"], "You need a blow job.")
-        self.assertEqual(s["crude"]["sources"], ["subtitles", "transcript"])
-        self.assertEqual(segs[1]["end"], 81.05)                # clamped to the duration
+    def test_audio_timing(self):
+        from cleanfilter.closepass import LineSpan
+        lines = [{"start": 10, "end": 12, "text": "x", "source": "subtitles"},
+                 {"start": 12, "end": 13, "text": "y", "source": "subtitles"}]
+        segs = crude.build_segments(lines, [0.9, 0.9], {0: LineSpan(15.2, 17.0, "aligned", 0.8, 1),
+                                                       1: LineSpan(17.1, 18.6, "line", 0.2, 1)}, duration=18.0)
+        self.assertEqual([(s["start"], s["end"], s["crude"]["timing"]) for s in segs],   # one segment per line
+                         [(15.2, 17.0, "aligned"), (17.1, 18.0, "line")])
+
+    def test_subtitles_or_transcript_never_both(self):
+        w = [{"start": k, "end": k + 0.5, "word": x} for k, x in enumerate("one two three four five six.".split())]
+        cue = {"start": 9, "end": 10, "text": "One two three four five six."}
+        self.assertEqual({x["source"] for x in crude._pick_lines(w, [cue])}, {"subtitles"})
+        self.assertEqual({x["source"] for x in crude._pick_lines(w, [dict(cue, text="One.")])}, {"transcript"})
+        self.assertEqual({x["source"] for x in crude._pick_lines(w, [])}, {"transcript"})
 
     def test_merge_into_review(self):
         doc = {"segments": [{"id": "s0001", "start": 5.0, "end": 6.0, "action": "mute", "category": "profanity"}]}
@@ -105,19 +135,88 @@ class TestSegments(unittest.TestCase):
         self.assertEqual(doc["segments"][0]["category"], "crude sentence")
         self.assertEqual(doc["analysis"]["crude"], {"model": "m"})
         self.assertEqual(review.validate(dict(doc, schema=review.SCHEMA, status="pending_review")), [])
+        # a second run replaces the first one's lines, but not a line the reviewer decided
+        crude.merge_into_review(doc, segs)
+        self.assertEqual(len(doc["segments"]), 2)
+        doc["segments"][0].update(reviewed=True, action="keep")
+        crude.merge_into_review(doc, segs)
+        self.assertEqual([(s["category"], s["action"]) for s in doc["segments"]],
+                         [("crude sentence", "keep"), ("profanity", "mute")])
 
-    def test_detect_with_fake_scorer(self):
-        cues = [{"start": 1, "end": 2, "text": "Took his ass out!"}, {"start": 3, "end": 4, "text": "Blow job, please."},
-                {"start": 5, "end": 6, "text": "Hello."}]
-        sc = FakeScorer()
-        res = crude.detect(None, cues=cues, wordlist=str(ROOT / "config" / "profanity.txt"),
-                           substitutions=str(ROOT / "config" / "subtitle-substitutions.txt"),
-                           scorer=sc, duration=10.0, log=io.StringIO())
-        # the softened line ("butt") is what decides; the raw score is kept for reference
-        self.assertEqual(sc.seen[0][0], "Took his butt out!")
-        self.assertEqual([s["label"] for s in res["segments"]], ["Blow job, please."])
-        self.assertEqual(res["info"]["lines"], {"transcript": 0, "subtitles": 3})
-        self.assertEqual(res["info"]["muted"], 1)
+
+class TestSubtitles(unittest.TestCase):
+    """The clean subtitles blank the crude line itself, however far the file's clock is from the audio."""
+
+    def seg(self, line, cue, a, b, action="mute"):
+        return {"start": a, "end": b, "action": action, "category": "crude sentence", "label": line,
+                "crude": {"line": line, "cue_span": cue}}
+
+    def test_drifted_clock(self):
+        from cleanfilter.subclean import clean_cues
+        cues = [{"start": 100.0, "end": 102.0, "text": "- Something\n<i>naughty.</i>"},
+                {"start": 105.0, "end": 107.0, "text": "A clean line."}]
+        seg = self.seg("Something naughty.", [100.0, 102.0], 105.1, 107.0)
+        out, stats = clean_cues(cues, [seg], None)
+        self.assertEqual([c["text"] for c in out], ["[...]", "A clean line."])
+        self.assertEqual(stats["sentences_replaced"], 1)
+        out, _ = clean_cues(cues, [dict(seg, action="keep")], None)
+        self.assertEqual(out[0]["text"], cues[0]["text"])
+        # another track with other wording: by time
+        out, _ = clean_cues([{"start": 105.0, "end": 107.0, "text": "Something rude."}], [seg], None)
+        self.assertEqual(out[0]["text"], "[...]")
+
+    def test_repeated_line(self):
+        from cleanfilter.subclean import clean_cues
+        cues = [{"start": t, "end": t + 1.0, "text": "Balls in holes."} for t in (10.0, 14.0)]
+        out, _ = clean_cues(cues, [self.seg("Balls in holes.", [14.0, 15.0], 15.2, 16.0)], None)
+        self.assertEqual([c["text"] for c in out], ["Balls in holes.", "[...]"])
+
+
+class TestClock(unittest.TestCase):
+    def test_offsets_from_saved(self):
+        from cleanfilter.profanity import offsets_from
+        f = offsets_from({"0": 0.0, "2": 4.0})     # as saved in JSON: keys are strings
+        self.assertEqual((f(0), f(150), f(750), f(9000)), (0.0, 0.0, 4.0, 4.0))
+        self.assertAlmostEqual(f(450), 2.0)
+        self.assertEqual(offsets_from({})(100), 0.0)
+
+
+class TestLocateLines(unittest.TestCase):
+    """closepass.locate_lines with a faked aligner."""
+
+    def run_locate(self, results, cues=((10.0, 12.0, "one two"),), shift=0.0):
+        from cleanfilter import closepass
+        from cleanfilter.align import AlignedWord
+
+        class Audio:
+            has_centre, duration = True, 100.0
+
+            def window(self, a, b, ch="mix"):
+                return np.zeros(int(max(0, b - a) * 16000), np.float32)
+        calls = []
+
+        def ctc(audio, a, b, words, ch, log):
+            calls.append((round(a, 2), round(b, 2), ch))
+            return [AlignedWord(k, w, s, e, sc) for k, (w, (s, e, sc)) in enumerate(zip(words, results[ch]))]
+        with mock.patch.object(closepass, "_ctc", ctc), \
+                mock.patch.object(closepass, "_refine", lambda au, a, b, lo, hi: (a, b)):
+            return closepass.locate_lines([0], list(cues), Audio(), (lambda t: shift), io.StringIO())[0], calls
+
+    def test_aligned(self):
+        good = [(15.0, 15.4, 0.9), (15.5, 16.5, 0.8)]
+        sp, calls = self.run_locate({"fc": good, "mix": good}, shift=5.0)
+        self.assertEqual((sp.timing, sp.start, sp.end), ("aligned", 14.8, 16.7))
+        self.assertEqual(len(calls), 2)      # confident: no second, wider window
+
+    def test_channels_disagree(self):
+        sp, _ = self.run_locate({"fc": [(10.0, 10.4, 0.9), (10.5, 11.0, 0.8)], "mix": [(11.0, 11.4, 0.6), (12.0, 13.0, 0.6)]})
+        self.assertEqual((sp.timing, sp.start, sp.end), ("wide", 9.8, 13.2))
+
+    def test_unsure_mutes_the_line(self):
+        bad = [(9.0, 9.1, 0.1), (11.0, 11.5, 0.1)]
+        sp, calls = self.run_locate({"fc": bad, "mix": bad})
+        self.assertEqual((sp.timing, sp.start, sp.end), ("line", 9.0, 12.5))
+        self.assertEqual(len(calls), 4)
 
 
 class TestDownload(unittest.TestCase):
@@ -167,19 +266,21 @@ class TestJobsAndCli(unittest.TestCase):
         self.assertEqual(job.stage, "crude sentences (downloading model 40%)")
         q._crude_progress(job, "[crude] scoring 1548 lines")
         self.assertEqual(job.stage, "crude sentences (scoring 1548 lines)")
+        q._crude_progress(job, "[crude] judging lines: 40% (800/2000)")
+        self.assertEqual(job.stage, "crude sentences (judging lines 40%)")
         q._crude_progress(job, "[crude] x.mkv: 3 crude-sentence segments (2 muted, rest review-only)")
         self.assertEqual(job.stage, "crude sentences done")
 
     def test_cli_flags(self):
         from cleanfilter.cli import build_parser
         a = build_parser().parse_args(["analyze", "x.mkv"])
-        self.assertFalse(a.crude)  # off by default until measured on more films
-        a = build_parser().parse_args(["analyze", "x.mkv", "--crude"])
-        self.assertTrue(a.crude)
+        self.assertTrue(a.crude)  # on by default
+        self.assertTrue(a.llm)
+        self.assertFalse(build_parser().parse_args(["analyze", "x.mkv", "--no-crude"]).crude)
         a = build_parser().parse_args(["render", "x.mkv", "--subtitle-style", "playful"])
         self.assertEqual((a.subtitle_style, a.tiers), ("playful", "default"))
         a = build_parser().parse_args(["detect-crude", "x.srt"])
-        self.assertEqual((a.mute_threshold, a.review_threshold), (0.5, 0.25))
+        self.assertEqual((a.mute_threshold, a.review_threshold), (None, None))
 
 
 @unittest.skipUnless(crude.model_dir().joinpath("model_quantized.onnx").is_file(), "crude model not downloaded")

@@ -55,7 +55,7 @@ class TestDecisions(unittest.TestCase):
         s = A.AutoSettings()
         for bad in [{"movie_threshold": "TV-MA"}, {"tv_threshold": "R"}, {"unknown_policy": "maybe"},
                     {"quiet_start": "25:00"}, {"nope": 1}, {"options": {"fps": 99}},
-                    {"options": {"no_profanity": True, "no_nudity": True, "scenes": False}}, {"libraries": "Movies"}]:
+                    {"options": {"no_profanity": True, "no_nudity": True, "scenes": False, "crude": False}}, {"libraries": "Movies"}]:
             with self.assertRaises(ValueError, msg=str(bad)):
                 A.merge_settings(s, bad)
         self.assertFalse(s.enabled)  # off by default
@@ -168,6 +168,7 @@ class TestWatcher(WatcherBase):
         self.assertEqual([q[0] for q in self.queued], ["New (2024)"])
         self.assertEqual(self.queued[0][2], "new, rated R")
         self.assertEqual(self.queued[0][1]["scenes"], True)
+        self.assertEqual(self.queued[0][1]["crude"], True)  # crude lines are on by default
 
     def test_not_queued_while_copying(self) -> None:
         self.watch.update_settings({"enabled": True})
