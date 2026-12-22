@@ -38,7 +38,7 @@ jobs:
           context: .
           file: Dockerfile
           push: false
-          tags: plex-clean-filter:cpu
+          tags: house-cut:cpu
           cache-from: type=gha,scope=cpu
           cache-to: type=gha,mode=max,scope=cpu
 
@@ -60,16 +60,19 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ghcr.io/applehat/plex-clean-filter
+          # the second name is the old one: containers installed under it keep getting updates
+          images: |
+            ghcr.io/applehat/house-cut
+            ghcr.io/applehat/plex-clean-filter
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,prefix=sha-
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
           labels: |
-            org.opencontainers.image.title=plex-clean-filter
-            org.opencontainers.image.description=Local, free content filter for a Plex library (profanity muting, scene cuts, blur) with a review web UI
-            org.opencontainers.image.source=https://github.com/applehat/plex-clean-filter
+            org.opencontainers.image.title=house-cut
+            org.opencontainers.image.description=Local, free content filter for movies and shows (profanity muting, scene cuts, blur) with a review web UI
+            org.opencontainers.image.source=https://github.com/applehat/house-cut
             org.opencontainers.image.licenses=MIT
       # The prebuilt whisper.cpp image may be private. Pull it with the runner's Docker daemon
       # (logged in above) and hand it to buildx as a named context, so the build does not depend
@@ -94,7 +97,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=cuda
       - name: Check whisper.cpp CUDA build (sm_52 SASS present, libs resolve)
         run: |
-          IMG=ghcr.io/applehat/plex-clean-filter:sha-$(echo "${GITHUB_SHA}" | cut -c1-7)
+          IMG=ghcr.io/applehat/house-cut:sha-$(echo "${GITHUB_SHA}" | cut -c1-7)
           docker pull "$IMG"
           echo "image: $IMG"
           docker image inspect "$IMG" --format 'size: {{.Size}} bytes'

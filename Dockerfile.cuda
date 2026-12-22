@@ -1,4 +1,4 @@
-# plex-clean-filter - NVIDIA image (published as ghcr.io/applehat/plex-clean-filter:latest).
+# house-cut - NVIDIA image (published as ghcr.io/applehat/house-cut:latest).
 # CUDA 12.x base: CUDA 13 dropped Maxwell (sm_5x) support.
 # Needs the NVIDIA Container Toolkit on the host (Unraid: install the "Nvidia Driver" plugin)
 # and --runtime=nvidia.

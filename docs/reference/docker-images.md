@@ -1,7 +1,7 @@
 # Docker images
 
 * `Dockerfile.cuda`: NVIDIA image (CUDA 12.6 + NVENC). This is the published
-  `ghcr.io/applehat/plex-clean-filter` image.
+  `ghcr.io/applehat/house-cut` image.
 * `Dockerfile`: CPU image with Intel QSV/VAAPI support (`/dev/dri`). Built in CI but not published.
 
 `Dockerfile.cuda` does not compile whisper.cpp. It copies the prebuilt CUDA build from

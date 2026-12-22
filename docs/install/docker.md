@@ -1,7 +1,7 @@
 # Install with Docker
 
 For hosts other than Unraid. Copy
-[`docker-compose.yml`](https://github.com/applehat/plex-clean-filter/blob/main/docker-compose.yml), change the media
+[`docker-compose.yml`](https://github.com/applehat/house-cut/blob/main/docker-compose.yml), change the media
 folder and the libraries, and start it:
 
 ```bash

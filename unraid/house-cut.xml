@@ -1,19 +1,19 @@
 <?xml version="1.0"?>
 <Container version="2">
-  <Name>plex-clean-filter</Name>
-  <Repository>ghcr.io/applehat/plex-clean-filter:latest</Repository>
-  <Registry>https://ghcr.io/applehat/plex-clean-filter</Registry>
+  <Name>house-cut</Name>
+  <Repository>ghcr.io/applehat/house-cut:latest</Repository>
+  <Registry>https://ghcr.io/applehat/house-cut</Registry>
   <Network>bridge</Network>
   <MyIP/>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/applehat/plex-clean-filter</Support>
-  <Project>https://github.com/applehat/plex-clean-filter</Project>
-  <Overview>Local, free content filter for your Plex library. Pick a movie or episode in the web UI, scan it for profanity (including taking the Lord's name in vain) and nudity, review each detected segment (mute, cut, blur or keep) with a short preview clip, then approve and render a cleaned Plex edition "Title {edition-Clean}.mkv" next to the original, with matching re-timed and masked subtitles. Originals are never modified. Uses an NVIDIA GPU for NVENC encoding (and CUDA for detection on supported GPUs). No login: keep it on your LAN or tailnet.</Overview>
+  <Support>https://github.com/applehat/house-cut</Support>
+  <Project>https://github.com/applehat/house-cut</Project>
+  <Overview>Local, free content filter for your own movies and shows, with optional Plex support. Pick a movie or episode in the web UI, scan it for profanity (including taking the Lord's name in vain) and nudity, review each detected segment (mute, cut, blur or keep) with a short preview clip, then approve and render a cleaned Plex edition "Title {edition-Clean}.mkv" next to the original, with matching re-timed and masked subtitles. Originals are never modified. Uses an NVIDIA GPU for NVENC encoding (and CUDA for detection on supported GPUs). No login: keep it on your LAN or tailnet.</Overview>
   <Category>MediaApp:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8787]/</WebUI>
-  <TemplateURL>https://raw.githubusercontent.com/applehat/plex-clean-filter/main/unraid/plex-clean-filter.xml</TemplateURL>
-  <Icon>https://raw.githubusercontent.com/applehat/plex-clean-filter/main/unraid/plex-clean-filter.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/applehat/house-cut/main/unraid/house-cut.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/applehat/house-cut/main/unraid/house-cut.png</Icon>
   <ExtraParams>--runtime=nvidia</ExtraParams>
   <PostArgs/>
   <CPUset/>

@@ -7,7 +7,7 @@ This is the only module that talks to plex.tv, and only for sign-in and server d
 * ``GET  https://plex.tv/api/v2/user``              (the account name, for "signed in as")
 * ``GET  https://plex.tv/api/v2/resources``         (the account's servers and their connections)
 
-Sent to plex.tv: the product name "Plex Clean Filter", a random client identifier (kept in the
+Sent to plex.tv: the product name "House Cut", a random client identifier (kept in the
 config directory), the PIN, and the account token on the two calls that need it. No media
 information, library paths or titles are ever sent.
 
@@ -32,7 +32,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-PRODUCT = "Plex Clean Filter"
+PRODUCT = "House Cut"
 PLEX_TV = "https://plex.tv"
 AUTH_APP = "https://app.plex.tv/auth"
 ACCOUNT_TOKEN_TTL = 30 * 60  # seconds the account token may wait in memory for a server pick

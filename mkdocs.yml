@@ -1,8 +1,8 @@
-site_name: Plex Clean Filter
-site_description: Local, free, review-first content filtering for your Plex library
-site_url: https://applehat.github.io/plex-clean-filter/
-repo_url: https://github.com/applehat/plex-clean-filter
-repo_name: applehat/plex-clean-filter
+site_name: House Cut
+site_description: Local, free, review-first content filtering for your own movies and shows
+site_url: https://applehat.github.io/house-cut/
+repo_url: https://github.com/applehat/house-cut
+repo_name: applehat/house-cut
 edit_uri: edit/main/docs/
 docs_dir: docs
 exclude_docs: requirements.txt

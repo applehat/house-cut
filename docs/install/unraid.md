@@ -6,16 +6,16 @@ You need the **Nvidia Driver** plugin and a working NVIDIA GPU.
 
 ```bash
 mkdir -p /boot/config/plugins/dockerMan/templates-user
-curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-plex-clean-filter.xml \
-  https://raw.githubusercontent.com/applehat/plex-clean-filter/main/unraid/plex-clean-filter.xml
+curl -fsSL -o /boot/config/plugins/dockerMan/templates-user/my-house-cut.xml \
+  https://raw.githubusercontent.com/applehat/house-cut/main/unraid/house-cut.xml
 ```
 
-**2. Add the container.** Go to **Docker → Add Container**, pick **plex-clean-filter** from the *Template*
+**2. Add the container.** Go to **Docker → Add Container**, pick **house-cut** from the *Template*
 dropdown, check these values, and press **Apply**.
 
 | Field | Value |
 | --- | --- |
-| Repository | `ghcr.io/applehat/plex-clean-filter:latest` |
+| Repository | `ghcr.io/applehat/house-cut:latest` |
 | Network Type | `bridge` |
 | Extra Parameters | `--runtime=nvidia` |
 | WebUI Port | `8787` → `8787` |

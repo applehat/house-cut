@@ -21,7 +21,7 @@ mapping. It is used when looking up ratings and when asking Plex to rescan a fol
 ## What the app sends to plex.tv
 
 This is the only place the app talks to plex.tv, and only for
-signing in and finding your servers: the product name "Plex Clean Filter", a random client
+signing in and finding your servers: the product name "House Cut", a random client
 identifier (generated once and kept in the config folder as `plex-client-id`), the sign-in PIN
 and, to read your account name and server list, your account token. No titles, file names or
 library paths are ever sent. After you pick a server the app talks only to that server.

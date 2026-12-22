@@ -604,7 +604,7 @@ def cmd_serve(a) -> int:
         edition=a.edition or WebSettings().edition,
     )
     app = create_app(settings)
-    print(f"[serve] CleanFilter Web UI on http://{a.host}:{a.port} (libraries: {[str(p) for p in settings.libraries]}, "
+    print(f"[serve] House Cut web UI on http://{a.host}:{a.port} (libraries: {[str(p) for p in settings.libraries]}, "
           f"output_mode={settings.output_mode})", file=sys.stderr)
     uvicorn.run(app, host=a.host, port=a.port, log_level="info")
     return 0

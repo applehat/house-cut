@@ -1,15 +1,15 @@
-# plex-clean-filter with docker compose (non-Unraid hosts, or local development).
-# On Unraid, install it from the Docker UI using unraid/plex-clean-filter.xml instead.
+# house-cut with docker compose (non-Unraid hosts, or local development).
+# On Unraid, install it from the Docker UI using unraid/house-cut.xml instead.
 #
 # Uses the published NVIDIA image. Mount your media at /data, the same way Plex sees it.
 services:
-  plex-clean-filter:
-    image: ghcr.io/applehat/plex-clean-filter:latest
+  house-cut:
+    image: ghcr.io/applehat/house-cut:latest
     # To build locally instead:
     # build:
     #   context: .
     #   dockerfile: Dockerfile.cuda     # or Dockerfile for CPU / Intel QSV
-    container_name: plex-clean-filter
+    container_name: house-cut
     restart: unless-stopped
     ports:
       - "8787:8787"

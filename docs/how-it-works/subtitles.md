@@ -26,7 +26,7 @@ whenever there is one (which of the two it prefers is not documented); with *Man
 shown unless you pick a track.
 
 Image-based subtitles (PGS/VobSub) are not read yet: they cannot be cleaned, so they are not carried into the
-clean edition, and they are not used for detection. See the [roadmap](https://github.com/applehat/plex-clean-filter/blob/main/ROADMAP.md) for the OCR evaluation.
+clean edition, and they are not used for detection. See the [roadmap](https://github.com/applehat/house-cut/blob/main/ROADMAP.md) for the OCR evaluation.
 
 ## Which words change
 

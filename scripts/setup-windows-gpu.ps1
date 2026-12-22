@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Sets up Plex Clean Filter to analyse on an NVIDIA GPU on Windows.
+  Sets up House Cut to analyse on an NVIDIA GPU on Windows.
 
 .DESCRIPTION
   Creates <repo>\tools\ with

@@ -89,16 +89,16 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
 - **Server "tower":** Unraid 7.3.4, ~240 GB RAM, Xeon E5-2620 v4 (no Quick Sync).
   - GPU: NVIDIA Quadro M4000 (Maxwell, sm_52, 8 GB). NVENC h264/hevc works. NVDEC can't decode HEVC, so CPU fallback is automatic (on Turing and newer, auto mode uses NVDEC for HEVC/VP9, Ampere+ for AV1).
   - Reachable on the tailnet at `tower.tail704c9d.ts.net` (LAN 192.168.1.30).
-- **Container `plex-clean-filter`:**
+- **Container `house-cut`:**
   - UI: `http://tower.tail704c9d.ts.net:8787`
   - Mounts `/mnt/user/Media` at `/data` (libraries `/data/Movies` and `/data/TV Series`, same as Plex) and `/mnt/user/appdata/cleanfilter` at `/config`.
   - Runs with `--runtime=nvidia`. Autostart is off.
-  - Template: `/boot/config/plugins/dockerMan/templates-user/my-plex-clean-filter.xml` (repo copy at `unraid/plex-clean-filter.xml`).
+  - Template: `/boot/config/plugins/dockerMan/templates-user/my-house-cut.xml` (repo copy at `unraid/house-cut.xml`).
 - **Updating the container:** the Unraid GraphQL API at `https://tower.tail704c9d.ts.net/graphql` with header `x-api-key` (a Docker-scoped key; never print it).
   - Mutation: `docker { updateContainer(id: "...") { ... } }`
   - It returns a 504 after 60 s through nginx, but the update continues. Poll `docker { containers { id names state status image } }` for status.
 - **Images:**
-  - `ghcr.io/applehat/plex-clean-filter:latest` is built by GitHub Actions (CUDA 12.6) and was last deployed at commit 0f29701.
+  - `ghcr.io/applehat/house-cut:latest` is built by GitHub Actions (CUDA 12.6) and was last deployed at commit 0f29701.
   - whisper.cpp comes from the prebuilt public image `ghcr.io/applehat/whispercpp-cuda:v1.9.6` (recipe in `docker/whispercpp.Dockerfile`, manual workflow `whispercpp.yml`). This brings CI down to ~4 min, versus ~45 min building CUDA from source.
 - **Transcription backend auto-selection:**
   1. faster-whisper/CTranslate2 on GPU (sm_53+ only)

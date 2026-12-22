@@ -1,6 +1,6 @@
-# Plex Clean Filter
+# House Cut
 
-A local, free content filter for your own Plex library. It finds swearing, crude lines, nudity and sex
+A local, free content filter for your own movies and shows. It finds swearing, crude lines, nudity and sex
 scenes in a film, shows you a list to approve, and renders a **clean copy**. Your original files are never
 modified, moved or deleted.
 
@@ -10,7 +10,7 @@ modified, moved or deleted.
 
 1. **Analyze.** The app listens to the film, reads its subtitles and looks at the picture. You get a list of suggestions.
 2. **Review.** Skim the list on a phone or a computer. Play anything you are unsure about, and switch it between *mute* and *keep*.
-3. **Approve and render.** You get one MKV with the words muted, scenes blanked and subtitles cleaned to match, ready for Plex.
+3. **Approve and render.** You get one MKV with the words muted, scenes blanked and subtitles cleaned to match, ready for Plex or any other player.
 
 [Install on Unraid](install/unraid.md){ .md-button .md-button--primary }
 [Install with Docker](install/docker.md){ .md-button }

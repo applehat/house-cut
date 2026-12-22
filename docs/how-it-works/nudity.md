@@ -44,7 +44,7 @@ nude prompts win at least 20 % of the probability (`--verify-accept`, default 0.
 between 0.05 and 0.2, or with one frame at 0.5 or more, become *unconfirmed* **keep** items for
 you to check; the rest are left out of the review (and listed under `rejected` in the nudity
 JSON). `--no-verify` turns the second opinion off. It costs a few minutes per film on a GPU.
-How well this works is measured, with numbers, in [ROADMAP](https://github.com/applehat/plex-clean-filter/blob/main/ROADMAP.md); NudeNet and the second
+How well this works is measured, with numbers, in [ROADMAP](https://github.com/applehat/house-cut/blob/main/ROADMAP.md); NudeNet and the second
 opinion can both still be wrong, which is one reason for review-first.
 
 ## The blur covers whole shots

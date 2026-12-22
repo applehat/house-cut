@@ -54,5 +54,5 @@ Every setting that can also be an environment variable is listed under [Settings
 In Docker, the same commands work inside the container:
 
 ```bash
-docker exec plex-clean-filter python3 -m cleanfilter info
+docker exec house-cut python3 -m cleanfilter info
 ```

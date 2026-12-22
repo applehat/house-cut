@@ -3,8 +3,8 @@
 ## Run from source
 
 ```bash
-git clone https://github.com/applehat/plex-clean-filter
-cd plex-clean-filter
+git clone https://github.com/applehat/house-cut
+cd house-cut
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 sudo apt-get install -y ffmpeg          # plus espeak-ng and flite only to rebuild the synthetic test clip
 ./cleanfilter info                      # shows detected GPU / working encoders

@@ -37,7 +37,7 @@ RUN mkdir -p /opt/whispercpp/bin /opt/whispercpp/lib \
 
 # Minimal carrier image: just the install tree.
 FROM scratch
-LABEL org.opencontainers.image.source="https://github.com/applehat/plex-clean-filter" \
-      org.opencontainers.image.description="Prebuilt whisper.cpp with CUDA (sm_52;61;75;86) for plex-clean-filter"
+LABEL org.opencontainers.image.source="https://github.com/applehat/house-cut" \
+      org.opencontainers.image.description="Prebuilt whisper.cpp with CUDA (sm_52;61;75;86) for house-cut"
 COPY --from=build /opt/whispercpp /opt/whispercpp
 

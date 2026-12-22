@@ -39,10 +39,10 @@ class TestFlow(PlexTestBase):
         res = self.auth.start()
         method, url, headers = self.fake.calls[0]
         self.assertEqual((method, url), ("POST", "https://plex.tv/api/v2/pins?strong=true"))
-        self.assertEqual(headers["X-Plex-Product"], "Plex Clean Filter")
+        self.assertEqual(headers["X-Plex-Product"], "House Cut")
         self.assertTrue(res["auth_url"].startswith("https://app.plex.tv/auth#?clientID="))
         self.assertIn("code=ABCD1234", res["auth_url"])
-        self.assertIn("context%5Bdevice%5D%5Bproduct%5D=Plex%20Clean%20Filter", res["auth_url"])
+        self.assertIn("context%5Bdevice%5D%5Bproduct%5D=House%20Cut", res["auth_url"])
 
     def test_client_id_is_stable_and_random(self) -> None:
         a = self.auth.client_id()

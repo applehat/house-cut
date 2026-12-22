@@ -535,7 +535,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     clip_lock = threading.Lock()
     clip_audio: dict = {}
 
-    app = FastAPI(title="CleanFilter", version=__version__)
+    app = FastAPI(title="House Cut", version=__version__)
 
     def _get_info() -> dict[str, Any]:
         with info_lock:
