@@ -250,6 +250,15 @@ class TestSubtitles(unittest.TestCase):
         self.assertEqual([c["text"] for c in out], ["Balls in holes.", "[...]"])
 
 
+class TestClock(unittest.TestCase):
+    def test_offsets_from_saved(self):
+        from cleanfilter.profanity import offsets_from
+        f = offsets_from({"0": 0.0, "2": 4.0})     # as saved in JSON: keys are strings
+        self.assertEqual((f(0), f(150), f(750), f(9000)), (0.0, 0.0, 4.0, 4.0))
+        self.assertAlmostEqual(f(450), 2.0)
+        self.assertEqual(offsets_from({})(100), 0.0)
+
+
 class TestLocateLines(unittest.TestCase):
     """closepass.locate_lines with a faked aligner."""
 

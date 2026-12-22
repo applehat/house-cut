@@ -204,6 +204,7 @@ def estimate_sub_offsets(cues: list[tuple[float, float, str]], words: list[Word]
 
 def offsets_from(best: dict[int, float], window: float = 300.0):
     """Offset function t -> seconds from per-block estimates (also as saved in a review: clock_offsets_s)."""
+    import bisect
     best = {int(k): float(v) for k, v in best.items()}
     centers = sorted(best)
 

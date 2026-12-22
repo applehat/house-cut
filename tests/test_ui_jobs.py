@@ -56,7 +56,7 @@ class TestJobLogsUI(unittest.TestCase):
             lib = json.loads(urllib.request.urlopen(base + "/api/library").read())
             vid = lib["items"][0]["id"]
             req = urllib.request.Request(base + "/api/jobs/analyze", method="POST",
-                                         data=json.dumps({"video_id": vid, "source": "subs", "no_nudity": True}).encode(),
+                                         data=json.dumps({"video_id": vid, "source": "subs", "no_nudity": True, "crude": False}).encode(),
                                          headers={"Content-Type": "application/json"})
             job = json.loads(urllib.request.urlopen(req).read())
 
