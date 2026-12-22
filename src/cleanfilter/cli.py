@@ -835,8 +835,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "small files), 4k-sdr, 4k-hdr (lower bitrate only) or original (untouched when nothing "
                         "has to change it). A source that already fits is copied. $CLEANFILTER_PICTURE sets the default")
     q.add_argument("--sound", choices=["original", "5.1", "stereo", "both"], default=None,
-                   help="sound of the clean edition, made after the mutes: 5.1 (default; one track, AC-3), stereo, "
-                        "both, or original (every kept track in its own layout). $CLEANFILTER_SOUND sets the default")
+                   help="sound of the clean edition, made after the mutes: both (default: a stereo track with the "
+                        "dialogue at full level, played by default, plus a 5.1 track), stereo, 5.1, or original "
+                        "(every kept track in its own layout). $CLEANFILTER_SOUND sets the default")
     q.add_argument("--cuts", choices=["blank", "splice"], default=None,
                    help="what a cut without its own setting does: blank (default; black screen and silence, the "
                         "film keeps its length) or splice (the scene is removed, with a fade or a card). "

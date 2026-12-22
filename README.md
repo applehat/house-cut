@@ -738,10 +738,13 @@ experimental and always check its segments in review.
   RTX 3070 Ti, against 2.3 times with the same steps on the CPU (measured on excerpts). Spliced cuts and
   blur still convert on the CPU, as do machines without NVENC; if the GPU route fails to start the render
   falls back to the CPU by itself. `CLEANFILTER_GPU_CONVERT=0` forces the CPU route.
-* **Sound** (`--sound`, default `$CLEANFILTER_SOUND` or `5.1`): the mutes are made on the full surround
-  track, then it is mixed down: `5.1` (one AC-3 640 kbit/s track; a 5.1 or stereo source stays as it is),
-  `stereo`, `both`, or `original` (every kept track in its own layout). With a profile other than
-  `original` the clean edition has one track per language kept, not the duplicates in other formats.
+* **Sound** (`--sound`, default `$CLEANFILTER_SOUND` or `both`): the mutes are made on the full surround
+  track, then it is mixed down. `both` writes a **stereo track that plays by default** and a 5.1 track
+  (AC-3 640 kbit/s); `stereo` and `5.1` write one of them; `original` keeps every kept track in its own
+  layout. The stereo mix puts the dialogue channel into both sides at full level, behind a limiter: a
+  cinema mix has quiet speech, the usual downmix turns it down further, and on a TV or sound bar it gets
+  lost. A stereo source stays as it is. With a profile other than `original` the clean edition has one
+  language track set, not the duplicates in other formats.
 * **Cut scenes** (`--cuts`, default `$CLEANFILTER_CUTS` or `blank`): a cut without its own setting goes
   **black and silent for its length** ("Scene removed" on screen), so nothing is spliced and the film keeps
   its length; `splice` removes the scene instead (gentle cut or bridge card, below). Each cut can choose

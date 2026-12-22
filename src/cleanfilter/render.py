@@ -127,9 +127,15 @@ def default_picture() -> str:
     return v if v in PICTURES else "1080p-sdr"
 
 
+# Stereo for TVs and sound bars: the dialogue channel goes into both sides at full level (the usual downmix
+# turns it down, and speech in a cinema mix is quiet to begin with), with a limiter against clipping.
+# On one film this measured 2 dB louder overall than its 5.1 track, and the owner could hear the speech.
+STEREO_MIX = "aformat=channel_layouts=5.1(side),pan=stereo|c0=FL+FC+0.5*SL|c1=FR+FC+0.5*SR,alimiter=limit=0.95:level=false"
+
+
 def default_sound() -> str:
-    v = (os.environ.get("CLEANFILTER_SOUND") or "5.1").strip().lower()
-    return v if v in SOUNDS else "5.1"
+    v = (os.environ.get("CLEANFILTER_SOUND") or "both").strip().lower()
+    return v if v in SOUNDS else "both"
 
 
 def picture_plan(vs: dict, picture: str) -> dict:
@@ -202,7 +208,7 @@ def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: 
     The downmix happens here, after the mutes, so mutes are made on the full surround track."""
     ch = int(st.get("channels") or 2)
     codec = st.get("codec_name")
-    want = {"5.1": ["5.1"], "stereo": ["stereo"], "both": ["5.1", "stereo"]}.get(sound, [])
+    want = {"5.1": ["5.1"], "stereo": ["stereo"], "both": ["stereo", "5.1"]}.get(sound, [])   # the first is the default track
     if ch <= 2:
         want = ["as-is"]
     elif ch <= 6:
@@ -223,17 +229,17 @@ def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: 
         if x == "as-is":
             if label:   # already re-encoded because of mutes: keep its layout
                 enc = (["ac3", "640k"] if ch > 2 and container != ".mp4" else ["aac", f"{max(192, 64 * ch)}k"])
-                outs.append({"map": taps[k], "codec": enc})
+                outs.append({"map": taps[k], "codec": enc, "title": "5.1" if ch > 2 else None})
                 k += 1
             else:
-                outs.append({"map": src_ref.strip("[]"), "codec": ["copy", None]})
+                outs.append({"map": src_ref.strip("[]"), "codec": ["copy", None], "title": None})
             continue
         lab = f"[{tag}o{len(outs)}]"
         tap = taps[k] if len(taps) > 1 else src
         k += 1
-        stmts.append(f"{tap}aformat=channel_layouts={x}{lab}")
+        stmts.append(f"{tap}{STEREO_MIX if x == 'stereo' else 'aformat=channel_layouts=' + x}{lab}")
         outs.append({"map": lab, "codec": ["ac3", "640k"] if x == "5.1" and container != ".mp4"
-                     else ["aac", "384k" if x == "5.1" else "192k"]})
+                     else ["aac", "384k" if x == "5.1" else "192k"], "title": "Stereo" if x == "stereo" else "5.1"})
     return stmts, outs
 
 
@@ -773,6 +779,8 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         if lang:
             cmd += [f"-metadata:s:a:{j}", f"language={lang}"]
         cmd += [f"-disposition:a:{j}", "default" if j == 0 else "0"]
+        if aouts is not None and aouts[j].get("title"):
+            cmd += [f"-metadata:s:a:{j}", f"title={aouts[j]['title']}"]
     if reencode_video:
         cmd += ["-c:v", enc["encoder"], *_with_quality(enc["args"], pic["quality"]), *pic["tags"]]
         cmd += ["-map_chapters", "-1" if cuts else ain]
@@ -1049,7 +1057,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             mcmd += ["-c", "copy", "-c:s", "srt"]
             out_auds = [x for x in media.probe(tmp_video).get("streams", []) if x.get("codec_type") == "audio"]
             if len(out_auds) > 1:
-                main_a = media.pick_audio_stream(tmp_video)
+                # the main pass puts the default track first (a sound profile: the stereo mix before the 5.1)
+                main_a = 0 if sound != "original" else media.pick_audio_stream(tmp_video)
                 for k in range(len(out_auds)):
                     mcmd += [f"-disposition:a:{k}", "default" if k == main_a else "0"]
             # the audio tracks' language tags (the main pass drops them): from the source, track for track

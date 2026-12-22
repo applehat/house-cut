@@ -610,9 +610,9 @@
       <div class="field">
         <label for="rnSound">Sound (made after the mutes)</label>
         <select id="rnSound">
-          <option value="5.1">5.1, one track</option>
-          <option value="stereo">Stereo, one track</option>
-          <option value="both">5.1 and stereo</option>
+          <option value="both">Stereo (played by default, dialogue at full level) plus 5.1</option>
+          <option value="stereo">Stereo only</option>
+          <option value="5.1">5.1 only</option>
           <option value="original">Original layout, every kept track</option>
         </select>
       </div>
@@ -868,7 +868,7 @@ function openRenderModal(videoId) {
     setOutputModes();
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
     document.getElementById("rnPicture").value = sysInfo.picture_default || "1080p-sdr";
-    document.getElementById("rnSound").value = sysInfo.sound_default || "5.1";
+    document.getElementById("rnSound").value = sysInfo.sound_default || "both";
     document.getElementById("rnCuts").value = sysInfo.cuts_default || "blank";
   }
   document.getElementById("renderModal").classList.add("open");

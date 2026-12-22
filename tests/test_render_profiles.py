@@ -53,20 +53,22 @@ class SoundOutputTests(unittest.TestCase):
     def test_surround_71_becomes_one_51_track_after_the_mutes(self):
         stmts, outs = self.out(8, "5.1")
         self.assertEqual(stmts, ["[am0]aformat=channel_layouts=5.1[sp0o0]"])
-        self.assertEqual(outs, [{"map": "[sp0o0]", "codec": ["ac3", "640k"]}])
+        self.assertEqual(outs, [{"map": "[sp0o0]", "codec": ["ac3", "640k"], "title": "5.1"}])
 
     def test_both_gives_two_tracks_from_one_muted_track(self):
         stmts, outs = self.out(8, "both")
         self.assertIn("asplit=2", stmts[0])
-        self.assertEqual([o["codec"][0] for o in outs], ["ac3", "aac"])
+        self.assertEqual([(o["title"], o["codec"][0]) for o in outs], [("Stereo", "aac"), ("5.1", "ac3")])   # stereo first: the default track
+        self.assertIn("pan=stereo|c0=FL+FC+0.5*SL|c1=FR+FC+0.5*SR", stmts[1])     # dialogue at full level
+        self.assertIn("alimiter", stmts[1])
 
     def test_an_untouched_51_track_is_copied(self):
         stmts, outs = self.out(6, "5.1", label=None, codec="ac3")
-        self.assertEqual((stmts, outs), ([], [{"map": "0:a:1", "codec": ["copy", None]}]))
+        self.assertEqual((stmts, outs), ([], [{"map": "0:a:1", "codec": ["copy", None], "title": None}]))
 
     def test_stereo_sources_stay_as_they_are(self):
         _stmts, outs = self.out(2, "both", label=None, codec="aac")
-        self.assertEqual(outs, [{"map": "0:a:1", "codec": ["copy", None]}])
+        self.assertEqual(outs, [{"map": "0:a:1", "codec": ["copy", None], "title": None}])
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
