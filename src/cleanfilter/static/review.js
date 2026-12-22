@@ -348,7 +348,8 @@ const RvPlayer = {
   },
   _url(w) {
     let u = "/api/media/" + encodeURIComponent(this.vid) + "/clip?start=" + w.cs + "&end=" + w.ce + "&pad=0";
-    if (this.clean) u += "&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
+    // "r" changes whenever the muting rules change, so a browser never replays a clip made with older rules
+    if (this.clean) u += "&r=3&clean=1&mode=" + this._muteMode() + "&mutes=" + encodeURIComponent(this._mutesFor(w));
     return u;
   },
 
