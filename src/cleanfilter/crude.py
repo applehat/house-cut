@@ -1,23 +1,26 @@
-"""Crude-sentence filter: flag lines that are sexual or crude by meaning, even with no listed word.
+"""Crude-line filter: flag lines that are sexual or crude by meaning, even with no listed word.
 
-Owner preference (ROADMAP): "butt" alone is fine, but a crude sexual sentence mutes the whole
-sentence and blanks its subtitle.
+Owner preference (ROADMAP): "butt" alone is fine, but a crude or sexual line is as bad as swearing:
+mute the whole line and blank its subtitle, and rather mute too much than miss one.
 
 Pipeline:
 
-1. Lines: transcript sentences (Whisper word timings split at . ? ! or pauses) and the cues of
-   the fullest English text subtitle track (speaker labels and [sound tags] stripped).
-2. Each line is scored with Detoxify's ``unbiased-toxic-roberta`` (ONNX export, quantized,
-   ~125 MB, Apache-2.0), head ``sexual_explicit``. The line is scored after listed swear words
-   are softened with the clean substitution map ("ass" -> "butt", "dick" -> "jerk"), so a
-   plain swear word does not make a line "sexual"; words without a clean entry stay as they are.
-3. Lines at or above ``MUTE_THRESHOLD`` become "crude sentence" segments with action mute
-   (whole line span; the subtitle becomes ``[...]``). Lines between ``REVIEW_THRESHOLD`` and
-   ``MUTE_THRESHOLD`` are added as review-only ``keep`` segments with ``confirmed: false``.
-   A transcript sentence and a subtitle cue that overlap are one segment (transcript timing).
+1. Lines: the cues of the fullest English text subtitle track (speaker labels and [sound tags]
+   stripped). Without usable subtitles, the sentences of the Whisper transcript.
+2. Each line gets a score from 0 to 1 made of independent signals (`combine`):
+     * a local language model (Qwen3-4B, linejudge.py) asked three different questions about it;
+     * an editable list of crude terms and slang (config/crude-terms.txt);
+     * the older classifier (Detoxify ``unbiased-toxic-roberta``, head ``sexual_explicit``), scored
+       with listed swear words softened ("ass" -> "butt"), so swearing alone is not "sexual".
+   Without the language model (not downloaded, offline) the other two still work.
+3. Lines at or above ``MUTE_THRESHOLD`` become "crude sentence" segments that mute the whole line
+   (its subtitle becomes ``[...]``). Lines between ``REVIEW_THRESHOLD`` and it are added review-only:
+   ``keep`` with ``confirmed: false``.
+4. Timing: flagged lines are found in the film's audio with the close pass's aligner
+   (closepass.locate_lines), corrected for the subtitle file's clock. One line is one segment.
 
-Model comparison on Deadpool (2016) is in ROADMAP.md. Weights download on first use into the
-models dir (``/config/models/unbiased-toxic-roberta``) with sha256 checks.
+Measurements on two hand-labelled films: docs/crude-report.md. Weights download on first use into the
+models dir with sha256 checks.
 """
 from __future__ import annotations
 
@@ -42,6 +45,12 @@ MODEL_FILES = {  # local name -> (path in the repo, sha256)
 LABEL = "sexual_explicit"
 MUTE_THRESHOLD = 0.5
 REVIEW_THRESHOLD = 0.25
+# how the signals are combined (see combine() and docs/crude-report.md)
+W_BIAS = -4.25          # the fitted -5.25, moved by 1 to favour muting: a missed line is worse than an extra mute
+W_JUDGE = {"rubric": 0.0614, "sort": 0.0619, "slang": 0.0859}
+W_REVIEW_TERM = 3.27
+TERM_FLOOR = {"mute": 0.9, "review": 0.3}   # a line with a listed crude term scores at least this
+SKIP_BELOW = -12.0      # first answer below which the other two (at most about +28 and +24) cannot reach review
 MAX_TOKENS = 128
 DOWNLOAD_ENV = "CLEANFILTER_CRUDE_DOWNLOAD"  # 0/false/no/off: never download (offline setups)
 
@@ -214,54 +223,109 @@ def lines_from_cues(cues: list[dict]) -> list[dict]:
     return out
 
 
-def build_segments(lines: list[dict], scores, raw_scores=None, duration: float | None = None,
-                   mute_threshold: float = MUTE_THRESHOLD, review_threshold: float = REVIEW_THRESHOLD,
-                   pad: float = 0.1, join: float = 0.5) -> list[dict]:
-    """Scored lines -> review segments. Overlapping flagged lines (a transcript sentence and its
-    subtitle cue) become one segment; transcript timing wins because it follows the audio."""
-    flagged = []
-    for k, (ln, sc) in enumerate(zip(lines, scores)):
-        if sc >= review_threshold:
-            flagged.append(dict(ln, score=float(sc), raw=float(raw_scores[k]) if raw_scores is not None else float(sc)))
-    flagged.sort(key=lambda x: x["start"])
-    groups: list[list[dict]] = []
-    for f in flagged:
-        if groups and f["start"] <= max(x["end"] for x in groups[-1]) + join:
-            groups[-1].append(f)
-        else:
-            groups.append([f])
+def line_key(text: str) -> str:
+    """Letters and digits of a line, to recognise it in another subtitle track or after markup is gone."""
+    return re.sub(r"[^a-z0-9]+", "", clean_line(text).lower())
+
+
+def terms_path() -> Path:
+    env = os.environ.get("CLEANFILTER_CRUDE_TERMS")
+    if env:
+        return Path(env)
+    from .cli import config_dir
+    from .wordlist import project_root
+    for d in (config_dir(), project_root() / "config", project_root() / "config-defaults"):
+        if (d / "crude-terms.txt").is_file():
+            return d / "crude-terms.txt"
+    return project_root() / "config" / "crude-terms.txt"
+
+
+class Terms:
+    """config/crude-terms.txt: tier "mute" and tier "review"."""
+
+    def __init__(self, path: str | Path | None = None):
+        from .wordlist import WordList
+        p = Path(path) if path else terms_path()
+        self.lists = {t: WordList.load(p, [t]) for t in ("mute", "review")}
+
+    def find(self, text: str) -> tuple[str | None, str | None]:
+        """(tier, term) of the strongest term in the line, or (None, None). Hyphens also split words
+        ("ball-gag"), and hyphenated words are tried joined ("hard-on")."""
+        from .wordlist import normalize
+        for tier, wl in self.lists.items():
+            for t in (re.sub(r"[-\u2010-\u2015]", " ", text), text):
+                words = [w for w in (normalize(x) for x in t.split()) if w]
+                for i in range(len(words)):
+                    m = wl.match_at(words, i)
+                    if m:
+                        return tier, m[1].text
+        return None, None
+
+
+def _sigmoid(x):
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -50, 50)))
+
+
+def combine(judged: dict[str, np.ndarray] | None, toxic: np.ndarray, tiers: list[str | None]) -> np.ndarray:
+    """One score per line (0..1) from the model's answers (log-odds per question, or None without the
+    model), the classifier's probability and the crude-term tier. Weights: logistic regression on the
+    labelled lines of one film (Deadpool), checked on another (docs/crude-report.md)."""
+    toxic = np.asarray(toxic, dtype=np.float64)
+    score = toxic.copy()
+    if judged:
+        x = W_BIAS + sum(W_JUDGE[q] * np.nan_to_num(v, nan=-20.0) for q, v in judged.items())
+        x = x + W_REVIEW_TERM * np.array([t == "review" for t in tiers], dtype=np.float64)
+        score = np.maximum(score, _sigmoid(x))
+    floor = np.array([TERM_FLOOR.get(t or "", 0.0) for t in tiers], dtype=np.float64)
+    return np.maximum(score, floor)
+
+
+def build_segments(lines: list[dict], scores, spans: dict[int, object] | None = None, notes: list[str] | None = None,
+                   duration: float | None = None, mute_threshold: float = MUTE_THRESHOLD,
+                   review_threshold: float = REVIEW_THRESHOLD, pad: float = 0.1) -> list[dict]:
+    """Scored lines -> review segments, one per flagged line. spans: {line index: closepass.LineSpan}
+    (where the line is in the audio); lines without one keep their own time plus `pad`."""
     segs = []
-    for g in groups:
-        timed = [x for x in g if x["source"] == "transcript"] or g
-        a = min(x["start"] for x in timed) - pad
-        b = max(x["end"] for x in timed) + pad
-        a = max(0.0, a)
-        if duration:
-            b = min(float(duration), b)
+    for k, (ln, sc) in enumerate(zip(lines, scores)):
+        sc = float(sc)
+        if sc < review_threshold:
+            continue
+        sp = (spans or {}).get(k)
+        a, b = (sp.start, sp.end) if sp is not None else (ln["start"] - pad, ln["end"] + pad)
+        a, b = max(0.0, a), (min(float(duration), b) if duration else b)
         if b <= a:
             continue
-        best = max(g, key=lambda x: x["score"])
-        sc = best["score"]
         confirmed = sc >= mute_threshold
-        sources = sorted({x["source"] for x in g})
-        quote = best["text"] if len(best["text"]) <= 200 else best["text"][:197] + "..."
+        quote = ln["text"] if len(ln["text"]) <= 200 else ln["text"][:197] + "..."
+        why = notes[k] if notes and notes[k] else ""
         segs.append({
             "start": round(a, 3), "end": round(b, 3),
             "action": "mute" if confirmed else "keep",
             "suggested_action": "mute" if confirmed else "keep",
             "category": CATEGORY, "confidence": round(sc, 3),
-            "reason": (f"crude sentence: \"{quote}\" ({LABEL} {sc:.2f}; {'+'.join(sources)})"
+            "reason": (f"crude line: \"{quote}\" (score {sc:.2f}{'; ' + why if why else ''}; {ln['source']})"
                        + ("" if confirmed else "; below the mute threshold, review only")),
             "label": quote,
             "confirmed": confirmed,
-            "crude": {"score": round(sc, 3), "raw_score": round(best["raw"], 3), "sources": sources,
-                      "lines": len(g)},
+            "crude": {"score": round(sc, 3), "line": ln["text"], "cue_span": [round(ln["start"], 3), round(ln["end"], 3)],
+                      "source": ln["source"], "timing": sp.timing if sp is not None else "cue",
+                      **({"align_score": sp.score} if sp is not None else {})},
         })
+    segs.sort(key=lambda s: (s["start"], s["end"]))
     return segs
 
 
 def merge_into_review(doc: dict, segs: list[dict], info: dict | None = None) -> dict:
+    """Add the crude lines to a review, replacing those of an earlier run (reviewed ones are kept)."""
     from .scenes import merge_into_review as _merge
+    old = [s for s in doc.get("segments", []) if s.get("category") == CATEGORY]
+    if old:
+        kept = [s for s in old if s.get("reviewed")]
+        doc["segments"] = [s for s in doc["segments"] if s.get("category") != CATEGORY or s.get("reviewed")]
+        have = {(line_key(s.get("label") or ""), round(float((s.get("crude") or {}).get("cue_span", [s["start"]])[0])))
+                for s in kept}
+        segs = [s for s in segs if (line_key(s.get("label") or ""), round(float((s.get("crude") or {}).get(
+            "cue_span", [s["start"]])[0]))) not in have]
     _merge(doc, segs, None)
     if info is not None:
         doc.setdefault("analysis", {})["crude"] = info
@@ -269,16 +333,58 @@ def merge_into_review(doc: dict, segs: list[dict], info: dict | None = None) -> 
 
 
 # ------------------------------------------------------------------ pipeline
+def judge_lines(texts: list[str], judge, prior: np.ndarray, log=sys.stderr) -> dict[str, np.ndarray]:
+    """Ask the language model about each distinct line. The first question is put for every line, the
+    other two only where they could still change the outcome (`prior`: lines another signal already
+    points at are always asked in full)."""
+    first: dict[tuple, int] = {}
+    same: dict[int, int] = {}
+    for i, t in enumerate(texts):       # a repeated chorus with the same neighbours is asked once
+        key = (tuple(texts[max(0, i - 3):i]), t, tuple(texts[i + 1:i + 2]))
+        same[i] = first.setdefault(key, i)
+    todo = [i for i in range(len(texts)) if same[i] == i and texts[i]]
+    out: dict[str, np.ndarray] = {}
+    t0, state = time.time(), {"next": time.time() + 5}
+
+    def say(q, n, total):
+        if time.time() >= state["next"]:
+            state["next"] = time.time() + 5
+            print(f"[crude] judging lines ({q}): {100 * n // max(1, total)}% ({n}/{total})", file=log, flush=True)
+    from .linejudge import QUESTIONS
+    for q in QUESTIONS:
+        ask = todo if not out else [i for i in todo if out["rubric"][i] >= SKIP_BELOW or prior[i]]
+        v = judge.ask(q, texts, ask, progress=lambda n, q=q, t=len(ask): say(q, n, t))
+        for i in range(len(texts)):
+            v[i] = v[same[i]]
+        out[q] = v
+    print(f"[crude] judged {len(todo)} lines in {time.time() - t0:.0f}s on the {judge.device}", file=log, flush=True)
+    return out
+
+
+def _pick_lines(words: list[dict] | None, cues: list[dict] | None) -> list[dict]:
+    """The lines to judge: the subtitles when they cover the dialogue, else the transcript. Never both:
+    the same line would be flagged twice, seconds apart."""
+    subs, heard = lines_from_cues(cues or []), sentences_from_words(words or [])
+    n_sub, n_heard = (sum(len(x["text"].split()) for x in v) for v in (subs, heard))
+    return subs if subs and n_sub >= 0.5 * n_heard else (heard or subs)
+
+
 def detect(video: str | Path | None = None, words: list[dict] | None = None, cues: list[dict] | None = None,
            wordlist: str | None = None, tiers: list[str] | None = None, substitutions: str | None = None,
-           device: str = "auto", duration: float | None = None, scorer: Scorer | None = None,
-           log=sys.stderr, **params) -> dict:
-    """Score transcript sentences (from Whisper words) and subtitle cues (read from the video
-    when cues is None). Returns {"segments", "info"}."""
+           device: str = "auto", duration: float | None = None, scorer=None, judge=None,
+           use_model: bool | None = None, terms: "Terms | None" = None, audio=None, audio_stream: int | None = None,
+           clock_offsets: dict | None = None, align: bool = True, log=sys.stderr, **params) -> dict:
+    """Find crude lines. Returns {"segments", "info"}.
+
+    cues: subtitle cues (read from the video when None); words: Whisper words, used when there are no
+    usable subtitles and to measure the subtitle clock. audio: a closepass.FilmAudio already decoded
+    (else the video's audio is decoded when something was flagged). clock_offsets: the profanity
+    pass's per-block subtitle clock offsets. use_model None = $CLEANFILTER_CRUDE_MODEL (default on)."""
     from .subclean import SubstitutionMap
     from .wordlist import WordList
     t0 = time.time()
-    timings = {}
+    timings: dict = {}
+    origin = "given" if cues else None
     if cues is None and video is not None:
         from .scenes import _subtitle_sources
         print("[crude] reading subtitles", file=log, flush=True)
@@ -286,33 +392,102 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
         full = [s for s in srcs if not s.get("forced")] or srcs
         src = max(full, key=lambda s: len(s["cues"])) if full else None
         cues = src["cues"] if src else []
-        sub_origin = src["origin"] if src else None
-    else:
-        sub_origin = "given" if cues else None
+        origin = src["origin"] if src else None
     timings["subtitles_s"] = round(time.time() - t0, 2)
-    lines = sentences_from_words(words or []) + lines_from_cues(cues or [])
+    lines = _pick_lines(words, cues)
+    texts = [ln["text"] for ln in lines]
     wl = WordList.load(wordlist, tiers) if (wordlist or tiers) else WordList.load()
-    subs = SubstitutionMap.load(substitutions)
-    soft = [soften(ln["text"], wl, subs) for ln in lines]
+    smap = SubstitutionMap.load(substitutions)
+    soft = [soften(t, wl, smap) for t in texts]
     t1 = time.time()
     if scorer is None:
-        # CPU by default: a film's ~2-3k lines take seconds, and the GPU stays free for Whisper
+        # CPU by default: a film's ~2-3k lines take seconds, and the GPU stays free for the language model
         scorer = Scorer(device="cuda" if device == "cuda" else "cpu")
-    timings["model_load_s"] = round(time.time() - t1, 2)
-    t2 = time.time()
     print(f"[crude] scoring {len(lines)} lines", file=log, flush=True)
-    sc = scorer.score(soft)
-    raw = scorer.score([ln["text"] for ln in lines]) if params.get("keep_raw", True) else sc
-    timings["score_s"] = round(time.time() - t2, 2)
+    toxic = scorer.score(soft)
+    timings["classifier_s"] = round(time.time() - t1, 2)
+    terms = terms or Terms()
+    found = [terms.find(t) for t in texts]
+    tier = [f[0] for f in found]
+    # ---- the language model
+    if use_model is None:
+        use_model = os.environ.get("CLEANFILTER_CRUDE_MODEL", "1").strip().lower() not in ("0", "false", "no", "off")
+    judged, model_note = None, "off"
+    if (use_model or judge is not None) and texts:
+        t2 = time.time()
+        try:
+            if judge is None:
+                from .linejudge import LineJudge
+                print("[crude] loading the language model", file=log, flush=True)
+                judge = LineJudge(device, log)
+            prior = np.array([bool(t) or s >= 0.05 for t, s in zip(tier, toxic)])
+            judged = judge_lines(texts, judge, prior, log)
+            model_note = f"qwen3-4b ({judge.device})"
+        except Exception as e:  # missing weights, offline: the other two signals still work
+            print(f"[crude] WARNING: the language model is not available ({str(e)[:300]}); only the word list "
+                  "and the classifier are used and most innuendo will be missed", file=log, flush=True)
+            model_note = f"unavailable: {str(e)[:200]}"
+        judge = None    # free the video memory before the aligner loads
+        timings["model_s"] = round(time.time() - t2, 2)
     p = {"mute_threshold": MUTE_THRESHOLD, "review_threshold": REVIEW_THRESHOLD} | {
-        k: v for k, v in params.items() if k in ("mute_threshold", "review_threshold")}
-    segs = build_segments(lines, sc, raw, duration, **p)
+        k: float(v) for k, v in params.items() if k in ("mute_threshold", "review_threshold") and v is not None}
+    scores = combine(judged, toxic, tier)
+    notes = []
+    for k in range(len(lines)):
+        n = [f"listed term \"{found[k][1]}\""] if tier[k] else []
+        if toxic[k] >= 0.25:
+            n.append(f"{LABEL} {toxic[k]:.2f}")
+        notes.append(", ".join(n))
+    flagged = [k for k in range(len(lines)) if scores[k] >= p["review_threshold"]]
+    # ---- where the flagged lines are in the audio
+    spans, aligned = {}, "off"
+    if align and flagged and (audio is not None or video is not None):
+        t3 = time.time()
+        try:
+            spans, aligned = _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log)
+        except Exception as e:
+            print(f"[crude] WARNING: could not time the lines on the audio ({str(e)[:300]}); using subtitle times",
+                  file=log, flush=True)
+            aligned = f"failed: {str(e)[:200]}"
+        timings["align_s"] = round(time.time() - t3, 2)
+    segs = build_segments(lines, scores, spans, notes, duration, **p)
     timings["elapsed_s"] = round(time.time() - t0, 2)
-    info = {"model": f"{MODEL_REPO}@{MODEL_REVISION[:7]} (quantized)", "label": LABEL,
-            "device": getattr(scorer, "device", "cpu"), "thresholds": p,
-            "lines": {"transcript": sum(1 for x in lines if x["source"] == "transcript"),
-                      "subtitles": sum(1 for x in lines if x["source"] == "subtitles")},
-            "subtitles": sub_origin, "segments": len(segs),
-            "muted": sum(1 for s in segs if s["action"] == "mute"),
+    from collections import Counter
+    src = Counter(x["source"] for x in lines)
+    info = {"model": model_note, "classifier": f"{MODEL_REPO}@{MODEL_REVISION[:7]} (quantized)", "thresholds": p,
+            "lines": {"transcript": src.get("transcript", 0), "subtitles": src.get("subtitles", 0)},
+            "subtitles": origin, "segments": len(segs), "muted": sum(1 for s in segs if s["action"] == "mute"),
+            "timing": aligned, "timing_counts": dict(Counter(s["crude"]["timing"] for s in segs)),
             "timings": timings, "elapsed_s": timings["elapsed_s"]}
     return {"segments": segs, "info": info}
+
+
+def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log) -> tuple[dict, str]:
+    """closepass.locate_lines for the flagged lines, decoding the audio when it is not given."""
+    import tempfile
+    from . import closepass, media
+    from .profanity import Word, estimate_sub_offsets, offsets_from
+    from .wordlist import normalize
+    cues = [(ln["start"], ln["end"], ln["text"]) for ln in lines]
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-crude-", ignore_cleanup_errors=True) as td:
+        own = None
+        if audio is None:
+            stream = audio_stream if audio_stream is not None else media.pick_audio_stream(Path(video), log)
+            own = audio = closepass.FilmAudio.decode(Path(video), stream, media.audio_layout(Path(video), stream)["centre"],
+                                                     Path(td), log)
+        try:
+            if lines[0]["source"] == "transcript":
+                offsets, how = None, "transcript"
+            elif clock_offsets:
+                offsets, how = offsets_from(clock_offsets), "clock from the profanity pass"
+            elif words:
+                offsets = estimate_sub_offsets(cues, [Word(float(w["start"]), float(w["end"]), normalize(w["word"]),
+                                                           str(w["word"]), 1.0) for w in words])
+                how = "clock from the transcript"
+            else:
+                offsets, how = offsets_from(closepass.aligner_offsets(cues, audio, log=log)), "clock from the aligner"
+            print(f"[crude] timing {len(flagged)} lines on the audio", file=log, flush=True)
+            return closepass.locate_lines(flagged, cues, audio, offsets, log), how
+        finally:
+            if own is not None:
+                own.close()

@@ -376,7 +376,7 @@ class AnalyzeRequest(BaseModel):
     no_profanity: bool = False
     no_nudity: bool = False
     scenes: bool = False  # scene-level sex-scene detection (experimental)
-    crude: bool = False  # crude-sentence filter on transcript/subtitle lines (experimental)
+    crude: bool = True  # crude-line filter: lines sexual or crude by meaning (local language model)
     thorough: bool | None = None  # also transcribe the centre channel (None = automatic: on with a GPU)
     fps: float = 2.0
     threshold: float = 0.45
@@ -777,6 +777,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             wl = None
         smap = subclean.SubstitutionMap.load(None) if want in ("clean", "playful") else None
         cleaner = subclean.Cleaner(segs, wl, want, smap)
+        cleaner.match_lines(best["cues"])
         stats = {"masked_words": 0, "kept_words": 0, "unmatched_masked": 0, "sentences_replaced": 0,
                  "cues_removed": 0, "style": want}
         out = []
@@ -1182,8 +1183,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--no-nudity")
         if body.scenes:
             cmd.append("--scenes")
-        if body.crude:
-            cmd.append("--crude")
+        cmd.append("--crude" if body.crude else "--no-crude")
         if body.thorough is not None:
             cmd.append("--thorough" if body.thorough else "--no-thorough")
         if body.overwrite:

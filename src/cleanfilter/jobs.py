@@ -299,7 +299,7 @@ class JobQueue:
 
     @staticmethod
     def _crude_progress(job: Job, line: str) -> None:
-        """Stage for crude.detect lines (optional, seconds long; runs before writing the review)."""
+        """Stage for crude.detect lines (minutes on a GPU; runs before writing the review)."""
         rest = line[len("[crude] "):]
         pct = re.search(r":\s*(\d+)%", rest)
         if rest.startswith("downloading model"):
@@ -308,6 +308,10 @@ class JobQueue:
             job.stage = "crude sentences (reading subtitles)"
         elif rest.startswith("scoring"):
             job.stage = "crude sentences (" + rest + ")"
+        elif rest.startswith("loading the language model") or rest.startswith("timing "):
+            job.stage = "crude sentences (" + rest + ")"
+        elif rest.startswith("judging lines"):
+            job.stage = "crude sentences (judging lines" + (f" {pct.group(1)}%" if pct else "") + ")"
         elif "crude-sentence segments" in rest:
             job.stage = "crude sentences done"
         else:

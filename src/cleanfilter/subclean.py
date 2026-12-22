@@ -46,6 +46,7 @@ STYLE_ENV = "CLEANFILTER_SUBTITLE_STYLE"
 STAR_MASK = "*****"
 SENTENCE_MASK = "[...]"
 CRUDE_CATEGORY = "crude sentence"
+LINE_TOLERANCE = 10.0            # s: how far another subtitle track's clock may be from the judged one
 VISUAL_CATEGORIES = {"nudity", "sex scene"}
 MATCH_TOLERANCE = 3.5   # s between a segment and a subtitle word it may claim (Deadpool: median 0.8 s, max 3.3 s)
 INSIDE_SLACK = 0.25     # s; words this close to a segment are all claimed by it
@@ -342,6 +343,8 @@ class Cleaner:
         segs = [s for s in expand_parts(self.segments) if s.get("action") in ("mute", "keep") and segment_kind(s)]
         self._words = sorted((s for s in segs if segment_kind(s) in ("word", "manual")), key=lambda s: s["start"])
         self._sents = [s for s in segs if segment_kind(s) == "sentence" and s.get("action") == "mute"]
+        self._line_cues: dict[tuple[float, float, str], dict] = {}
+        self._line_found: set[int] = set()
         self._starts = [float(s["start"]) for s in self._words]
         self._maxlen = max((float(s["end"]) - float(s["start"]) for s in self._words), default=0.0)
         if self.subs is None and self.style in ("clean", "playful"):
@@ -354,9 +357,37 @@ class Cleaner:
         hi = bisect.bisect_right(self._starts, b + self.tolerance)
         return [s for s in self._words[lo:hi] if float(s["end"]) >= a - self.tolerance]
 
-    def _sentence_for(self, start: float, end: float) -> dict | None:
+    def match_lines(self, cues: list[dict]) -> None:
+        """Pair muted crude lines with the cues that carry them, by text and nearest time. A crude
+        segment is timed on the audio while a subtitle file's clock can be seconds off, so overlap
+        alone would blank a neighbouring line. Segments whose line is not in this track (another
+        track's wording, no subtitle line known) still go by overlap."""
+        from .crude import line_key
+        self._line_cues, self._line_found = {}, set()
+        want = [(s, line_key(s["crude"]["line"]), (s["crude"].get("cue_span") or [s["start"]])[0])
+                for s in self._sents if isinstance(s.get("crude"), dict) and s["crude"].get("line")]
+        if not want:
+            return
+        by_key: dict[str, list[dict]] = {}
+        for c in cues:
+            by_key.setdefault(line_key(c["text"]), []).append(c)
+        for s, key, at in want:
+            near = [c for c in by_key.get(key, []) if abs(float(c["start"]) - float(at)) <= LINE_TOLERANCE]
+            if key and near:
+                c = min(near, key=lambda c: abs(float(c["start"]) - float(at)))
+                self._line_cues[(float(c["start"]), float(c["end"]), key)] = s
+                self._line_found.add(id(s))
+
+    def _sentence_for(self, start: float, end: float, text: str = "") -> dict | None:
+        if self._line_cues:
+            from .crude import line_key
+            s = self._line_cues.get((start, end, line_key(text)))
+            if s is not None:
+                return s
         best, ov_best = None, 0.0
         for s in self._sents:
+            if id(s) in self._line_found:
+                continue
             a, b = float(s["start"]), float(s["end"])
             ov = min(end, b) - max(start, a)
             if ov <= 0:
@@ -440,7 +471,7 @@ class Cleaner:
     def clean_cue(self, cue: dict, stats: dict) -> dict | None:
         """Return the cleaned cue (same timing) or None if nothing is left of it."""
         text = cue["text"]
-        sent = self._sentence_for(float(cue["start"]), float(cue["end"]))
+        sent = self._sentence_for(float(cue["start"]), float(cue["end"]), text)
         if sent is not None:
             stats["sentences_replaced"] += 1
             rep = sent.get("subtitle_text")
@@ -502,6 +533,7 @@ class Cleaner:
         stats = {"masked_words": 0, "kept_words": 0, "unmatched_masked": 0, "sentences_replaced": 0,
                  "cues_removed": 0, "style": self.style}
         out = []
+        self.match_lines(cues)
         for c in cues:
             d = self.clean_cue(c, stats)
             if d is not None:

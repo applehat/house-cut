@@ -143,11 +143,14 @@ def status() -> dict:
 
 
 def ensure_model(key: str | None = None, log=sys.stderr) -> Path:
+    return ensure_spec(MODELS[key or chosen_model()], log)
+
+
+def ensure_spec(spec: ModelSpec, log=sys.stderr) -> Path:
     """Download the model files on first use (temp file, sha256 check when known, atomic rename)."""
     from .nudity import _fetch, _sha256
-    spec = MODELS[key or chosen_model()]
     d = model_path(spec.key)
-    if is_installed(spec.key):
+    if all((d / f[0]).is_file() for f in spec.files):
         return d
     if not download_enabled():
         raise RuntimeError(f"summary model {spec.key} is not installed and downloads are disabled ({DOWNLOAD_ENV}=0)")
