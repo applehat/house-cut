@@ -1,0 +1,56 @@
+site_name: Plex Clean Filter
+site_description: Local, free, review-first content filtering for your Plex library
+site_url: https://applehat.github.io/plex-clean-filter/
+repo_url: https://github.com/applehat/plex-clean-filter
+repo_name: applehat/plex-clean-filter
+edit_uri: edit/main/docs/
+docs_dir: docs
+exclude_docs: requirements.txt
+strict: true
+validation:
+  links: {not_found: warn, anchors: warn, unrecognized_links: warn}
+theme:
+  name: material
+  logo: images/icon.png
+  favicon: images/icon.png
+  font: false
+  features: [navigation.sections, navigation.top, navigation.footer, search.highlight, content.code.copy, toc.follow]
+  palette:
+    - {media: "(prefers-color-scheme: dark)", scheme: slate, primary: teal, accent: amber, toggle: {icon: material/weather-sunny, name: Light mode}}
+    - {media: "(prefers-color-scheme: light)", scheme: default, primary: teal, accent: amber, toggle: {icon: material/weather-night, name: Dark mode}}
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+nav:
+  - Home: index.md
+  - Install:
+      - Unraid: install/unraid.md
+      - Docker: install/docker.md
+      - Windows with an NVIDIA GPU: install/windows.md
+  - Using it:
+      - Your first film: guide/first-film.md
+      - Reviewing a film: guide/review.md
+      - Rendering and output: guide/render.md
+      - Connecting Plex: guide/plex.md
+      - Automatic analysis: guide/auto.md
+  - How it works:
+      - Language and muting: how-it-works/language.md
+      - Crude lines: how-it-works/crude-lines.md
+      - Nudity and sex scenes: how-it-works/nudity.md
+      - Subtitles: how-it-works/subtitles.md
+      - Rendering: how-it-works/render.md
+      - Cuts and bridge cards: how-it-works/cuts.md
+  - Reference:
+      - Settings and variables: reference/settings.md
+      - Command line: reference/cli.md
+      - Review file format: reference/review-file.md
+      - Transcription engines: reference/transcription.md
+      - Docker images: reference/docker-images.md
+      - Development: reference/development.md
+      - Mute timing measurements: reference/multipass-report.md
+  - Project status: status.md

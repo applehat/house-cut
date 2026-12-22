@@ -654,7 +654,7 @@ def build_parser() -> argparse.ArgumentParser:
         q.add_argument("--tiers", default="default", help="comma list, e.g. strong,blasphemy; 'all' includes mild")
         q.add_argument("--pad-before", type=float, default=0.08)
         q.add_argument("--pad-after", type=float, default=0.40,
-                       help="seconds muted after the word (default 0.40: whisper.cpp word ends come early; see docs/multipass-report.md)")
+                       help="seconds muted after the word (default 0.40: whisper.cpp word ends come early; see docs/reference/multipass-report.md)")
         q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
 
     def nud_opts(q, prefix=False):

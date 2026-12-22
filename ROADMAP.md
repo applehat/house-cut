@@ -48,8 +48,9 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
 9. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure
    against the hand labels in `tests/` and `scripts/experiments/crude_eval.py`. The playful subtitle style
    has no replacement for "Christ". Reasoning tokens are most of the cost; try a non-reasoning model.
-10. **Settings in the UI** for the picture, sound and cut defaults (today: Render dialog per render, or
-    environment variables).
+10. **Settings in the UI** for the output folder and the picture, sound and cut defaults: done (Settings,
+    *Clean copies*). Still open: with only `CLEANFILTER_WORK_DIR` set, reviews are written where the web page does
+    not look.
 11. **Nudity** (parked, see below), nudity tiers (deferred).
 12. **Housekeeping for the owner:** rotate the Unraid API key that was pasted in a chat; delete the stray
     empty review file in `\\tower\Media\TV Series\Bluey` (the share was read-only for the tools then).
@@ -109,14 +110,14 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
 - A `compare-reviews` CLI command diffs two review JSONs.
 
 ### Native Windows GPU analysis (done, December 2026)
-- All three stages run on an RTX 3070 Ti under Windows without Docker: whisper.cpp CUDA build (`large-v3-turbo`), NudeNet 640m and SigLIP through onnxruntime-gpu 1.32 (CUDA 13 + cuDNN 9 from pip `nvidia-*` wheels, loaded with `onnxruntime.preload_dlls()`). Setup: `scripts/setup-windows-gpu.ps1`; README section "Running on Windows with an NVIDIA GPU".
+- All three stages run on an RTX 3070 Ti under Windows without Docker: whisper.cpp CUDA build (`large-v3-turbo`), NudeNet 640m and SigLIP through onnxruntime-gpu 1.32 (CUDA 13 + cuDNN 9 from pip `nvidia-*` wheels, loaded with `onnxruntime.preload_dlls()`). Setup: `scripts/setup-windows-gpu.ps1`; docs page `docs/install/windows.md`.
 - Deadpool (2016), 1:48, scenes on: 48 min total (server: 83 min). Profanity 307 s (server 1067 s), nudity 2246 s with CPU decoding (server 3365 s), scenes 205 s (server 358 s). Same nudity result (10 confirmed / 28 unconfirmed); both real sex-scene cuts found; the 67:23 false cut is review-only/absent.
 - Auto hardware decode now tries NVDEC for HEVC/VP9 on Turing+ and AV1 on Ampere+ (Maxwell still uses the CPU).
 - The analysis picks the main English audio track (`media.pick_audio_stream`) instead of stream 0; word ends from whisper.cpp VAD segments are capped (a segment end used to stretch over minutes of silence and became a 2-minute mute).
-- Multi-pass transcription and centre-channel muting were measured on Deadpool (2016): see `docs/multipass-report.md`.
+- Multi-pass transcription and centre-channel muting were measured on Deadpool (2016): see `docs/reference/multipass-report.md`.
 
 ### Thorough analysis, mute check and centre-aware muting (built, December 2026)
-Built from the measurements above; numbers in `docs/multipass-report.md` ("What was built").
+Built from the measurements above; numbers in `docs/reference/multipass-report.md` ("What was built").
 - **`--thorough`**: second transcription of the centre channel of a surround track, unioned with the main pass, segments carry `source` (`whisper`, `centre`, `subtitles`, `verify`, `check`). On by default when transcription runs on a GPU (+~2 min a film), off on CPU; `--no-thorough` / the Analyze and Auto selectors override it. Stereo and mono skip it with a log line.
 - **Padding 0.08 s / 0.40 s** (was 0.08 / 0.12). End padding is what matters; capping it at the next word was tried and is worse.
 - **`verify`** command, job kind and **Check mutes** panel; `--verify` after a render (stored in the render job, never blocks), `--verify-fix` repairs the review first (up to 3 rounds). Words under *keep* are not reported.
@@ -125,7 +126,7 @@ Built from the measurements above; numbers in `docs/multipass-report.md` ("What 
 - **Later options:** Demucs vocal separation as an optional third pass for the highest recall (about +12 min a film, about 2.5 GB of dependencies, one false-positive cluster in 126 hits; measured in the report, deliberately not added); keeping the AAC/AC3 re-encode of a TrueHD track at higher quality or in the source codec; a Jobs-list link from a render's check result to the review's Check mutes list.
 
 ### Subtitles-first profanity with a close pass (built, December 2026, branch `applehat/subs-first`)
-Numbers in `docs/multipass-report.md` ("Close pass").
+Numbers in `docs/reference/multipass-report.md` ("Close pass").
 - **Subtitles are the main record** when a full subtitle track exists (SDH preferred, forced tracks never), Whisper the second source. Every listed subtitle word gets a mute unless kept; `close_pass.reconcile` lists any subtitle word without one (zero on both test films).
 - **Close pass** (`closepass.py`, `align.py`): the main audio decoded once from the start (mix + centre, 16 kHz); per word Whisper on short windows, wav2vec2 CTC alignment of the line (`facebook/wav2vec2-large-960h-lv60-self`, Apache-2.0, 1.26 GB ONNX, sha256-checked download, CPU), energy edges. Timing rungs `pinned` / `bracketed` / `steady` / `line` (fail safe: "could not pin down the word; muting the line"); padding 0.20 / 0.20 chosen from the truth set.
 - **Truth set** `tests/fixtures/truth_words.json` (49 D&W + 25 DP words, each interval mute-tested with Whisper).
@@ -227,7 +228,7 @@ Numbers in `docs/multipass-report.md` ("Close pass").
 - Checks: `tests/test_static_ui.py` (count = rows for every chip on a synthetic review, tiers only for Language, no "unconfirmed" text, no full-screen viewer) and `scripts/review_ui_check.js` (Playwright, 390x844 and 1440x900, on a real review).
 
 ### 5. README screenshots (done)
-- `assets/screenshots/`, taken from the app on a public-domain film (*Night of the Living Dead*, 1968) and two Blender open films.
+- `docs/images/`, taken from the app on a public-domain film (*Night of the Living Dead*, 1968) and two Blender open films.
 
 ## Detection work (done)
 - **Nudity confirmation.** Each NudeNet hit is re-sampled at 12 fps around it and counts only if the same class appears in at least 5 consecutive dense frames with a consistent box (2 missed frames tolerated). Failures stay in the review as unconfirmed `keep` segments. Per-class thresholds (default `MALE_GENITALIA_EXPOSED=0.55`), blur boxes grown by 25 %, letterbox bars cropped before inference. Tests: `tests/test_nudity_confirm.py`.
@@ -318,5 +319,5 @@ The owner stopped nudity work here to finish the language pass first; the film b
 - Bridge-card summaries are drafts from a 4B model; names and details can be wrong.
 - Blur and cut outputs are re-encoded, so they're larger and slower than mute-only.
 - On surround tracks a mute silences the dialogue channel by default (every channel for shouted words and words the other channels carry); `--mute-mode all` silences everything. Stereo tracks are always muted fully.
-- Without the close pass (`--no-close-pass`, or words only Whisper heard and the close pass could not confirm), word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate. With the old 0.12 s end padding about 40% of mutes left a listed word recognisable by Whisper; with 0.4 s a verification pass still finds a few (see `docs/multipass-report.md`), which is what Check mutes and `--verify-fix` are for.
+- Without the close pass (`--no-close-pass`, or words only Whisper heard and the close pass could not confirm), word timing from whisper.cpp word segments is only 0.1 to 0.5 s accurate. With the old 0.12 s end padding about 40% of mutes left a listed word recognisable by Whisper; with 0.4 s a verification pass still finds a few (see `docs/reference/multipass-report.md`), which is what Check mutes and `--verify-fix` are for.
 - The mute check uses the same speech model as the analysis, so it cannot find a word that model cannot recognise, and it cannot tell whether a person could still understand a half-muted word.

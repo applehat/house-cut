@@ -1,0 +1,87 @@
+# Settings and variables
+
+Most things are set on the **Settings** tab and saved in the config folder (`/config` in Docker). Environment
+variables cover the rest. All of them are optional.
+
+## Which one wins
+
+- **Clean copies** (where they go, picture, sound, cut scenes): what you save in Settings wins over the variable. The command line only reads the variables.
+- **Plex and the language model**: the variables win over what is saved in Settings.
+
+## Folders and output
+
+| Variable | What it does |
+| --- | --- |
+| `CLEANFILTER_LIBRARIES` | Folders with films, separated by commas |
+| `CLEANFILTER_CONFIG` | Config folder (`/config` in Docker) |
+| `CLEANFILTER_CLEAN_LIBRARY` | Starting value for the clean library folder |
+| `CLEANFILTER_OUTPUT_MODE` | Starting value: `same-folder`, `clean-library`, or `separate-dir` |
+| `CLEANFILTER_OUTPUT_DIR` | Folder for `separate-dir` |
+| `CLEANFILTER_EDITION` | Edition name for copies next to the original (`Clean`) |
+| `CLEANFILTER_REVIEW_DIR` | Keep review files here instead of next to the films |
+| `CLEANFILTER_WORK_DIR` | Folder for detector output. Set `CLEANFILTER_REVIEW_DIR` too, or the web page will not find new reviews |
+| `CLEANFILTER_MODELS_DIR` | Folder for downloaded models |
+| `CLEANFILTER_PORT` | Port of the web page (`8787`) |
+
+## Rendering
+
+| Variable | What it does |
+| --- | --- |
+| `CLEANFILTER_PICTURE` | `1080p-sdr` (default), `4k-sdr`, `4k-hdr`, `original` |
+| `CLEANFILTER_SOUND` | `both` (default), `stereo`, `5.1`, `original` |
+| `CLEANFILTER_CUTS` | `blank` (default) or `splice` |
+| `CLEANFILTER_GPU_CONVERT` | `0` converts the picture on the CPU |
+| `CLEANFILTER_VAAPI_DEVICE` | Device for Intel or AMD encoding |
+| `CLEANFILTER_LOUD_DB` | Level above which a shouted word silences every channel (`-21`; `0` turns it off) |
+| `CLEANFILTER_DUCK_DB` | Also lower the other channels by this many dB during a mute (`0`) |
+| `CLEANFILTER_CARD_FONT` | TrueType font for on-screen cards |
+
+## Language and subtitles
+
+| Variable | What it does |
+| --- | --- |
+| `CLEANFILTER_WHISPER_MODEL`, `CLEANFILTER_WHISPER_BACKEND` | See [Transcription engines](transcription.md) |
+| `CLEANFILTER_WHISPERCPP_BIN` | Path of `whisper-cli` |
+| `CLEANFILTER_PROFANITY_MODE` | `full` (default) or `guided` |
+| `CLEANFILTER_CLOSE_PASS` | `0` turns off precise word timing |
+| `CLEANFILTER_ALIGN_MODEL` | Local copy of the word-timing model |
+| `CLEANFILTER_SUBTITLE_STYLE` | `stars` (default), `clean`, `playful`, `remove` |
+| `CLEANFILTER_SUBSTITUTIONS` | Path of the replacement-word list |
+
+## Crude lines and card text
+
+| Variable | What it does |
+| --- | --- |
+| `CLEANFILTER_LLM_KEY`, `CLEANFILTER_LLM_URL`, `CLEANFILTER_LLM_MODEL` | The [language model](../how-it-works/crude-lines.md). A key alone means DeepSeek |
+| `CLEANFILTER_CRUDE_PROMPT`, `CLEANFILTER_CRUDE_TERMS` | Paths of the instructions and the term list |
+| `CLEANFILTER_CRUDE_DOWNLOAD` | `0` never downloads the local crude-line model |
+| `CLEANFILTER_SUMMARY_MODEL` | `qwen3-4b` (default), `phi4-mini`, `qwen2.5-1.5b` |
+| `CLEANFILTER_SUMMARY_DOWNLOAD` | `0` never downloads the card-text model |
+
+## Picture detection and hardware
+
+| Variable | What it does |
+| --- | --- |
+| `CLEANFILTER_NUDITY_MODEL` | `auto` (default), `320n`, `640m` |
+| `CLEANFILTER_NUDENET_640M`, `CLEANFILTER_NUDENET_DOWNLOAD` | Path of the larger model; `0` never downloads it |
+| `CLEANFILTER_HWDECODE` | `auto` (default), `cuda`, `cpu` |
+| `CLEANFILTER_DEVICE` | `auto` (default), `cuda`, `cpu` |
+| `CLEANFILTER_THREADS` | CPU threads |
+
+## Plex and automation
+
+| Variable | What it does |
+| --- | --- |
+| `PLEX_URL`, `PLEX_TOKEN` | Connect [Plex](../guide/plex.md) without signing in |
+| `CLEANFILTER_AUTO_INTERVAL` | Seconds between checks for new files (`120`) |
+
+## Files you can edit
+
+These are in the config folder:
+
+| File | What it holds |
+| --- | --- |
+| `profanity.txt` | The word list, by strength |
+| `subtitle-substitutions.txt` | Replacement words for subtitles |
+| `crude-prompt.txt`, `crude-terms.txt` | What counts as a crude line |
+| `scene-prompts.txt` | What counts as a sex scene |

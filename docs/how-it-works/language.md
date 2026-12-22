@@ -1,0 +1,119 @@
+# Language and muting
+
+When the film has a full subtitle track, the subtitles are the main record of what is said
+(SDH / hearing-impaired tracks are preferred: they are the most complete), and Whisper is the second source.
+Every listed word in the subtitles gets a mute unless you set it to keep; listed words Whisper hears that the
+subtitles do not have are added too. Wordlist: `config/profanity.txt`, tiered `[tier:strong]`, `moderate`,
+`mild` (opt-in), `blasphemy` (phrases like "oh my god", "for god's sake", and bare "jesus" and "christ":
+remove those two for religious films). Bare "God" and "Lord" are not listed. `word*` is a prefix wildcard.
+
+## How each word is timed
+
+Subtitles say *what* is said but are timed to the sentence, and a long transcription of a whole film
+drifts by up to a few seconds around shouting and music. So each word is timed by a **close pass** over
+the few seconds around it, decoded sample-accurately once from the start of the film (main audio track,
+full mix and the centre channel): Whisper on short windows ("was the word said here"), forced alignment of
+the line's text with a wav2vec2 model ("exactly where are its letters"), and the sound's energy (where
+the word dies away). Each mute says how it was timed (`timing` in the review, shown in the segment panel):
+
+| Timing | When | Mute |
+| --- | --- | --- |
+| `pinned` | the aligner places the word confidently and a Whisper window heard it there | the word, edges refined on the sound, plus 0.2 s each side |
+| `bracketed` | the word sits between two neighbouring words the aligner is sure of | everything between those words, plus 0.1 s |
+| `steady` | the aligner puts the word in the same spot (within 60 ms) however the window around its line is cut, on both channels | that spot plus 0.25 s each side |
+| `line` | none of the above | the whole line with a 0.5 s margin, joined with every place any method put the word, marked "could not pin down the word; muting the line" |
+| `approximate` / `unconfirmed` | a word only Whisper heard (no subtitle) | around where Whisper heard it |
+
+The padding was chosen from a hand-checked truth set (see the [measurements](../reference/multipass-report.md)).
+Every subtitle word ends up covered by a mute; the analysis records a per-word reconciliation and the number of
+subtitle words left without a mute (`close_pass.reconcile.unmuted`, always empty).
+
+## Runs of cursing
+
+Three or more listed words with gaps of 2 s or less, or a line with two or more listed
+words whose mutes cover at least half of it, become one *run* segment over the line(s): it quotes the line,
+is muted or kept as a whole, and the review panel's **Split into words** turns it back into one segment
+per word. Mutes of 1.5 s or longer (runs and line mutes) are written to a forced subtitle track (see
+[Subtitles](subtitles.md)) so a viewer still knows what was said.
+
+## Full and guided mode
+
+`--mode full` (default) also transcribes the whole film with Whisper, which finds listed words
+the subtitles leave out; `--mode guided` only listens around the subtitle lines with listed words (faster;
+see the [measurements](../reference/multipass-report.md) for what it misses). A film without subtitles always uses the full transcription, and its
+words get the same close-pass timing (aligned against what Whisper heard). `--no-close-pass` (or
+`CLEANFILTER_CLOSE_PASS=0`) goes back to the previous behaviour: Whisper word times with 0.08 s / 0.40 s
+padding (`--pad-before`, `--pad-after`), subtitles as a cross-check. `CLEANFILTER_PROFANITY_MODE` sets the
+default mode. `--source subs` is still the fast subtitle-only pass (word times estimated inside each cue).
+
+The aligner model is [`facebook/wav2vec2-large-960h-lv60-self`](https://huggingface.co/facebook/wav2vec2-large-960h-lv60-self)
+(Apache-2.0), an ONNX export of 1.26 GB downloaded into the models folder on first use and checked against a
+sha256; `CLEANFILTER_ALIGN_MODEL` points to a local copy instead. It runs on the CPU (onnxruntime) and
+needs about 2.5 GB of memory while aligning.
+
+## Second pass on the dialogue channel
+
+On a surround soundtrack the speech is in
+the front-centre channel and most of the music and effects are not, so a second transcription of the
+centre channel alone hears words the full mix hides. `analyze --thorough` (the *Thorough dialogue
+pass* selector in the Analyze dialog and in the Auto settings) runs it after the normal pass and adds
+every listed word the normal pass did not find within a second. It is **on automatically when the
+transcription runs on a GPU** (about 2 minutes extra for a 2-hour film on an RTX 3070 Ti) and off on the CPU, where
+it would double the time; `--thorough` / `--no-thorough` (or *On* / *Off* in the dialogs) override that.
+Stereo and mono soundtracks have no centre channel and skip the pass with a log line. Each profanity
+segment records where it was found (`source`: `whisper`, `centre`, `subtitles`, or `verify` for a word
+added by the mute check); the review panel shows it. Not used: vocal separation (Demucs), see the
+ROADMAP.
+
+## Checking the mutes
+
+`cleanfilter verify` builds the audio of the clean edition without the video
+(the same mute filters the renderer uses; cut ranges are silenced so times stay the original ones),
+transcribes it with Whisper, and lists every listed word it can still recognise, with its time and the
+segment it belongs to (a *leak*: the mute does not cover the word) or *no segment* (a *miss*: the word was
+never listed). Words in segments you set to **keep** are not reported. The result is stored next to the
+review (`<name>.cleanfilter.verify.json`). In the review screen, **Check mutes** runs it as a job on the
+saved review and lists the findings: each time jumps to that moment, **Widen** extends the mute over the word
+and **Add mute** creates a segment for a miss (marked `source: check`). With `--fix` the command does that
+itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are marked `source: verify`. After a
+render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
+pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
+*Repair mutes first* (`--verify-fix`; ticked by default in the Render dialog) fixes the review before encoding:
+it decodes each audio track once, listens to the whole muted film, widens or adds mutes for every listed word
+still recognisable, then listens again around what it changed, up to three rounds (about 10 minutes on a
+two-hour film with two English tracks on an RTX 3070 Ti; measured once).
+The check re-creates the clean audio with the render's filters rather than decoding the finished file, and with several
+kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
+understood by a person, and it is only as good as the wordlist.
+
+## Muting on surround tracks
+
+By default a mute on a surround track silences **the centre (dialogue) channel
+always, and the other channels only where they carry the word too**, so the music and effects of the scene play
+on instead of a hole in the sound. A **shouted word** (the dialogue channel peaks at -21 dBFS or
+more over its loudest 0.3 s; `CLEANFILTER_LOUD_DB`, 0 switches the rule off) silences every channel: its echo
+in the other channels stays audible. (`CLEANFILTER_DUCK_DB` can also turn the other channels down by
+that many dB during every dialogue-channel mute; off by default, it sounded abrupt.) In the review, each muted segment has
+*Silence during this mute*: **Automatic** (the rules above), **Dialogue only** or **Everything**
+(`mute_all` false / true on the segment); tapping a choice replays the segment so you can compare them.
+`--mute-mode all`, or *Muting on surround tracks* in the review screen (stored per film) or the Render dialog,
+silences every channel instead. The other channels are silenced
+over a mute when their level relative to the centre is above -12 dB (`--centre-threshold`), when a transcription of
+just those channels hears a listed word there, or when the segment is marked *mute everything* (the mute check
+does that when a word stays audible). Stereo and mono tracks, and surround layouts without a centre channel, are
+always muted fully, and so are the stereo downmix tracks in the same file.
+
+## Which audio track is used
+
+A film can carry several soundtracks: a dub listed first, commentary, a stereo
+downmix. The analysis and the previews use the film's *main* track: commentary and audio-description tracks
+are skipped, then the track in the analysed language with the most channels, a lossless codec and the
+higher bit rate wins. A track's language is its tag; when the tag is missing and the file has several tracks,
+Whisper's language detection listens to up to seven 30-second samples of that track (it stops after two
+agree) and the result is cached in `audio-languages.json` in the config folder, so it happens once per
+file. A Deadpool & Wolverine remux lists an untagged Russian dub first (heard as Russian in 5 of 7 samples),
+an English TrueHD 7.1 second and an English AC3 5.1 third; the TrueHD track is the main one. The render keeps the main
+track first and flagged default, and the other tracks only when they are in the same language *and* line up
+with the main track within 0.05 s (cross-correlation), so a differently-cut version of the dialogue is not kept
+by mistake. Other-language tracks are dropped (the log says which and why); `--keep-other-audio` (the Render
+dialog's option) keeps them. Every kept track is muted, gets its language tag, and the mute check listens to each of them.

@@ -37,3 +37,6 @@ config/llm.json*
 config/output.json
 config/llm-usage.jsonl
 config/plex-connection.json*
+
+# built documentation
+/site/

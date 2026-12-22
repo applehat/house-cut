@@ -50,7 +50,7 @@ from .wordlist import WordList, normalize
 
 SR = 16000
 
-# ---- tunables (chosen from the truth set, see docs/multipass-report.md "Close pass")
+# ---- tunables (chosen from the truth set, see docs/reference/multipass-report.md "Close pass")
 CTC_OK = 0.50          # aligner score (mean per-letter probability) to trust an alignment with Whisper's support
 ANCHOR = 0.70          # a neighbouring word aligned at least this well bounds the listed word
 MAX_ANCHOR_GAP = 1.5   # ... when it is at most this far from it (s)
