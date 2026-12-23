@@ -14,13 +14,12 @@ stacks with the player pinned at the top, and dialogs open as bottom sheets.
 
 The review is a list you skim: accept what is suggested and spot-check. Each row shows
 the time, the word or line, **what the clean subtitles will read** for it (the replacement word, the
-whole cleaned line for a line mute, `[...]` or your own text for a crude line), the language model's
-**suggested subtitle** with a *Use* button, and the switch: **Mute all** (every speaker goes silent),
+whole cleaned line for a line mute, and for a crude line the line with `[...]` for the crude words, or your own
+text), and the switch: **Mute all** (every speaker goes silent),
 **Mute dialogue** (only the speech; music and effects play on) or **Keep**. The lit button is what will happen,
 and the line above it says why ("Everything goes silent: shouted"). Switching between the two mutes plays the line so
 you can hear the difference. See [Muting on surround tracks](../how-it-works/language.md#muting-on-surround-tracks);
-a film without a dialogue channel (stereo) shows just *Mute* and *Keep*. *Use all N suggested subtitles*
-above the list applies every suggestion at once. Tap a row to play it; on a phone its details (custom
+a film without a dialogue channel (stereo) shows just *Mute* and *Keep*. Tap a row to play it; on a phone its details (custom
 subtitle text, start and end) open under the row and a second tap
 closes them. There is no one-by-one review queue.
 
