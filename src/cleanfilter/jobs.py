@@ -222,7 +222,12 @@ class JobQueue:
                     job.verify = json.loads(line[len("[verify-result] "):])
                 except ValueError:
                     pass
+                if isinstance(job.verify, dict) and job.verify.get("error"):
+                    job.warning = "The mute check could not run, so some muted words may still be heard: " + job.verify["error"]
                 return
+            if line.startswith("[centre] channel-group transcription skipped"):
+                job.warning = job.warning or ("The other speakers could not be checked for muted words, so some may "
+                                              "still be heard there.")
             if line.startswith("[verify]") or (job.kind == "verify" and line.startswith("[centre]")):
                 rest = line.split("] ", 1)[-1]
                 job.stage = ("checking mutes: " + rest)[:90]

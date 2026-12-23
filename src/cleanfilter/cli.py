@@ -47,9 +47,6 @@ def config_dir() -> Path:
 def wordlist_path(arg: str | None) -> str:
     if arg:
         return arg
-    p = config_dir() / "profanity.txt"
-    if p.exists():
-        return str(p)
     from .wordlist import default_wordlist_path
     return str(default_wordlist_path())
 
@@ -445,7 +442,8 @@ def _run_verify(video: Path, review_json: str, a, fix: bool) -> dict | None:
         res = verify.run(video, review_json, fix=fix, rounds=a.verify_rounds, mute_mode=getattr(a, "mute_mode", None),
                          stream=getattr(a, "audio_stream", None), model=getattr(a, "model", None),
                          device=getattr(a, "device", "auto"), backend=getattr(a, "backend", None),
-                         threshold_db=getattr(a, "centre_threshold", -12.0))
+                         threshold_db=getattr(a, "centre_threshold", -12.0),
+                         wordlist=wordlist_path(getattr(a, "wordlist", None)))
     except (Exception, SystemExit) as e:  # noqa: BLE001
         print(f"[verify] could not run: {e}", file=sys.stderr, flush=True)
         print("[verify-result] " + json.dumps({"error": str(e)}), file=sys.stderr, flush=True)

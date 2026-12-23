@@ -20,6 +20,11 @@ def default_wordlist_path() -> Path:
     env = os.environ.get("CLEANFILTER_WORDLIST")
     if env:
         return Path(env)
+    # the owner's list in the config folder first; the Docker image has no /app/config, only the defaults
+    from .cli import config_dir
+    for d in (config_dir(), project_root() / "config", project_root() / "config-defaults"):
+        if (d / "profanity.txt").is_file():
+            return d / "profanity.txt"
     return project_root() / "config" / "profanity.txt"
 
 

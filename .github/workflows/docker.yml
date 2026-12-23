@@ -127,3 +127,6 @@ jobs:
           # Run through the image entrypoint, which sets PYTHONPATH=/app/src (plain
           # `python3 -m cleanfilter` bypassing the entrypoint cannot find the package).
           docker run --rm "$IMG" info
+          # the image has no /app/config: every part of the app must still find the word list
+          docker run --rm --entrypoint sh "$IMG" -c \
+            'PYTHONPATH=/app/src python3 -c "from cleanfilter.wordlist import WordList; assert WordList.load().entries; print(\"OK: word list found\")"'
