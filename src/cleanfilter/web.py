@@ -19,7 +19,7 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from . import __version__, autoanalyze, devices, encoders, llm, media, muteplan, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, verify as verify_mod
+from . import __version__, autoanalyze, devices, encoders, llm, media, muteplan, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, subclock, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
 from . import render as render_mod
@@ -807,6 +807,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             return (not src.get("forced"), media.lang_code(src.get("language")) == lang,
                     media.lang_code(src.get("language")) in (None, lang), len(src["cues"]))
         best = max(sources, key=rank)
+        best = dict(best, cues=subclock.shift_cues(best["cues"], (doc or {}).get("transcript"))[0])
         segs = [s.model_dump() for s in body.segments] if body and body.segments is not None \
             else ((doc or {}).get("segments") or [])
         tiers = (((doc or {}).get("analysis") or {}).get("tiers") or DEFAULT_TIERS)
@@ -890,7 +891,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         except (OSError, SystemExit):
             wl = None
         out, _sk = subs_mod.process_sources(video, [], wl, True, segments=(doc or {}).get("segments", []),
-                                            style=st, sources=(srcs, skipped))
+                                            style=st, sources=(srcs, skipped),
+                                            transcript=(doc or {}).get("transcript"))
         full = [x for x in out if not x.get("forced")]
         forced = [x for x in out if x.get("generated")]
         main = full[0] if full else None

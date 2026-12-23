@@ -372,9 +372,11 @@ class Cleaner:
         for c in cues:
             by_key.setdefault(line_key(c["text"]), []).append(c)
         for s, key, at in want:
-            near = [c for c in by_key.get(key, []) if abs(float(c["start"]) - float(at)) <= LINE_TOLERANCE]
+            # the line's place in the subtitle file it was read from; a moved cue still knows its own
+            away = lambda c: abs(float(c.get("file_start", c["start"])) - float(at))  # noqa: E731
+            near = [c for c in by_key.get(key, []) if away(c) <= LINE_TOLERANCE]
             if key and near:
-                c = min(near, key=lambda c: abs(float(c["start"]) - float(at)))
+                c = min(near, key=away)
                 self._line_cues[(float(c["start"]), float(c["end"]), key)] = s
                 self._line_found.add(id(s))
 
@@ -468,6 +470,24 @@ class Cleaner:
                 return a, b, match_case(src, rep)
         return a, b, STAR_MASK
 
+    def _line_text(self, text: str, seg: dict) -> str:
+        """A muted crude line without text of the reviewer's own. The clean and playful styles write what
+        the viewer cannot hear: the language model's rewrite of the line. Otherwise [...] stands for what
+        is muted: the crude words when only those are, else the line."""
+        crude = seg.get("crude") if isinstance(seg.get("crude"), dict) else {}
+        listed = lambda t: bool(wordlist_hits(tokenize(t, 0.0, 1.0), self.wl))  # noqa: E731
+        if self.style in ("clean", "playful") and crude.get("clean") and not listed(crude["clean"]):
+            return str(crude["clean"])
+        if crude.get("muted") == "words":
+            from .crude import phrase_span
+            toks = tokenize(text, 0.0, 1.0)
+            at = phrase_span([t.raw for t in toks], crude.get("words") or "")
+            if at:
+                new = text[:toks[at[0]].a] + SENTENCE_MASK + text[toks[at[1] - 1].b:]
+                if not listed(new):
+                    return new
+        return SENTENCE_MASK
+
     def clean_cue(self, cue: dict, stats: dict) -> dict | None:
         """Return the cleaned cue (same timing) or None if nothing is left of it."""
         text = cue["text"]
@@ -475,7 +495,9 @@ class Cleaner:
         if sent is not None:
             stats["sentences_replaced"] += 1
             rep = sent.get("subtitle_text")
-            new = SENTENCE_MASK if rep is None else str(rep)
+            if rep is None:
+                rep = self._line_text(text, sent)
+            new = str(rep)
             if not new.strip():
                 stats["cues_removed"] += 1
                 return None

@@ -6,6 +6,14 @@ dropped, cues partly overlapping a cut are clipped, the rest are shifted earlier
 the cut time before them (minus the time of any bridge cards before them). Cleaning
 happens on the original timeline, before this shift, so it matches the review's segment times.
 
+## Subtitle files that drift
+
+A subtitle file made for another release can start late or run at another speed: 24 fps times on a 23.976 fps film
+are 8 seconds off by the end of two hours. Each track is therefore compared with what Whisper heard and
+moved onto the film's clock, by a steady shift and speed, or part by part for another cut of the film. The
+render log says how far it was moved. A file that fits is left alone, and so is one that shares too little text with
+the film to tell (up to 20 seconds off can be measured).
+
 The clean edition is **one MKV**: the main audio (the default audio track; other audio tracks are kept and
 not default), the full clean subtitle track (tagged with its language, titled "Clean", not default, so
 subtitles stay off unless chosen), and, when any mute is 1.5 s or longer, a **forced track** "English (muted
@@ -40,7 +48,8 @@ Subtitle text follows your review, so what you read matches what you hear:
   subtitle cross-check did not add, or a segment you deleted) is still hidden. This is the
   safe default; add a segment and set it to keep if you want the word shown.
 * A manual mute segment hides the subtitle words spoken inside it.
-* A muted **crude sentence** replaces the whole subtitle line with `[...]`.
+* A muted **crude line** shows the suggested rewrite of the line in the `clean` and `playful` styles, and `[...]` for the
+  muted words in the others (see [Crude lines](crude-lines.md)).
 
 ## How a muted word looks
 

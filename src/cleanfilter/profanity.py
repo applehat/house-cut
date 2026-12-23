@@ -164,8 +164,16 @@ def estimate_sub_offsets(cues: list[tuple[float, float, str]], words: list[Word]
     (4+ letters) of every cue, the offsets to the same word heard by Whisper within +-`search` s vote
     in a histogram per `window`-second block; the peak (smoothed over 0.5 s) is the block's offset.
     Blocks with too few votes are interpolated from their neighbours (else 0).
-    Returns a function t -> offset in seconds (add it to a cue time)."""
+    Returns a function t -> offset in seconds (add it to a cue time).
+
+    Whole phrases are tried first (subclock): they follow a clock up to 20 s off, where the single words
+    below stop at `search` (a file 8 s off at the end was read as 5.75 s)."""
     import bisect
+    from . import subclock
+    clock = subclock.measure(cues, [(w.start, w.text) for w in words])
+    if clock is not None:
+        last = max(c[0] for c in cues)
+        return offsets_from({k: round(clock((k + 0.5) * window), 2) for k in range(int(last // window) + 1)}, window)
     heard: dict[str, list[float]] = {}
     for w in words:
         if len(w.text) >= 4:

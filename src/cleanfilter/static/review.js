@@ -118,6 +118,18 @@ function rvSubStyle() {
   const st = currentReview && currentReview.subtitles && currentReview.subtitles.style;
   return st || (typeof sysInfo !== "undefined" && sysInfo && sysInfo.subtitle_style_default) || "stars";
 }
+// What a muted crude line without text of the reviewer's own reads as (subclean.Cleaner._line_text): the
+// clean and playful styles write the suggested line, the others [...] for what is muted.
+function rvAutoSuggested(s) {
+  const st = rvSubStyle();
+  return !!(s.crude && s.crude.clean) && (st === "clean" || st === "playful");
+}
+function rvCrudeSub(s) {
+  if (rvAutoSuggested(s)) return s.crude.clean;
+  const line = s.crude && s.crude.line, words = s.crude && s.crude.words;
+  if (s.crude && s.crude.muted === "words" && line && words && line.split(words).length === 2) return line.replace(words, function() { return RV_SENTENCE_MASK; });
+  return RV_SENTENCE_MASK;
+}
 const RV_SNAP = 0.05;
 const RV_ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
 const RV_ICON_PAUSE = '<svg viewBox="0 0 24 24"><path d="M6 4h4.5v16H6zM13.5 4H18v16h-4.5z"/></svg>';
@@ -924,9 +936,9 @@ function rvRowSubHtml(s) {
   if (!crude && !lang) return "";
   let txt;
   if (s.subtitle_text != null) txt = s.subtitle_text === "" ? "(removed)" : s.subtitle_text;
-  else if (crude) txt = RV_SENTENCE_MASK;
+  else if (crude) txt = rvCrudeSub(s);
   else txt = "\u2026";
-  const sugg = crude && s.crude && s.crude.clean != null && s.subtitle_text !== s.crude.clean;
+  const sugg = crude && s.crude && s.crude.clean != null && s.subtitle_text !== s.crude.clean && !(s.subtitle_text == null && rvAutoSuggested(s));
   return '<div class="rv-rsub"><span class="rv-rsub-k">Subtitle:</span> <b class="rv-subprev" data-id="' + esc(s.id || "") + '">' + esc(txt) + "</b></div>" +
     (sugg ? '<div class="rv-rsugg"><span class="rv-rsub-k">Suggested:</span> <span class="rv-rsugg-t">' + esc(s.crude.clean === "" ? "(remove the line)" : s.crude.clean) +
       '</span> <button class="sm" data-act="sugg">Use</button></div>' : "");
@@ -1019,7 +1031,7 @@ function rvRenderList() {
 function rvSuggAllButton() {
   const b = rvEl("rvSuggAll");
   if (!b) return;
-  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute"; }).length;
+  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute" && !rvAutoSuggested(x); }).length;
   b.style.display = n ? "" : "none";
   b.textContent = "Use all " + n + " suggested subtitles";
 }
@@ -1330,7 +1342,7 @@ function rvSubNoteHtml(s, editable) {
   if (!rvIsLanguage(s) && !(manual && s.action === "mute")) return "";
   const custom = s.subtitle_text != null;
   const crude = s.category === RV_CRUDE;
-  const auto = crude ? RV_SENTENCE_MASK : manual ? "words spoken here" : "";
+  const auto = crude ? rvCrudeSub(s) : manual ? "words spoken here" : "";
   let html = '<div class="rv-subnote">Subtitle when muted: <b class="rv-subprev" data-id="' + esc(s.id || "") + '">' +
     esc(custom ? (s.subtitle_text === "" ? "(removed)" : s.subtitle_text) : auto) + "</b>" +
     (crude ? " (whole line)" : custom ? " (custom)" : ' <span class="rv-substy">' + esc(RV_SUB_STYLES[rvSubStyle()] || "") + "</span>") + "</div>";
@@ -1365,8 +1377,8 @@ async function rvFillSubPreview(s) {
 // The language model's rewrite of a crude line ("" = drop the line), offered next to the subtitle text.
 function rvSuggestionHtml(s) {
   const c = s.crude && s.crude.clean;
-  if (c == null || s.subtitle_text === c) return "";
-  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute"; }).length;
+  if (c == null || s.subtitle_text === c || (s.subtitle_text == null && rvAutoSuggested(s))) return "";
+  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute" && !rvAutoSuggested(x); }).length;
   return '<div class="rv-subnote">Suggested subtitle: <b>' + esc(c === "" ? "(remove the line)" : c) + "</b> " +
     '<button class="sm" data-p="subsugg">Use</button>' +
     (n > 1 ? ' <button class="sm" data-p="subsuggall" title="Use the suggested subtitle for every muted crude line that has one and no text of your own">Use all ' + n + "</button>" : "") + "</div>";
@@ -1375,7 +1387,7 @@ function rvSuggestionHtml(s) {
 function rvUseAllSuggestions() {
   let n = 0;
   for (const x of rvSegs()) {
-    if (x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute") { x.subtitle_text = x.crude.clean; n++; }
+    if (x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute" && !rvAutoSuggested(x)) { x.subtitle_text = x.crude.clean; n++; }
   }
   if (!n) return;
   rvMarkDirty();

@@ -40,9 +40,9 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
    that the dialogue-channel words are saved.
 6. **Plex scan scope.** After a render every library is refreshed; refresh only the section that holds the
    output, and re-analyse the item when a file is replaced (Plex kept the old track list until asked).
-7. **Subtitle clock in the output.** The source subtitle file of the first film drifts up to 5.7 s against
-   the audio. The detection corrects for it; whether the written tracks do is unchecked. Also unchecked:
-   that Plex shows the forced track by default.
+7. **Subtitle clock in the output**: done (Dec 23, `subclock.py`). The first film's file was 0.5 s off at the start and
+   8.2 s at the end; the written tracks were not corrected, and the muted-lines track had the right line for
+   78 of 200 long mutes. Still unchecked: that Plex shows the forced track by default.
 8. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
    route (its tone-mapping looked far too dark in a test); the Docker image has not run the route.
 9. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure

@@ -1,8 +1,21 @@
 # Crude lines
 
 Innuendo, crude jokes and slurs often contain no swear word. *Detect crude lines* (on by default; also in
-auto-analysis) mutes such a line as a whole and shows `[...]` in the clean subtitles. Doubtful lines are added
-as review-only *keep* suggestions. The review screen says why each line was flagged.
+auto-analysis) mutes the crude words of such a line, or the whole line when they cannot be placed for certain.
+Doubtful lines are added as review-only *keep* suggestions. The review screen says why each line was flagged and
+when only some words are muted.
+
+## Words or the whole line
+
+The language model quotes the words that make a line unsuitable, and those are looked for in the film's sound.
+Only they are muted when they were clearly heard, or when the words on both sides of them were. Otherwise the whole
+line is muted: too much rather than a miss. `CLEANFILTER_CRUDE_MUTE=line` always mutes the whole line.
+
+The *Clean words* and *Playful words* subtitle styles show the model's rewrite of the line, so a muted joke can still be
+followed. The other styles show `[...]` for what is muted.
+
+A review made before this can be updated without asking the language model again:
+`cleanfilter narrow-crude FILM` (it then needs approval, and a new render).
 
 ## With a language model (recommended)
 

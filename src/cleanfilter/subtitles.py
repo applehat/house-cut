@@ -13,7 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import media
+from . import media, subclock
 from .profanity import TEXT_SUB_CODECS, _ts
 from .wordlist import WordList, normalize
 
@@ -224,8 +224,8 @@ def retime_cues(cues: list[dict], cuts: list[dict], min_dur: float = 0.3) -> tup
 
 def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bool = True,
                     segments: list[dict] | None = None, style: str = "stars",
-                    subs_map=None, sources: tuple | None = None, forced: bool = True
-                    ) -> tuple[list[dict], list[dict]]:
+                    subs_map=None, sources: tuple | None = None, forced: bool = True,
+                    transcript: list[dict] | None = None) -> tuple[list[dict], list[dict]]:
     """Collect text subtitle tracks, clean them as the review says (see subclean), then retime.
 
     segments are the review segments (including "keep" ones) on the original timeline; cleaning
@@ -234,6 +234,8 @@ def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bo
     sources: (sources, skipped) from an earlier collect_sources() call, to avoid reading again.
     forced: also add a generated forced track with the cleaned lines that long mutes (runs of
     swearing, whole-line mutes) silence, so the dialogue is still there as text (add_forced_track).
+    transcript: the review's saved transcript; every track is first put on the film's clock with it
+    (subclock), because the segments are timed on the audio and a subtitle file can drift by seconds.
     """
     from .subclean import Cleaner
     sources, skipped = sources if sources and sources[0] is not None else collect_sources(video)
@@ -241,6 +243,8 @@ def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bo
     sources = [s for s in sources if not s.get("generated")]
     for src in sources:
         src.setdefault("raw_cues", src["cues"])
+        if "clock" not in src:
+            src["raw_cues"], src["clock"] = subclock.shift_cues(src["raw_cues"], transcript)
         src["cues"] = src["raw_cues"]
         n_in = len(src["cues"])
         clean_stats: dict = {}
@@ -250,7 +254,8 @@ def process_sources(video: Path, cuts: list[dict], wl: WordList | None, mask: bo
         cues, st = retime_cues(cues, cuts)
         src["cues"] = cues
         src["stats"] = {"input_cues": n_in, **st, "masked_words": clean_stats.get("masked_words", 0),
-                        **{k: v for k, v in clean_stats.items() if k != "masked_words"}}
+                        **{k: v for k, v in clean_stats.items() if k != "masked_words"},
+                        **({"clock": src["clock"]} if src["clock"] else {})}
     if forced and mask:
         add_forced_track(sources, segments, cleaner, cuts)
     return sources, skipped

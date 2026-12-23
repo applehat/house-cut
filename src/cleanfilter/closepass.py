@@ -679,6 +679,9 @@ LINE_OK = 0.45          # mean word score for a line's alignment to be trusted
 LINE_EDGE_OK = 0.30     # a first / last word aligned worse than this does not set the edge alone
 LINE_AGREE = 0.35       # the channels agree on an edge when they are this close (s)
 LINE_PAD = 0.20         # padding around an aligned line (s)
+PHRASE_OK = 0.60        # mean word score for a phrase inside a line to be muted on its own
+PHRASE_PAD = 0.20       # padding around it (s), but not over a confidently aligned neighbouring word
+PHRASE_KEEP = 0.05      # s of padding a neighbouring word can never take away
 LINE_WINDOWS = (1.5, 5.0)  # aligner window margins to try: the second when the first is not confident
 
 
@@ -689,13 +692,72 @@ class LineSpan:
     timing: str              # "aligned", "wide" (channels or edges disagree: union) or "line" (cue span)
     score: float
     words: int = 0
+    phrase: tuple[float, float] | None = None   # the asked-for words of the line, padded, when they are certain
+
+
+def _phrase_between(runs: list[list], i: int, j: int, base: int, n_words: int, audio: FilmAudio
+                    ) -> tuple[float, float] | None:
+    """The aligner learnt on audiobooks and is often unsure of a crude word while certain of the words next to
+    it: then everything between those neighbours is the phrase. At an end of the line there is no neighbour,
+    and the phrase runs to where the sound of the line's last (first) word dies away."""
+    spans = []
+    for res in runs:
+        by = {w.index: w for w in res}
+        line = [w for w in res if base <= w.index < base + n_words]
+        if i not in by or j - 1 not in by or float(np.mean([w.score for w in line])) < LINE_OK:
+            continue
+        prev, nxt = by.get(i - 1) if i > base else None, by.get(j) if j < base + n_words else None
+        if (i > base and (prev is None or prev.score < ANCHOR)) or (j < base + n_words and (nxt is None or nxt.score < ANCHOR)):
+            continue
+        if prev is None and nxt is None:
+            continue
+        a, b = by[i].start, by[j - 1].end
+        ra, rb = _refine(audio, a, b, a - 0.3 if prev is None else prev.end, b + 0.5 if nxt is None else nxt.start)
+        # an unsure first or last word gets the padding of a whole-line mute on its open side
+        spans.append((prev.end if prev is not None else ra - LINE_PAD, nxt.start if nxt is not None else rb + LINE_PAD))
+    if not spans or max(x[0] for x in spans) - min(x[0] for x in spans) > LINE_AGREE or \
+            max(x[1] for x in spans) - min(x[1] for x in spans) > LINE_AGREE:
+        return None
+    a, b = min(x[0] for x in spans) - PHRASE_KEEP, max(x[1] for x in spans) + PHRASE_KEEP
+    return round(max(0.0, a), 3), round(min(audio.duration, b), 3)
+
+
+def _phrase_in(runs: list[list], base: int, at: tuple[int, int], n_words: int, audio: FilmAudio
+               ) -> tuple[float, float] | None:
+    """Where words at[0]..at[1]-1 of a line are, from each channel's alignment of it (`runs`, the line's first
+    word has index `base`). A channel is sure when the phrase scores well and its first and last words were
+    really heard; the sure channels must agree on both ends. With none, the words around it can still bound
+    it (_phrase_between)."""
+    i, j = base + at[0], base + at[1]
+    sure = []
+    for res in runs:
+        ws = [w for w in res if i <= w.index < j]
+        if not ws or ws[0].index != i or ws[-1].index != j - 1:
+            continue
+        sc = float(np.mean([w.score for w in ws]))
+        if sc >= PHRASE_OK and ws[0].score >= LINE_EDGE_OK and ws[-1].score >= LINE_EDGE_OK:
+            before = max((w.end for w in res if w.index < i and w.score >= ANCHOR), default=None)
+            after = min((w.start for w in res if w.index >= j and w.score >= ANCHOR), default=None)
+            sure.append((ws[0].start, ws[-1].end, before, after))
+    if not sure:
+        return _phrase_between(runs, i, j, base, n_words, audio)
+    if max(s[0] for s in sure) - min(s[0] for s in sure) > LINE_AGREE or \
+            max(s[1] for s in sure) - min(s[1] for s in sure) > LINE_AGREE:
+        return None
+    a, b = min(s[0] for s in sure), max(s[1] for s in sure)
+    lo = max([s[2] for s in sure if s[2] is not None and s[2] <= a], default=a - 0.3)
+    hi = min([s[3] for s in sure if s[3] is not None and s[3] >= b], default=b + 0.5)
+    ra, rb = _refine(audio, a, b, max(lo, a - 0.3), min(hi, b + 0.5))
+    return (round(max(0.0, min(a - PHRASE_KEEP, max(ra - PHRASE_PAD, lo))), 3),
+            round(min(audio.duration, max(b + PHRASE_KEEP, min(rb + PHRASE_PAD, hi))), 3))
 
 
 def locate_lines(indices: list[int], cues: list[tuple[float, float, str]], audio: FilmAudio, offsets=None,
-                 log=sys.stderr) -> dict[int, LineSpan]:
+                 log=sys.stderr, phrases: dict[int, tuple[int, int]] | None = None) -> dict[int, LineSpan]:
     """Where whole subtitle lines are spoken: the cue and its neighbours are aligned with the audio on
     each channel, and the line runs from its first to its last word. Never trusts the cue's own time
-    when the aligner is sure; when it is not, mutes everywhere the line could be."""
+    when the aligner is sure; when it is not, mutes everywhere the line could be.
+    phrases: {line: (first, last + 1)} words of a line to place on their own as well (LineSpan.phrase)."""
     out: dict[int, LineSpan] = {}
     for i in indices:
         a, b, body = cues[i]
@@ -703,8 +765,10 @@ def locate_lines(indices: list[int], cues: list[tuple[float, float, str]], audio
         shift = offsets(a) if offsets is not None else 0.0
         ea, eb = a + shift, b + shift
         found: list[tuple[float, float, float, float, float]] = []   # start, end, mean, first, last score
+        runs: list[list] = []
+        base = 0
         for margin in LINE_WINDOWS:
-            found = []
+            found, runs = [], []
             ca, cb = max(0.0, ea - margin), min(audio.duration, eb + margin)
             text: list[str] = []
             base = 0
@@ -723,8 +787,10 @@ def locate_lines(indices: list[int], cues: list[tuple[float, float, str]], audio
             ca = max(0.0, min(ca, cues[j0][0] + shift - 0.5))
             cb = min(audio.duration, max(cb, cues[j1][1] + shift + 0.5))
             for ch in (("fc", "mix") if audio.has_centre else ("mix",)):
-                res = [w for w in _ctc(audio, ca, cb, text, ch, log) if base <= w.index < base + len(words)]
+                whole = _ctc(audio, ca, cb, text, ch, log)
+                res = [w for w in whole if base <= w.index < base + len(words)]
                 if res:
+                    runs.append(whole)
                     found.append((min(w.start for w in res), max(w.end for w in res),
                                   float(np.mean([w.score for w in res])), res[0].score, res[-1].score))
             if found and max(f[2] for f in found) >= LINE_OK:
@@ -749,7 +815,8 @@ def locate_lines(indices: list[int], cues: list[tuple[float, float, str]], audio
             hi, timing = min(eb, hi + 1.0), "wide"
         lo, hi = _refine(audio, lo, hi, lo - 0.3, hi + 0.5)
         out[i] = LineSpan(round(max(0.0, lo - LINE_PAD), 3), round(min(hi + LINE_PAD, audio.duration), 3), timing,
-                          round(best[2], 3), len(words))
+                          round(best[2], 3), len(words),
+                          _phrase_in(runs, base, phrases[i], len(words), audio) if phrases and i in phrases else None)
     return out
 
 

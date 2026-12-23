@@ -475,6 +475,26 @@ def cmd_verify(a) -> int:
     return 0
 
 
+def cmd_narrow(a) -> int:
+    """Mute only the crude words of the crude lines in a finished review (the language model is not asked)."""
+    from . import crude, review
+    video = Path(a.video)
+    rp = Path(a.review) if a.review else review.review_path_for(video, review_dir(a.review_dir))
+    if not rp.exists():
+        raise SystemExit(f"No review file at {rp}")
+    doc = read_json(rp)
+    if doc.get("schema") != review.SCHEMA:
+        raise SystemExit(f"{rp} is not a review file")
+    r = crude.narrow(doc, video)
+    if doc.get("status") == "approved":
+        doc["status"], doc["approved_at"], doc["approved_by"] = "pending_review", None, None
+    out = Path(a.output) if a.output else rp
+    review.save(out, doc)
+    print(f"[crude] {r['narrowed']} of {r['lines']} muted crude lines now mute only their crude words: "
+          f"{r['before_s']:.0f} s of silence became {r['after_s']:.0f} s -> {out} (needs approval)", file=sys.stderr)
+    return 0
+
+
 def cmd_render(a) -> int:
     from . import render as render_mod
     from .render import render
@@ -874,6 +894,14 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--device", choices=["auto", "cpu", "cuda"], default="auto")
     q.add_argument("--review-dir")
     q.set_defaults(func=cmd_verify)
+
+    q = sp.add_parser("narrow-crude", help="mute only the crude words of the crude lines in a finished review, "
+                      "without asking the language model again")
+    q.add_argument("video")
+    q.add_argument("--review", help="review JSON (default: the video's review file)")
+    q.add_argument("--review-dir")
+    q.add_argument("-o", "--output", help="write the changed review here instead of over the review file")
+    q.set_defaults(func=cmd_narrow)
 
     q = sp.add_parser("summarize", help="write bridge-card text for long cuts in a review file (local model)")
     q.add_argument("review", help="review JSON (<video>.cleanfilter.json)")

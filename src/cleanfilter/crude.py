@@ -274,6 +274,38 @@ def only_listed(text: str, wl) -> bool:
     return bool(words)
 
 
+MIN_SAVING = 0.5     # s: muting only the crude words must leave at least this much more of the line to hear
+
+
+def phrase_span(words: list[str], quote: str) -> tuple[int, int] | None:
+    """(first, last + 1) of the quoted words among a line's words, or None when they are not there once,
+    in order, or are the whole line. Part of a word counts as the word ("motherfu" in "motherfu...")."""
+    from .wordlist import normalize
+    line = [normalize(w) for w in words]
+    want = [w for w in (normalize(x) for x in (quote or "").split()) if w]
+    n = len(want)
+    if not n or n >= len(line):
+        return None
+    hits = [i for i in range(len(line) - n + 1) if line[i:i + n] == want]
+    if not hits and n == 1 and len(want[0]) >= 4:
+        hits = [i for i, w in enumerate(line) if want[0] in w]
+    return (hits[0], hits[0] + n) if len(hits) == 1 else None
+
+
+def selective() -> bool:
+    """Mute only the crude words of a line when they can be placed for certain (CLEANFILTER_CRUDE_MUTE=line:
+    always the whole line)."""
+    return os.environ.get("CLEANFILTER_CRUDE_MUTE", "words").strip().lower() != "line"
+
+
+def _choose_span(sp, line: tuple[float, float]) -> tuple[float, float, str]:
+    """(start, end, "words" or "line"): the crude words alone when they are placed and it is worth it."""
+    ph = getattr(sp, "phrase", None)
+    if ph and (line[1] - line[0]) - (ph[1] - ph[0]) >= MIN_SAVING:
+        return max(ph[0], line[0]), min(ph[1], line[1]), "words"
+    return line[0], line[1], "line"
+
+
 def build_segments(lines: list[dict], scores, spans: dict[int, object] | None = None, notes: list[dict] | None = None,
                    duration: float | None = None, mute_threshold: float = MUTE_THRESHOLD,
                    review_threshold: float = REVIEW_THRESHOLD, pad: float = 0.1) -> list[dict]:
@@ -290,21 +322,25 @@ def build_segments(lines: list[dict], scores, spans: dict[int, object] | None = 
         a, b = max(0.0, a), (min(float(duration), b) if duration else b)
         if b <= a:
             continue
+        whole = (a, b)
+        a, b, muted = _choose_span(sp, whole)
         confirmed = sc >= mute_threshold
         quote = ln["text"] if len(ln["text"]) <= 200 else ln["text"][:197] + "..."
         note = {k2: v for k2, v in (notes[k] if notes else {}).items() if v}
         why = note.get("why", "")
+        only = f"; mutes only \"{note.get('words')}\"" if muted == "words" else ""
         segs.append({
             "start": round(a, 3), "end": round(b, 3),
             "action": "mute" if confirmed else "keep",
             "suggested_action": "mute" if confirmed else "keep",
             "category": CATEGORY, "confidence": round(sc, 3),
-            "reason": (f"crude line: \"{quote}\" ({why + '; ' if why else ''}score {sc:.2f}; {ln['source']})"
+            "reason": (f"crude line: \"{quote}\" ({why + '; ' if why else ''}score {sc:.2f}; {ln['source']}{only})"
                        + ("" if confirmed else "; below the mute threshold, review only")),
             "label": quote,
             "confirmed": confirmed,
             "crude": {"score": round(sc, 3), "line": ln["text"], "cue_span": [round(ln["start"], 3), round(ln["end"], 3)],
-                      "source": ln["source"], "timing": sp.timing if sp is not None else "cue", **note,
+                      "source": ln["source"], "timing": sp.timing if sp is not None else "cue", "muted": muted,
+                      "line_span": [round(whole[0], 3), round(whole[1], 3)], **note,
                       **({"align_score": sp.score} if sp is not None else {})},
         })
     segs.sort(key=lambda s: (s["start"], s["end"]))
@@ -326,6 +362,47 @@ def merge_into_review(doc: dict, segs: list[dict], info: dict | None = None) -> 
     if info is not None:
         doc.setdefault("analysis", {})["crude"] = info
     return doc
+
+
+def narrow(doc: dict, video: str | Path | None, audio=None, log=sys.stderr) -> dict:
+    """Time the muted crude lines of a finished review again and mute only their crude words where that is
+    certain. The language model is not asked: the words it quoted are in the review. Lines the reviewer
+    changed (edges, channels, their own mark) keep what they have. Changes `doc`; returns what was done."""
+    segs = [s for s in doc.get("segments", []) if s.get("category") == CATEGORY and s.get("action") == "mute"
+            and (s.get("crude") or {}).get("source") == "subtitles" and not s.get("reviewed")
+            and s.get("mute_all") is None]
+    out = {"lines": len(segs), "narrowed": 0, "before_s": 0.0, "after_s": 0.0}
+    if not segs:
+        return out
+    from .scenes import _subtitle_sources
+    srcs = [x for x in _subtitle_sources(Path(video)) if not x.get("forced")]
+    if not srcs:
+        raise RuntimeError("no text subtitle track")
+    lines = lines_from_cues(max(srcs, key=lambda x: len(x["cues"]))["cues"])
+    index = {(round(ln["start"], 2), line_key(ln["text"])): k for k, ln in enumerate(lines)}
+    where = {}
+    for s in segs:
+        k = index.get((round(float(s["crude"]["cue_span"][0]), 2), line_key(s["crude"]["line"])))
+        if k is not None:
+            where[k] = s
+    words = [{"start": t["start"], "end": t["end"], "word": t["text"]} for t in doc.get("transcript") or []]
+    close = (((doc.get("analysis") or {}).get("profanity") or {}).get("close_pass") or {})
+    spans, _how = _locate(sorted(where), lines, video, audio, close.get("audio_stream"), words, None, log,
+                          {k: s["crude"].get("words") for k, s in where.items()})
+    for k, s in where.items():
+        sp, old = spans.get(k), (float(s["start"]), float(s["end"]))
+        if sp is None:
+            continue
+        a, b, muted = _choose_span(sp, (sp.start, sp.end))
+        out["before_s"] += old[1] - old[0]
+        out["after_s"] += b - a
+        out["narrowed"] += muted == "words"
+        s["start"], s["end"] = round(a, 3), round(b, 3)
+        s["crude"].update(muted=muted, line_span=[sp.start, sp.end], timing=sp.timing, align_score=sp.score)
+        s.pop("mute_auto", None)
+    doc["segments"].sort(key=lambda s: (float(s["start"]), float(s["end"])))
+    out["before_s"], out["after_s"] = round(out["before_s"], 1), round(out["after_s"], 1)
+    return out
 
 
 # ------------------------------------------------------------------ pipeline
@@ -483,7 +560,8 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
     if align and flagged and (audio is not None or video is not None):
         t3 = time.time()
         try:
-            spans, aligned = _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log)
+            spans, aligned = _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log,
+                                     {k: notes[k].get("words") for k in flagged})
         except Exception as e:
             print(f"[crude] WARNING: could not time the lines on the audio ({str(e)[:300]}); using subtitle times",
                   file=log, flush=True)
@@ -506,7 +584,7 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
     return {"segments": segs, "info": info}
 
 
-def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log) -> tuple[dict, str]:
+def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log, quotes=None) -> tuple[dict, str]:
     """closepass.locate_lines for the flagged lines, decoding the audio when it is not given."""
     import tempfile
     from . import closepass, media
@@ -531,7 +609,9 @@ def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, lo
             else:
                 offsets, how = offsets_from(closepass.aligner_offsets(cues, audio, log=log)), "clock from the aligner"
             print(f"[crude] timing {len(flagged)} lines on the audio", file=log, flush=True)
-            return closepass.locate_lines(flagged, cues, audio, offsets, log), how
+            at = {k: phrase_span(closepass._cue_words(cues[k][2]), q) for k, q in (quotes or {}).items() if q} \
+                if selective() else {}
+            return closepass.locate_lines(flagged, cues, audio, offsets, log, {k: v for k, v in at.items() if v}), how
         finally:
             if own is not None:
                 own.close()

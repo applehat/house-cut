@@ -1025,7 +1025,13 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                                                            for b in blanks], key=lambda c: c["start"])
             sources, skipped_subs = subs_mod.process_sources(video, removed, wl, mask_subs,
                                                              segments=sub_segs, style=style, subs_map=smap,
-                                                             sources=(sub_sources, sub_skipped))
+                                                             sources=(sub_sources, sub_skipped),
+                                                             transcript=(doc or {}).get("transcript"))
+            for src in sources:
+                ck = src.get("clock")
+                if ck and ck["moved"]:
+                    print(f"[subtitles] {src['origin']}: moved onto the film's clock ({ck['start_s']:+.2f} s at the "
+                          f"start, {ck['end_s']:+.2f} s at the end)", file=log, flush=True)
             for i, src in enumerate(sources):
                 if not src["cues"]:  # an empty track (e.g. a forced track with nothing left) cannot be muxed
                     skipped_subs.append({"origin": src["origin"], "reason": "no cues left after cuts"})

@@ -245,6 +245,96 @@ def classify(words, doc: dict, wl) -> list[dict]:
     return items
 
 
+class _Samples:
+    """The clean audio as closepass.whisper_windows wants it; `quiet` spans are silenced on top."""
+    has_centre = False
+
+    def __init__(self, samples, quiet=()):
+        self.x, self.quiet, self.duration = samples, list(quiet), len(samples) / RATE
+
+    def window(self, a: float, b: float, channel: str = "mix"):
+        import numpy as np
+        i0 = max(0, int(round(a * RATE)))
+        out = np.asarray(self.x[i0:int(round(b * RATE))], np.float32) / 32768.0
+        for u, v in self.quiet:
+            i, j = int(round(u * RATE)) - i0, int(round(v * RATE)) - i0
+            if j > 0 and i < len(out):
+                out[max(0, i):j] = 0
+        return out
+
+
+CLOSE_MARGINS = (0.6, 1.5)   # s of sound around a mute in its two close windows
+CLOSE_SILENT_DB = -65.0      # loudest 0.1 s inside a mute below this (dBFS): nothing is left there to hear
+CLOSE_EDGE = 0.25            # s: how much wider than the mute the second control silences
+
+
+def close_listen(samples, doc: dict, wl, only: set | None = None, *, language: str = "en", device: str = "auto",
+                 backend: str | None = None, model: str | None = None, log=sys.stderr) -> list[dict]:
+    """Listen to every word mute on its own, in two short windows of the clean audio.
+
+    A word left in the other speakers or cut off at its edge is lost in a whole-film transcription, but a
+    viewer hears it, and so does Whisper up close. Up close Whisper also guesses ("What the ... are those?"),
+    so each hit is played to it twice more: with the mute made fully silent (word gone: it was in the other
+    channels, cause "channels") and with a little more silenced on both sides (gone: "edge"). A word it
+    still reports then is a guess, and dropped. only: segment ids to listen to. Needs a graphics card."""
+    from . import closepass, profanity
+    from .profanity import match_words
+    choice = profanity.choose_backend(backend)
+    if device == "cpu" or choice.get("device") != "cuda":
+        print("[verify] no graphics card for the transcription: the close check of each mute is skipped",
+              file=log, flush=True)
+        return []
+    from .subclean import segment_kind
+    model = model if model and model != "auto" else profanity.default_model(choice["backend"])
+    segs = doc.get("segments", [])
+    keeps = [s for s in segs if s.get("action") == "keep" and segment_kind(s) == "word"]
+    todo = [s for s in segs if s.get("action") == "mute" and segment_kind(s) == "word"
+            and (only is None or s.get("id") in only)
+            and not any(float(k["start"]) < float(s["end"]) + 2.0 and float(k["end"]) > float(s["start"]) - 2.0
+                        for k in keeps)]
+    if not todo:
+        return []
+    print(f"[verify] listening closely to {len(todo)} mutes", file=log, flush=True)
+    silent = [(float(s["start"]), float(s["end"])) for s in segs if s.get("action") in ("mute", "cut", "skip")]
+
+    def heard(which: list[dict], quiet) -> dict[str, dict]:
+        wins = [(max(0.0, float(s["start"]) - m), min(len(samples) / RATE, float(s["end"]) + m), "mix")
+                for s in which for m in CLOSE_MARGINS]
+        res = closepass.whisper_windows(_Samples(samples, quiet), wins, backend=choice["backend"], model=model,
+                                        language=language, device=device, log=log)
+        out = {}
+        for k, words in enumerate(res):
+            hit = match_words(words, wl, 0.0, 0.0)
+            if hit:
+                out.setdefault(which[k // len(CLOSE_MARGINS)]["id"], hit[0])
+        return out
+
+    first = heard(todo, ())
+    hits = [s for s in todo if s["id"] in first]
+    if not hits:
+        return []
+    still = heard(hits, silent)
+    rest = [s for s in hits if s["id"] in still]
+    guess = heard(rest, [(a - CLOSE_EDGE, b + CLOSE_EDGE) for a, b in silent]) if rest else {}
+    # Whisper's guesses also change from one listen to the next: a mute that is silent already cannot leak
+    from .centre import peak_db
+    clean = _Samples(samples)
+    for s in hits:
+        if s["id"] not in still and peak_db(clean.window(float(s["start"]), float(s["end"])), RATE // 10) < CLOSE_SILENT_DB:
+            guess[s["id"]] = first[s["id"]]
+    items = []
+    for s in hits:
+        if s["id"] in guess:
+            continue
+        a, b, h = float(s["start"]), float(s["end"]), first[s["id"]]
+        items.append({"start": a, "end": b, "word": h.get("label"), "matched": h.get("matched"), "tier": h.get("tier"),
+                      "kind": "leak", "segment_id": s["id"], "segment_start": a, "segment_end": b, "side": "inside",
+                      "cause": "edge" if s["id"] in still else "channels"})
+    print(f"[verify] close check: {len(hits)} mutes with a listed word, {len(guess)} of them only guessed, "
+          f"{len(items)} really heard", file=log, flush=True)
+    return items
+
+
 def _next_id(doc: dict) -> str:
     n = 0
     for s in doc.get("segments", []):
@@ -261,12 +351,20 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
     by_id = {s.get("id"): s for s in doc["segments"]}
     seen: list[dict] = []
     for it in items:
-        if any(o.get("matched") == it.get("matched") and abs(o["start"] - it["start"]) < 1.0 for o in seen):
-            continue  # the same word heard on two audio tracks: one fix
+        if any((o.get("matched") == it.get("matched") and abs(o["start"] - it["start"]) < 1.0)
+               or (it.get("cause") and o.get("segment_id") == it["segment_id"]) for o in seen):
+            continue  # the same word heard on two audio tracks, or in both checks: one fix
         seen.append(it)
     for it in seen:
         s = by_id.get(it["segment_id"]) if it["kind"] == "leak" else None
         a, b = it["start"] - PAD_BEFORE, it["end"] + PAD_AFTER
+        if it.get("cause") == "channels" and s is not None and centre_mode and s.get("mute_all") is not True:
+            s["mute_all"], s["widened"] = True, round_no     # the mute is in the right place, but only on one channel
+            at = [s["start"], s["end"]]
+            changes.append({"change": "every channel", "segment_id": s["id"], "from": at, "to": at, "word": it["word"]})
+            continue
+        if it.get("cause"):
+            a, b = it["start"] - CLOSE_EDGE, it["end"] + CLOSE_EDGE
         if s is not None and s.get("action") == "mute":
             na, nb = min(float(s["start"]), a), max(float(s["end"]), b)
             if nb - na <= MAX_WIDEN:
@@ -337,8 +435,13 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                         print(f"[verify] round {rn}: listening to {len(windows)} window(s) around the "
                               f"{len(last_changes)} segments the last fix changed", file=log, flush=True)
                     words, tinfo = _listen(samples, Path(td), windows, model, language, device, backend, log)
-                    del samples
                     its = classify(words, doc, wl)
+                    try:
+                        its += close_listen(samples, doc, wl, None if rn == 1 else {c["segment_id"] for c in last_changes},
+                                            language=language, device=device, backend=backend, model=model, log=log)
+                    except Exception as e:  # noqa: BLE001  the whole-film check still counts
+                        print(f"[verify] the close check could not run: {e}", file=log, flush=True)
+                    del samples
                     for it in its:
                         it["track"] = tr
                     found += its
