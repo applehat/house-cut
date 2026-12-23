@@ -11,8 +11,8 @@ The language model quotes the words that make a line unsuitable, and those are l
 Only they are muted when they were clearly heard, or when the words on both sides of them were. Otherwise the whole
 line is muted: too much rather than a miss. `CLEANFILTER_CRUDE_MUTE=line` always mutes the whole line.
 
-The *Clean words* and *Playful words* subtitle styles show the model's rewrite of the line, so a muted joke can still be
-followed. The other styles show `[...]` for what is muted.
+The subtitle keeps the line as it is spoken, with `[...]` for the crude words, also when the sound had to be muted for the
+whole line. Mild innuendo (a language-model score below 0.7) is left audible and listed as a *keep* suggestion.
 
 A review made before this can be updated without asking the language model again:
 `cleanfilter narrow-crude FILM` (it then needs approval, and a new render).

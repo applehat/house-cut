@@ -48,8 +48,7 @@ Subtitle text follows your review, so what you read matches what you hear:
   subtitle cross-check did not add, or a segment you deleted) is still hidden. This is the
   safe default; add a segment and set it to keep if you want the word shown.
 * A manual mute segment hides the subtitle words spoken inside it.
-* A muted **crude line** shows the suggested rewrite of the line in the `clean` and `playful` styles, and `[...]` for the
-  muted words in the others (see [Crude lines](crude-lines.md)).
+* A muted **crude line** keeps its words except the crude ones, which become `[...]` (see [Crude lines](crude-lines.md)).
 
 ## How a muted word looks
 

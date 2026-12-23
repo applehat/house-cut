@@ -73,6 +73,7 @@ MAX_GROUP = 24.0       # targets closer than this are looked at in one window (s
 GROUP_GAP = 3.0
 RUN_MIN_WORDS = 3      # this many listed words ...
 RUN_GAP = 2.0          # ... each starting within this long after the previous mute ends make a run
+RUN_LOOSE = 0.5        # s of speech between timed words that is worth keeping: no run then
 RUN_LINE_FRAC = 0.5    # or a line with 2+ listed words whose mutes cover this share of its time
 
 
@@ -902,6 +903,19 @@ def _cue_of(s: dict) -> tuple[float, float] | None:
     return (float(c[0]), float(c[1])) if c else None
 
 
+def run_is_loose(parts: list[dict], a: float, b: float) -> bool:
+    """Are a run's words all timed, with enough speech between them to be worth hearing? Then they are muted
+    one by one and not as a run."""
+    if not parts or any(p.get("line_mute") or p.get("timing") not in ("pinned", "bracketed", "steady") for p in parts):
+        return False
+    pos, muted = float(a), 0.0
+    for p in sorted(parts, key=lambda p: float(p["start"])):
+        s, e = max(pos, float(p["start"])), float(p["end"])
+        if e > s:
+            muted, pos = muted + e - s, e
+    return (float(b) - float(a)) - muted >= RUN_LOOSE
+
+
 def find_runs(segs: list[dict], cues=None, offsets=None, min_words: int = RUN_MIN_WORDS, gap: float = RUN_GAP,
               line_frac: float = RUN_LINE_FRAC) -> tuple[list[dict], dict]:
     """Dense swearing becomes one segment covering the whole line(s): the mute would leave only
@@ -958,6 +972,9 @@ def find_runs(segs: list[dict], cues=None, offsets=None, min_words: int = RUN_MI
             spans[-1][2].append(k)
         else:
             spans.append([a, b, [k]])
+    loose = [x for x in spans if run_is_loose([segs[k] for k in x[2]], x[0], x[1])]
+    spans = [x for x in spans if x not in loose]
+    member -= {k for x in loose for k in x[2]}
     out = [s for k, s in enumerate(segs) if k not in member]
     tier_rank = {"strong": 0, "moderate": 1, "blasphemy": 2, "mild": 3}
     for a, b, ks in spans:

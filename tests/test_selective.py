@@ -75,12 +75,12 @@ class TrackTests(unittest.TestCase):
         t = 10.0 + 6.0 * 200                     # line 200 is spoken here and muted whole
         seg = {"id": "s1", "start": t - 0.1, "end": t + 2.0, "action": "mute", "category": "crude sentence",
                "crude": {"line": cues[200]["text"], "cue_span": [cues[200]["start"], cues[200]["end"]],
-                         "clean": "a kinder line"}}
+                         "words": " ".join(cues[200]["text"].split()[3:]), "clean": "a kinder line"}}
         src = {"origin": "sidecar:x.srt", "language": "eng", "title": None, "forced": False, "cues": cues}
         out, _ = subtitles.process_sources(Path("x.mkv"), [], WL, True, [seg], "clean", SubstitutionMap(),
                                            sources=([src], []), transcript=heard)
         forced = [x for x in out if x.get("generated")][0]["cues"]
-        self.assertEqual([c["text"] for c in forced], ["a kinder line"])
+        self.assertEqual([c["text"] for c in forced], [" ".join(cues[200]["text"].split()[:3] + ["[...]"])])
         self.assertAlmostEqual(forced[0]["start"], t, delta=0.2)
         self.assertTrue(out[0]["stats"]["clock"]["moved"])
         self.assertEqual(out[0]["cues"][199]["text"], cues[199]["text"])    # the neighbours keep their words
@@ -148,14 +148,34 @@ class LineTextTests(unittest.TestCase):
         cues, _ = clean_cues([{"start": 1.0, "end": 3.0, "text": c["line"]}], [seg], WL, style, SubstitutionMap())
         return cues[0]["text"]
 
-    def test_styles(self):
-        self.assertEqual(self.text("playful"), "Put your greasy chest away.")
-        self.assertEqual(self.text("stars"), "Put your [...] away.")
-        self.assertEqual(self.text("stars", muted="line"), "[...]")
-        self.assertEqual(self.text("clean", clean=None), "Put your [...] away.")
+    def test_only_the_crude_words_go(self):
+        for style in ("stars", "clean", "playful"):
+            for muted in ("words", "line"):     # also when the sound had to go for the whole line
+                self.assertEqual(self.text(style, muted=muted), "Put your [...] away.")
+        self.assertEqual(self.text("clean", words=None), "[...]")
+        self.assertEqual(self.text("clean", words="Put your greasy tits away."), "[...]")
 
-    def test_a_rewrite_with_a_listed_word_is_not_shown(self):
-        self.assertNotIn("shit", self.text("clean", clean="Put your shit away."))
+    def test_the_rest_still_goes_through_the_word_list(self):
+        t = self.text("stars", line="Put your shit and greasy tits away.")
+        self.assertEqual(t, "Put your ***** and [...] away.")
+
+
+class RelaxTests(unittest.TestCase):
+    def crude(self, i, score, **kw):
+        return {"id": f"s{i:04d}", "start": 10.0 * i, "end": 10.0 * i + 2, "action": "mute", "category": "crude sentence",
+                "label": "x", "crude": {"score": score, "judge": "some-model", "line": "x"}, **kw}
+
+    def test_mild_lines_and_runs(self):
+        part = {"label": "shit", "tier": "strong", "timing": "pinned"}
+        run = {"id": "s0009", "start": 90.0, "end": 98.0, "action": "mute", "category": "profanity", "run": True, "label": "x",
+               "mute_all": True, "parts": [dict(part, start=91.0, end=92.0), dict(part, start=95.0, end=96.0)]}
+        unsure = {**run, "id": "s0010", "start": 190.0, "end": 198.0, "parts": [dict(part, start=190.0, end=198.0, timing="line")]}
+        doc = {"segments": [self.crude(1, 0.55), self.crude(2, 0.9), self.crude(3, 0.55, reviewed=True), run, unsure]}
+        self.assertEqual(crude.relax(doc), {"left_audible": 1, "runs_split": 1})
+        self.assertEqual([s["action"] for s in doc["segments"]][:3], ["keep", "mute", "mute"])
+        words = [s for s in doc["segments"] if s.get("split_from") == "s0009"]
+        self.assertEqual([(s["start"], s["end"], s["mute_all"]) for s in words], [(91.0, 92.0, True), (95.0, 96.0, True)])
+        self.assertIn(unsure, doc["segments"])
 
 
 if __name__ == "__main__":

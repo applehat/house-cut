@@ -491,7 +491,8 @@ def cmd_narrow(a) -> int:
     out = Path(a.output) if a.output else rp
     review.save(out, doc)
     print(f"[crude] {r['narrowed']} of {r['lines']} muted crude lines now mute only their crude words: "
-          f"{r['before_s']:.0f} s of silence became {r['after_s']:.0f} s -> {out} (needs approval)", file=sys.stderr)
+          f"{r['before_s']:.0f} s of silence became {r['after_s']:.0f} s. {r['left_audible']} mild lines left audible, "
+          f"{r['runs_split']} runs of swearing muted word by word -> {out} (needs approval)", file=sys.stderr)
     return 0
 
 

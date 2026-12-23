@@ -471,22 +471,26 @@ class Cleaner:
         return a, b, STAR_MASK
 
     def _line_text(self, text: str, seg: dict) -> str:
-        """A muted crude line without text of the reviewer's own. The clean and playful styles write what
-        the viewer cannot hear: the language model's rewrite of the line. Otherwise [...] stands for what
-        is muted: the crude words when only those are, else the line."""
+        """A muted crude line without text of the reviewer's own: the line as it is spoken, with [...] for the
+        crude words, also when the sound had to be muted for the whole line. An adult can follow it, a child
+        reading along cannot. [...] alone when the words are not known or are the whole line."""
         crude = seg.get("crude") if isinstance(seg.get("crude"), dict) else {}
-        listed = lambda t: bool(wordlist_hits(tokenize(t, 0.0, 1.0), self.wl))  # noqa: E731
-        if self.style in ("clean", "playful") and crude.get("clean") and not listed(crude["clean"]):
-            return str(crude["clean"])
-        if crude.get("muted") == "words":
-            from .crude import phrase_span
-            toks = tokenize(text, 0.0, 1.0)
-            at = phrase_span([t.raw for t in toks], crude.get("words") or "")
-            if at:
-                new = text[:toks[at[0]].a] + SENTENCE_MASK + text[toks[at[1] - 1].b:]
-                if not listed(new):
-                    return new
-        return SENTENCE_MASK
+        want = [t.norm for t in tokenize(str(crude.get("words") or ""), 0.0, 1.0)]
+        toks = tokenize(text, 0.0, 1.0)
+        n = len(want)
+        if not n or n >= len(toks):
+            return SENTENCE_MASK
+        at = [i for i in range(len(toks) - n + 1) if [t.norm for t in toks[i:i + n]] == want]
+        if not at and n == 1 and len(want[0]) >= 4:
+            at = [i for i, t in enumerate(toks) if want[0] in t.norm]
+        if not at:
+            return SENTENCE_MASK
+        last = len(text) + 1
+        for i in reversed(at):
+            a, b = toks[i].a, toks[i + n - 1].b
+            if b <= last:
+                text, last = text[:a] + SENTENCE_MASK + text[b:], a
+        return text
 
     def clean_cue(self, cue: dict, stats: dict) -> dict | None:
         """Return the cleaned cue (same timing) or None if nothing is left of it."""
@@ -495,13 +499,14 @@ class Cleaner:
         if sent is not None:
             stats["sentences_replaced"] += 1
             rep = sent.get("subtitle_text")
-            if rep is None:
-                rep = self._line_text(text, sent)
-            new = str(rep)
-            if not new.strip():
-                stats["cues_removed"] += 1
-                return None
-            return dict(cue, text=new)
+            if rep is not None or not text.strip():
+                if not str(rep or "").strip():
+                    stats["cues_removed"] += 1
+                    return None
+                return dict(cue, text=str(rep))
+            # what is left of the line still goes through the word list below
+            text = self._line_text(text, sent)
+            cue = dict(cue, text=text)
         toks = tokenize(text, float(cue["start"]), float(cue["end"]))
         if not toks:
             return cue

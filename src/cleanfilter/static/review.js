@@ -119,16 +119,11 @@ function rvSubStyle() {
   return st || (typeof sysInfo !== "undefined" && sysInfo && sysInfo.subtitle_style_default) || "stars";
 }
 // What a muted crude line without text of the reviewer's own reads as (subclean.Cleaner._line_text): the
-// clean and playful styles write the suggested line, the others [...] for what is muted.
-function rvAutoSuggested(s) {
-  const st = rvSubStyle();
-  return !!(s.crude && s.crude.clean) && (st === "clean" || st === "playful");
-}
+// line with [...] for the crude words.
 function rvCrudeSub(s) {
-  if (rvAutoSuggested(s)) return s.crude.clean;
-  const line = s.crude && s.crude.line, words = s.crude && s.crude.words;
-  if (s.crude && s.crude.muted === "words" && line && words && line.split(words).length === 2) return line.replace(words, function() { return RV_SENTENCE_MASK; });
-  return RV_SENTENCE_MASK;
+  const line = s.crude && s.crude.line, words = String((s.crude && s.crude.words) || "").replace(/[.,!?;:\s]+$/, "");
+  if (!line || !words || line.replace(/[.,!?;:\s]+$/, "") === words || line.indexOf(words) < 0) return RV_SENTENCE_MASK;
+  return line.split(words).join(RV_SENTENCE_MASK);
 }
 const RV_SNAP = 0.05;
 const RV_ICON_PLAY = '<svg viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z"/></svg>';
@@ -938,10 +933,7 @@ function rvRowSubHtml(s) {
   if (s.subtitle_text != null) txt = s.subtitle_text === "" ? "(removed)" : s.subtitle_text;
   else if (crude) txt = rvCrudeSub(s);
   else txt = "\u2026";
-  const sugg = crude && s.crude && s.crude.clean != null && s.subtitle_text !== s.crude.clean && !(s.subtitle_text == null && rvAutoSuggested(s));
-  return '<div class="rv-rsub"><span class="rv-rsub-k">Subtitle:</span> <b class="rv-subprev" data-id="' + esc(s.id || "") + '">' + esc(txt) + "</b></div>" +
-    (sugg ? '<div class="rv-rsugg"><span class="rv-rsub-k">Suggested:</span> <span class="rv-rsugg-t">' + esc(s.crude.clean === "" ? "(remove the line)" : s.crude.clean) +
-      '</span> <button class="sm" data-act="sugg">Use</button></div>' : "");
+  return '<div class="rv-rsub"><span class="rv-rsub-k">Subtitle:</span> <b class="rv-subprev" data-id="' + esc(s.id || "") + '">' + esc(txt) + "</b></div>";
 }
 
 const rvSubPending = new Map();
@@ -1025,15 +1017,6 @@ function rvRenderList() {
   rvRenderListInner();
   rvPlacePanel();
   rvFillRowSubs();
-  rvSuggAllButton();
-}
-
-function rvSuggAllButton() {
-  const b = rvEl("rvSuggAll");
-  if (!b) return;
-  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute" && !rvAutoSuggested(x); }).length;
-  b.style.display = n ? "" : "none";
-  b.textContent = "Use all " + n + " suggested subtitles";
 }
 
 function rvRenderListInner() {
@@ -1281,7 +1264,6 @@ function rvRenderPanel() {
     rvSourceHtml(s) +
     (rvThreeWay(s) ? rvSoundHtml(s) : rvMuteScopeHtml(s)) +
     rvSubNoteHtml(s, true) +
-    rvSuggestionHtml(s) +
     '<div class="rv-p-row">' +
       '<div class="rv-nudge"><span class="rv-nl">Start</span><button class="sm" data-n="start:-0.1">-0.1</button><span class="rv-nv" id="pStart"></span><button class="sm" data-n="start:0.1">+0.1</button></div>' +
       '<div class="rv-nudge"><span class="rv-nl">End</span><button class="sm" data-n="end:-0.1">-0.1</button><span class="rv-nv" id="pEnd"></span><button class="sm" data-n="end:0.1">+0.1</button></div>' +
@@ -1374,36 +1356,11 @@ async function rvFillSubPreview(s) {
   document.querySelectorAll('.rv-subprev[data-id="' + CSS.escape(s.id || "") + '"]').forEach(function(el) { el.textContent = val; });
 }
 
-// The language model's rewrite of a crude line ("" = drop the line), offered next to the subtitle text.
-function rvSuggestionHtml(s) {
-  const c = s.crude && s.crude.clean;
-  if (c == null || s.subtitle_text === c || (s.subtitle_text == null && rvAutoSuggested(s))) return "";
-  const n = rvSegs().filter(function(x) { return x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute" && !rvAutoSuggested(x); }).length;
-  return '<div class="rv-subnote">Suggested subtitle: <b>' + esc(c === "" ? "(remove the line)" : c) + "</b> " +
-    '<button class="sm" data-p="subsugg">Use</button>' +
-    (n > 1 ? ' <button class="sm" data-p="subsuggall" title="Use the suggested subtitle for every muted crude line that has one and no text of your own">Use all ' + n + "</button>" : "") + "</div>";
-}
-
-function rvUseAllSuggestions() {
-  let n = 0;
-  for (const x of rvSegs()) {
-    if (x.crude && x.crude.clean != null && x.subtitle_text == null && x.action === "mute" && !rvAutoSuggested(x)) { x.subtitle_text = x.crude.clean; n++; }
-  }
-  if (!n) return;
-  rvMarkDirty();
-  const y = window.scrollY;
-  rvRenderList();
-  window.scrollTo(0, y);
-  rvRenderPanel();
-  rvRenderQueue();
-}
-
 function rvSetSubText(s, val) {
   if (val == null) delete s.subtitle_text;
   else s.subtitle_text = val;
   rvMarkDirty();
   rvRefreshRow(s.id);
-  rvSuggAllButton();
   rvRenderPanel();
   rvRenderQueue();
 }
@@ -2068,7 +2025,6 @@ function rvKey(ev) {
     const id = row.dataset.id;
     const ab = ev.target.closest("button[data-a]");
     if (ab) { rvSetAction(id, ab.dataset.a); return; }
-    if (ev.target.closest("button[data-act='sugg']")) { const sg = rv.byId.get(id); if (sg && sg.crude) rvSetSubText(sg, sg.crude.clean); return; }
     if (ev.target.closest("button[data-act='rev']")) { rvToggleReviewed(id); return; }
     if (ev.target.closest("[data-act='zoom']")) { rvPopOpen(id); return; }
     // phones: a tap opens the row's details under it and plays it; a second tap closes them
@@ -2098,8 +2054,6 @@ function rvKey(ev) {
     else if (b.dataset.p === "split") rvSplitSelected();
     else if (b.dataset.p === "summary") rvWriteSummary(s);
     else if (b.dataset.p === "subauto") rvSetSubText(s, null);
-    else if (b.dataset.p === "subsugg") rvSetSubText(s, s.crude.clean);
-    else if (b.dataset.p === "subsuggall") rvUseAllSuggestions();
     else if (b.dataset.p && b.dataset.p.indexOf("scope:") === 0) rvSetMuteScope(s, b.dataset.p.slice(6));
   });
   rvEl("rvPanel").addEventListener("change", function(ev) {

@@ -285,7 +285,7 @@ def seg(a, b, label="fuck", cue=None, timing="pinned", conf=0.95):
 class RunTests(unittest.TestCase):
     def test_three_close_words_become_one_run_over_the_line(self):
         cue = (10.0, 13.0)
-        segs = [seg(10.2, 10.6, cue=cue), seg(11.0, 11.4, cue=cue), seg(12.0, 12.4, "Fuck you!", cue=cue),
+        segs = [seg(10.2, 10.6, cue=cue), seg(11.0, 11.4, cue=cue, timing="line"), seg(12.0, 12.4, "Fuck you!", cue=cue),
                 seg(30.0, 30.4)]
         out, info = C.find_runs(segs)
         self.assertEqual(info["runs"], 1)
@@ -294,6 +294,11 @@ class RunTests(unittest.TestCase):
         self.assertEqual(len(run["parts"]), 3)
         self.assertIn("Fuck! Fuck.", run["label"])
         self.assertEqual(len(out), 2)
+
+    def test_timed_words_with_speech_between_them_are_no_run(self):
+        cue = (10.0, 13.0)
+        out, info = C.find_runs([seg(10.2, 10.6, cue=cue), seg(11.0, 11.4, cue=cue), seg(12.0, 12.4, cue=cue)])
+        self.assertEqual((info["runs"], [(s["start"], s["end"]) for s in out]), (0, [(10.2, 10.6), (11.0, 11.4), (12.0, 12.4)]))
 
     def test_two_words_in_a_mostly_muted_line_are_a_run(self):
         cue = (10.0, 11.5)

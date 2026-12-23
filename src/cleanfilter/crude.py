@@ -41,7 +41,8 @@ MODEL_FILES = {  # local name -> (path in the repo, sha256)
     "config.json": ("config.json", "dc2546be1327c9f48a022f2668859263658e5fda0b39f2a163ed05c745d0eeaf"),
 }
 LABEL = "sexual_explicit"
-MUTE_THRESHOLD = 0.5
+MUTE_THRESHOLD = 0.5        # the local filter's scale
+LLM_MUTE_THRESHOLD = 0.7    # the language model's: below it is mild innuendo, left audible (owner, Dec 23)
 REVIEW_THRESHOLD = 0.25
 TERM_FLOOR = {"mute": 0.9, "review": 0.3}   # a line with a listed crude term scores at least this
 MAX_TOKENS = 128
@@ -364,14 +365,38 @@ def merge_into_review(doc: dict, segs: list[dict], info: dict | None = None) -> 
     return doc
 
 
+def relax(doc: dict) -> dict:
+    """Bring a finished review in line with today's rules where that needs no audio: mild innuendo goes back to
+    review-only, and a run of swearing whose words are all timed becomes one mute per word. What the
+    reviewer marked stays. Changes `doc`; returns the counts."""
+    from .closepass import run_is_loose
+    from .review import split_run
+    out = {"left_audible": 0, "runs_split": 0}
+    for s in list(doc.get("segments", [])):
+        if s.get("action") != "mute" or s.get("reviewed"):
+            continue
+        c = s.get("crude") or {}
+        if s.get("category") == CATEGORY and c.get("judge") not in (None, "local filter") \
+                and float(c.get("score", 1.0)) < LLM_MUTE_THRESHOLD:
+            s.update(action="keep", suggested_action="keep", confirmed=False)
+            out["left_audible"] += 1
+        elif s.get("run") and s.get("subtitle_text") is None and run_is_loose(s.get("parts") or [], s["start"], s["end"]):
+            for new in split_run(doc, s["id"]):
+                if s.get("mute_all") is not None:
+                    new["mute_all"] = s["mute_all"]
+            out["runs_split"] += 1
+    return out
+
+
 def narrow(doc: dict, video: str | Path | None, audio=None, log=sys.stderr) -> dict:
     """Time the muted crude lines of a finished review again and mute only their crude words where that is
     certain. The language model is not asked: the words it quoted are in the review. Lines the reviewer
     changed (edges, channels, their own mark) keep what they have. Changes `doc`; returns what was done."""
+    relaxed = relax(doc)
     segs = [s for s in doc.get("segments", []) if s.get("category") == CATEGORY and s.get("action") == "mute"
             and (s.get("crude") or {}).get("source") == "subtitles" and not s.get("reviewed")
             and s.get("mute_all") is None]
-    out = {"lines": len(segs), "narrowed": 0, "before_s": 0.0, "after_s": 0.0}
+    out = {"lines": len(segs), "narrowed": 0, "before_s": 0.0, "after_s": 0.0, **relaxed}
     if not segs:
         return out
     from .scenes import _subtitle_sources
@@ -552,7 +577,7 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
         if swearing["flagged"]:
             print(f"[crude] swearing found by the language model: {swearing['flagged']} lines, "
                   f"{swearing['already_muted']} already muted, {swearing['added']} added", file=log, flush=True)
-    p = {"mute_threshold": MUTE_THRESHOLD, "review_threshold": REVIEW_THRESHOLD} | {
+    p = {"mute_threshold": LLM_MUTE_THRESHOLD if verdict else MUTE_THRESHOLD, "review_threshold": REVIEW_THRESHOLD} | {
         k: float(v) for k, v in params.items() if k in ("mute_threshold", "review_threshold") and v is not None}
     flagged = [k for k in range(len(lines)) if scores[k] >= p["review_threshold"]]
     # ---- where the flagged lines are in the audio
