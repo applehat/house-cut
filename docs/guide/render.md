@@ -38,6 +38,31 @@ Films in the clean library are not listed as films to analyze. Two versions of o
 | **Stereo only**, **5.1 only** | One of the two. |
 | **Original** | Every kept track in its own layout. |
 
+## Loudness
+
+A cinema mix has quiet speech and loud action. This setting narrows that, after the mutes, so a film plays at the
+volume you use for TV.
+
+| Choice | Result |
+| --- | --- |
+| **Off** (default) | As mixed for the cinema. |
+| **Clearer speech** | Speech comes up, loud scenes come gently down. |
+| **Night** | The same, stronger: loud scenes come well down. |
+
+Muted words stay silent. With anything but *Off* the sound is always encoded again, also with the *Original* layout,
+which is otherwise copied when nothing is muted. The preview on the review page and *Check mutes* play the sound without this setting.
+
+To pick one by ear, make the same minute of a film in every setting, from a scene with both quiet speech and
+action:
+
+```bash
+./cleanfilter loudness-samples "/data/Movies/Movie (2010)/Movie (2010).mkv" --at 1:02:03
+```
+
+It writes one file per setting, and one that has each setting as a sound track so you can switch while it plays. The
+files go to `loudness-samples` in the config folder, never next to the film unless you say so with `--out-dir`.
+Mutes from the film's review are applied; its cut and blurred scenes are black and silent.
+
 ## Cut scenes
 
 | Choice | Result |
@@ -47,7 +72,7 @@ Films in the clean library are not listed as films to analyze. Two versions of o
 
 ## Rendering a film again
 
-Change a mute or the subtitle style, approve, and render again: the picture is copied from the clean copy you
+Change a mute or the subtitle style and approve, or pick another loudness, and render again: the picture is copied from the clean copy you
 already have, so only the sound and subtitles are made. A changed cut, blur or picture choice needs the full time
 again. Tick **Encode the picture again** in the Render dialog to start from the original anyway. If a render
 fails, the clean copy you had stays as it was.
