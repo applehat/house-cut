@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cutplan, encoders, media, reuse
+from . import cutplan, encoders, loudness as loud_mod, media, reuse
 from . import blur as blur_mod
 from .blur import BlurPlan
 
@@ -202,10 +202,11 @@ def _with_quality(args: list[str], q: int | None) -> list[str]:
 
 
 def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: str, container: str,
-                  tag: str) -> tuple[list[str], list[dict]]:
+                  tag: str, loudness: str = "off") -> tuple[list[str], list[dict]]:
     """The output audio streams of one kept track for a sound profile. label: the filter label of the track
     after mutes (None = untouched so far). Returns (filter statements, [{"map", "codec": [name, bitrate|None]}]).
-    The downmix happens here, after the mutes, so mutes are made on the full surround track."""
+    The downmix happens here, after the mutes, so mutes are made on the full surround track. loudness: see
+    loudness.py; anything but "off" re-encodes every track, also with the profile "original"."""
     ch = int(st.get("channels") or 2)
     codec = st.get("codec_name")
     want = {"5.1": ["5.1"], "stereo": ["stereo"], "both": ["stereo", "5.1"]}.get(sound, [])   # the first is the default track
@@ -213,7 +214,9 @@ def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: 
         want = ["as-is"]
     elif ch <= 6:
         want = ["as-is" if x == "5.1" else x for x in want]
-    want = list(dict.fromkeys(want))
+    want = list(dict.fromkeys(want)) or ["as-is"]
+    if loudness != "off":
+        return _loud_outputs(label or src_ref, st, want, sound, container, tag, loudness)
     stmts: list[str] = []
     outs: list[dict] = []
     src = label or src_ref
@@ -240,6 +243,43 @@ def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: 
         stmts.append(f"{tap}{STEREO_MIX if x == 'stereo' else 'aformat=channel_layouts=' + x}{lab}")
         outs.append({"map": lab, "codec": ["ac3", "640k"] if x == "5.1" and container != ".mp4"
                      else ["aac", "384k" if x == "5.1" else "192k"], "title": "Stereo" if x == "stereo" else "5.1"})
+    return stmts, outs
+
+
+def _loud_outputs(src: str, st: dict, want: list[str], sound: str, container: str, tag: str,
+                  loudness: str) -> tuple[list[str], list[dict]]:
+    """sound_outputs with a loudness setting: `want` are the output tracks ("stereo", "5.1", "as-is")."""
+    ch = int(st.get("channels") or 2)
+    lay = media.layout_of(st)
+    # a layout with a centre we cannot split by name can still be converted to 5.1 for the mixes
+    centred = lay["centre"] is not None and (bool(lay["ffmpeg_layout"]) or want != ["as-is"])
+    bus = lay["ffmpeg_layout"] if want == ["as-is"] else "5.1(side)"
+    outs: list[dict] = []
+    ends: list[str] = []      # what each track still needs after the levels
+    for k, x in enumerate(want):
+        if sound == "original":
+            enc = _audio_encoder(st.get("codec_name"), container, None, ch)
+            codec, title = [enc[1], enc[3]], None
+        elif x == "stereo":
+            codec, title = ["aac", "192k"], "Stereo"
+        elif ch > 2:
+            codec, title = (["ac3", "640k"] if container != ".mp4" else ["aac", "384k"]), "5.1"
+        else:
+            codec, title = ["aac", "192k"], None
+        outs.append({"map": f"[{tag}o{k}]", "codec": codec, "title": title})
+        ends.append("aformat=channel_layouts=5.1" if codec[0] == "aac" and x != "stereo" and centred
+                    and bus == "5.1(side)" else "")
+    if centred:
+        labs = [f"[{tag}e{k}]" if end else o["map"] for k, (o, end) in enumerate(zip(outs, ends))]
+        stmts = loud_mod.surround(src, [("stereo" if x == "stereo" else "surround", lab) for x, lab in zip(want, labs)],
+                                  media.CHANNELS[bus].split(), bus, loudness, tag)
+        return stmts + [f"{lab}{end}{o['map']}" for lab, end, o in zip(labs, ends, outs) if end], outs
+    # no dialogue channel to work with: the levels of the finished mix
+    taps = [src] if len(want) == 1 else [f"[{tag}t{k}]" for k in range(len(want))]
+    stmts = [] if len(want) == 1 else [f"{src}asplit={len(want)}" + "".join(taps)]
+    for x, tap, o in zip(want, taps, outs):
+        mix = {"stereo": STEREO_MIX.rsplit(",", 1)[0] + ",", "5.1": "aformat=channel_layouts=5.1,"}.get(x, "")
+        stmts.append(f"{tap}{mix}{loud_mod.whole(loudness)}{o['map']}")
     return stmts, outs
 
 
@@ -514,7 +554,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
           blur_margin: float = 0.15, mute_mode: str = "all",
           others: dict[int, list[dict]] | None = None, audio_streams: list[int] | None = None,
           audio_langs: dict[int, str | None] | None = None, blanks: list[dict] | None = None,
-          picture: str = "original", sound: str = "original", gpu: dict | None = None,
+          picture: str = "original", sound: str = "original", loudness: str = "off", gpu: dict | None = None,
           picture_from: dict | None = None) -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
 
@@ -781,17 +821,19 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["video"] = "copied from the existing clean copy (nothing in the picture changed)"
         vmap = f"{old_idx}:v:0"
 
-    # ---- sound profile: downmix after the mutes, one or two output tracks per kept track
+    # ---- sound profile and loudness: made after the mutes, one or two output tracks per kept track
     aouts: list[dict] | None = None
-    if sound in SOUNDS and sound != "original" and na:
+    if na and (sound in SOUNDS and sound != "original" or loudness != "off"):
         aouts = []
         for ai in range(na):
             stmts, outs = sound_outputs(sel[ai], a_out[ai] if a_out else None, f"[{ain}:a:{sel[ai]}]", astreams[ai],
-                                        sound, container, f"sp{ai}")
+                                        sound, container, f"sp{ai}", loudness)
             fc.extend(stmts)
             for o in outs:
                 aouts.append({**o, "track": sel[ai]})
         notes["sound"] = sound
+        if loudness != "off":
+            notes["loudness"] = loudness
         if any(o["codec"][0] != "copy" for o in aouts):
             notes["audio"] = "re-encode" + (" (mutes)" if mute_needed and not cuts else "")
 
@@ -865,7 +907,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            subtitle_style: str | None = None, substitutions: str | None = None,
            mute_mode: str | None = None, centre_threshold_db: float = -12.0,
            keep_other_audio: bool = False, picture: str = "original", sound: str = "original",
-           cuts_default: str = "splice", gpu_convert: bool = True, full_encode: bool = False,
+           loudness: str = "off", cuts_default: str = "splice", gpu_convert: bool = True, full_encode: bool = False,
            log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
     snap=False: keep cut edges exactly where the review put them (fades and cards still apply).
@@ -875,6 +917,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
     (the app's default) or "splice" (fade to a card or a gentle cut, as cutplan decides).
     picture: "original" (copy when nothing touches the picture), "1080p-sdr", "4k-sdr", "4k-hdr".
     sound: "original", "5.1", "stereo" or "both"; the downmix is made after the mutes.
+    loudness: "off", "clearer" or "night" (loudness.py), also after the mutes; it never touches the picture.
 
     When the output exists already and nothing its picture was made from has changed (see reuse.py), the
     picture is copied from it and only sound and subtitles are made; full_encode=True always encodes. The old
@@ -883,6 +926,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         raise SystemExit(f"Unknown picture profile {picture!r}; choose from {', '.join(PICTURES)}")
     if sound not in SOUNDS:
         raise SystemExit(f"Unknown sound profile {sound!r}; choose from {', '.join(SOUNDS)}")
+    if loudness not in loud_mod.LOUDNESS:
+        raise SystemExit(f"Unknown loudness {loudness!r}; choose from {', '.join(loud_mod.LOUDNESS)}")
     video = Path(video)
     from . import review as review_mod
     from .segments import read_json
@@ -1006,8 +1051,12 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                          blur_margin=blur_margin, mute_mode=mute_mode, others=others,
                          audio_streams=audio_plan["keep"],
                          audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]},
-                         blanks=blanks, picture=picture, sound=sound, gpu=gpu, picture_from=picture_from)
+                         blanks=blanks, picture=picture, sound=sound, loudness=loudness, gpu=gpu, picture_from=picture_from)
 
+        if loudness != "off" and audio_plan["keep"]:
+            print(f"[sound] loudness: {loud_mod.LABELS[loudness].lower()}, after the mutes"
+                  + (". The original soundtrack cannot be copied with this on: every kept track is encoded again in "
+                     "its own layout" if sound == "original" else ""), file=log, flush=True)
         gpu = encoders.gpu_convert(enc) if (gpu_convert and enc["encoder"] != "copy") else None
         cmd, notes, pipe = make(gpu)
         made = notes.pop("made_with", None)
@@ -1186,7 +1235,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         el = time.time() - t0
 
     return {"review_status": review_status, "output": str(out), "mutes": len(mutes), "skips": len(skips), "blurs": len(blurs),
-            "blanks": len(blanks), "picture": picture, "sound": sound,
+            "blanks": len(blanks), "picture": picture, "sound": sound, "loudness": loudness,
             "picture_reused": reused, "encoder": "copy" if reused else enc["encoder"], "elapsed_s": round(el, 2), "main_pass_s": round(t_main, 2),
             "notes": notes, "command": pretty, "subtitles": sub_report, "cuts": plan_info.get("cuts", []),
             "subtitles_skipped": skipped_subs, "sidecars": sidecar_paths,
