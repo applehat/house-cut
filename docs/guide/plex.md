@@ -18,6 +18,19 @@ Plex and this app often see the same media at different paths (for example
 do not match and, when it can, suggests the mapping; you can also type your own prefix
 mapping. It is used when looking up ratings and when asking Plex to rescan a folder.
 
+## After a render
+
+The app asks Plex to rescan only the folder of the new copy, in the library that holds it. Upper and lower case and
+the direction of slashes do not matter, so a Windows or network path (`\\tower\Media`) matches too. When no
+library contains the folder, nothing is rescanned, and the job log names the folder: add a path mapping, or add the
+folder to a library in Plex.
+
+When a render replaced a copy Plex already had, the app also asks Plex to analyse that item again. Without this Plex
+keeps showing the old audio and subtitle tracks. If that request fails, the job log has a warning and the render
+still counts as done.
+
+This is tested against a stand-in server only, not yet against a real Plex server.
+
 ## What the app sends to plex.tv
 
 This is the only place the app talks to plex.tv, and only for

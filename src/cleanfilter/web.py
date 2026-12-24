@@ -1375,13 +1375,14 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
 
     @app.post("/api/plex/scan")
     def api_plex_scan(video_id: str | None = None) -> dict[str, Any]:
+        """Ask Plex to look for changes: the folder of one title, or every movie and TV library without one."""
         if not plex.is_configured():
             raise HTTPException(status_code=400, detail="PLEX_URL and PLEX_TOKEN are not configured")
         target = None
         if video_id:
             item = _require_video(video_id)
             target = item["path"]
-        return plex.trigger_scan(target)
+        return plex.trigger_scan(target, analyze=False)
 
     # ---------------------------------------------------------- Auto-analysis and ratings (separate block)
     # Logic lives in ratings.py and autoanalyze.py; these are thin endpoints. Off by default.

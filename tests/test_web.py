@@ -426,7 +426,7 @@ class TestPlexTrigger(unittest.TestCase):
             )
             self.assertTrue(res["ok"])
             self.assertNotIn("secret-token-xyz", json.dumps(res))
-            self.assertEqual(len(seen), 2)
+            self.assertEqual(sum("/refresh" in p for p, _ in seen), 1)
             self.assertEqual(seen[0][1], "secret-token-xyz")
             self.assertIn("/library/sections/1/refresh?path=", seen[1][0])
         finally:
