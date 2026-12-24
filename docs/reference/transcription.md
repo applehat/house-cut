@@ -70,12 +70,12 @@ stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13
 
 * **Encoding** uses NVENC when available (`h264_nvenc` first), otherwise the CPU.
 * **NudeNet** uses CUDA through onnxruntime-gpu 1.20 in the Docker image, which still includes
-  Maxwell (sm_52) kernels. Newer onnxruntime-gpu releases dropped them. (The native Windows setup
-  below uses a current onnxruntime-gpu, which needs a newer GPU.)
+  Maxwell (sm_52) kernels. Newer onnxruntime-gpu releases dropped them. ([The native Windows setup](../install/windows.md)
+  uses a current onnxruntime-gpu, which needs a newer GPU.)
 * **Whisper** has two engines. CTranslate2 (faster-whisper) wheels only include kernels
   for sm_53 and newer. whisper.cpp is built with CUDA for sm_52, sm_61, sm_75 and sm_86,
   so it runs Whisper on the GPU on Maxwell cards such as the Quadro M4000 too.
-  See [Transcription backends](../reference/transcription.md) for how the backend is chosen.
+  How the engine is chosen is at the top of this page.
   The job log shows how whisper.cpp initialised (`[whisper.cpp] ...` lines) and prints a
   warning if the GPU was requested but the run used the CPU, so a silent CPU fallback is visible.
 * The CUDA 12.6 base image is used because CUDA 13 dropped Maxwell.

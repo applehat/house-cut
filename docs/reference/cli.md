@@ -8,7 +8,7 @@ $CF analyze "$V"                    # -> Movie (2010).cleanfilter.json, status p
 $CF analyze "/data/Movies/Some Folder" --recursive --limit 5
 $CF show "Movie (2010).cleanfilter.json"
 $CF approve "Movie (2010).cleanfilter.json" --by me
-$CF render "$V"                     # finds the review file next to the video
+$CF render "$V"                     # finds the film's review file
 $CF render "$V" --bleep             # 1 kHz bleep instead of silence
 $CF render "$V" --force             # skip the approval check
 $CF render "$V" --dry-run           # print the ffmpeg command
@@ -22,6 +22,7 @@ $CF analyze "$V" --thorough         # also listen to the centre channel (surroun
 $CF analyze "$V" --no-thorough      # skip that second pass
 $CF verify "$V"                     # build the clean audio, listen to it, list listed words still audible
 $CF verify "$V" --fix               # widen leaking mutes / add missing ones, repeat up to 3 rounds
+$CF narrow-crude "$V"               # older review: mute only the crude words of its crude lines (needs approval again)
 $CF render "$V" --verify            # check the muted audio after rendering (result in the job, never blocks)
 $CF render "$V" --verify-fix        # repair the review first, then render
 $CF render "$V" --mute-mode all     # surround: silence every channel (default: the dialogue channel only)
@@ -37,7 +38,7 @@ $CF detect-nudity "$V" [--fps 2] [--threshold 0.45] [--policy auto|cut|blur] [--
                          [--no-verify] [--verify-accept 0.2] [--no-tonemap] [--no-shot-coverage]
 $CF detect-crude "$V" | movie.srt [--subs movie.srt] [--profanity profanity.json] [--no-llm]   # crude lines only
 $CF detect-scenes "$V" [--nudity review.json] [--prompts FILE]   # sex-scene blocks (experimental)
-$CF analyze "$V" --scenes                                        # include scene detection in a full analysis
+$CF analyze "$V" --no-scenes                                     # leave sex-scene detection out of a full analysis (on by default)
 
 # EDL export for review in other tools
 $CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combined.json

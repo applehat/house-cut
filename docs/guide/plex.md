@@ -1,6 +1,6 @@
 # Connecting Plex
 
-Plex is only used to read age ratings and to ask your server to rescan after a render. You can
+Plex is only used to read age ratings and to ask your server to rescan, and to analyse a replaced copy again, after a render. You can
 connect it two ways; either way you never have to find a token by hand.
 
 - **Sign in with Plex** (Settings tab, *Plex connection*): press the button, approve the sign-in

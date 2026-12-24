@@ -57,6 +57,7 @@ review was found.
 | `CLEANFILTER_PROFANITY_MODE` | `full` (default) or `guided` |
 | `CLEANFILTER_CLOSE_PASS` | `0` turns off precise word timing |
 | `CLEANFILTER_ALIGN_MODEL` | Local copy of the word-timing model |
+| `CLEANFILTER_WORDLIST` | Path of the word list |
 | `CLEANFILTER_SUBTITLE_STYLE` | `stars` (default), `clean`, `playful`, `remove` |
 | `CLEANFILTER_SUBSTITUTIONS` | Path of the replacement-word list |
 
@@ -66,6 +67,7 @@ review was found.
 | --- | --- |
 | `CLEANFILTER_LLM_KEY`, `CLEANFILTER_LLM_URL`, `CLEANFILTER_LLM_MODEL` | The [language model](../how-it-works/crude-lines.md). A key alone means DeepSeek |
 | `CLEANFILTER_CRUDE_PROMPT`, `CLEANFILTER_CRUDE_TERMS` | Paths of the instructions and the term list |
+| `CLEANFILTER_CRUDE_MUTE` | `words` (default) mutes only the crude words when they can be placed; `line` always mutes the whole line |
 | `CLEANFILTER_CRUDE_DOWNLOAD` | `0` never downloads the local crude-line model |
 | `CLEANFILTER_SUMMARY_MODEL` | `qwen3-4b` (default), `phi4-mini`, `qwen2.5-1.5b` |
 | `CLEANFILTER_SUMMARY_DOWNLOAD` | `0` never downloads the card-text model |
