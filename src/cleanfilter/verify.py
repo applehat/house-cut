@@ -6,7 +6,10 @@ and transcribed. Every listed word still recognisable is reported with its time 
 belongs to ("leak": a mute that does not cover the word) or none ("miss": the word was never
 listed). Words the reviewer chose to keep are not reported.
 
---fix widens the leaking segments and adds a mute for each miss, then repeats (up to `rounds`).
+--fix widens the leaking segments and adds a mute for each miss, then listens again around them (up to `rounds`).
+One pass over a film misses words, so with a fix the whole film is listened to again until a pass hears nothing
+(up to `passes`). What was listened to is kept in the result ("checked"): a render after a small change
+(`changed_only`) listens only where the review is different now.
 """
 from __future__ import annotations
 
@@ -463,7 +466,61 @@ def keep_repairs(stored: dict, new_segs: list[dict], seen: int | None) -> bool:
     return did
 
 
-def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds: int = 3, mute_mode: str | None = None,
+PASSES = 4               # most times one repair listens to the whole film
+CHECKED_FORMAT = 1       # raise it when the check hears differently: every film is then listened to in full again
+CHANGED_MAX_PART = 0.4   # more of the film than this to listen to again: then all of it
+
+
+def _state(doc: dict) -> list[list]:
+    """What the review silences, and which words it keeps on purpose: [start, end, how]."""
+    out = []
+    for s in doc.get("segments", []):
+        how = s.get("action")
+        if how == "mute":
+            every = s["mute_all"] if s.get("mute_all") is not None else (s.get("mute_auto") or {}).get("all")
+            how = "mute, undecided" if every is None else "mute, every channel" if every else "mute, dialogue"
+        elif how not in ("cut", "skip", "keep"):
+            continue
+        out.append([round(float(s["start"]), 3), round(float(s["end"]), 3), how])
+    return sorted(out)
+
+
+def _differ(old: list[list], new: list[list]) -> list[dict]:
+    """The places where two states are not the same, as changes ("to") for _windows_around."""
+    from collections import Counter
+    a, b = Counter(map(tuple, old)), Counter(map(tuple, new))
+    return [{"to": [x[0], x[1]]} for x in sorted(((a - b) + (b - a)))]
+
+
+def _check_key(video: Path, wl, tracks: list[int], mute_mode: str, threshold_db: float, language: str, model: str | None,
+               device: str, backend: str | None) -> dict:
+    """Everything besides the review that decides what a check hears."""
+    from . import centre, profanity, render, reuse
+    choice = profanity.choose_backend(backend)
+    return {"format": CHECKED_FORMAT, "film": reuse.identity(video), "tracks": list(tracks), "mute_mode": mute_mode,
+            "levels": [threshold_db, centre.loud_db(), render.duck_db()], "language": language,
+            "words": reuse.digest(sorted([e.text, e.tier] for e in wl.entries)),
+            "speech": [choice["backend"], "cpu" if device == "cpu" else choice.get("device"),
+                       model if model and model != "auto" else profanity.default_model(choice["backend"])]}
+
+
+def _changed_since(review_path: Path, key: dict, state: list[list], film_s: float) -> list[dict] | None:
+    """Where the review differs from what the last check listened to, and the places it could not repair.
+    None: there is no such check, or too much is different."""
+    try:
+        old = read_json(verify_path_for(review_path)).get("checked")
+        if not old or old["key"] != key:
+            return None
+        diff = _differ(old["state"], state) + [{"to": [float(a), float(b)]} for a, b in old["open"]]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if sum(b - a for a, b in _windows_around(diff, film_s)) > CHANGED_MAX_PART * film_s:
+        return None
+    return diff
+
+
+def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds: int = 3, passes: int = PASSES,
+        changed_only: bool = False, mute_mode: str | None = None,
         stream: int | None = None, model: str | None = None, language: str | None = None, device: str = "auto",
         backend: str | None = None, threshold_db: float = -12.0, tiers: list[str] | None = None,
         wordlist: str | None = None, log=sys.stderr) -> dict:
@@ -483,9 +540,20 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     guessed: list[dict] = []
     items: list[dict] = []
     unverified = 0
-    last_changes: list[dict] = []
+    film_s = float(media.duration(video) or 0)
+    key = _check_key(video, wl, tracks, mute_mode, threshold_db, language, model, device, backend)
+    # None: listen to the whole film; else only around these changes
+    scope = _changed_since(review_path, key, _state(doc), film_s) if changed_only else None
+    since_last = scope is not None      # this run only looks at what changed since the last check
+    full, tries, failed_close = 0, 0, False
+    # the mutes to listen to up close: None = all of them, else these ids
+    close_ids: set | None = None
+    if since_last and not scope:
+        print("[verify] nothing changed since the last check: not listening again", file=log, flush=True)
+        rounds_out.append({"round": 1, "recognisable": 0, "leaks": 0, "misses": 0, "elapsed_s": 0.0,
+                           "scope": "nothing changed since the last check", "guessed": 0})
     with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
-        cache = AudioCache(video, tracks, Path(td), log)
+        cache = None if since_last and not scope else AudioCache(video, tracks, Path(td), log)
         try:
             def decide():
                 # what the review has no answer for yet is decided here and written there
@@ -493,38 +561,54 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                 new = muteplan.ensure(video, doc, transcribe=True, stream=stream, log=log,
                                       reader=cache.reader(stream), threshold_db=threshold_db)
                 muteplan.record(review_path, doc, new)
-            if mute_mode == "centre":
+            if cache is not None and mute_mode == "centre":
+                before = _state(doc)
                 decide()
-            for rn in range(1, (rounds if fix else 1) + 1):
+                if since_last:
+                    scope = _changed_since(review_path, key, _state(doc), film_s) or _differ(before, _state(doc)) or scope
+            if cache is not None and since_last:
+                close_ids = {s.get("id") for s in doc.get("segments", []) if s.get("action") == "mute" and any(
+                    float(c["to"][0]) < float(s["end"]) and float(s["start"]) < float(c["to"][1]) for c in scope)}
+                print(f"[verify] {len(scope)} place(s) changed since the last check: listening only there",
+                      file=log, flush=True)
+            rn = 0
+            while cache is not None:
+                rn += 1
                 t1 = time.time()
+                whole = scope is None
+                full += whole
+                if whole and full > 1:
+                    print(f"[verify] round {rn}: listening to the whole film again (pass {full})", file=log, flush=True)
                 found, notes_all, tinfo_all, silent_hits, close_error = [], {}, {}, [], None
                 for tr in tracks:
                     print(f"[verify] round {rn}: building the clean audio of stream {tr} "
                           f"({mute_mode} muting)", file=log, flush=True)
                     samples, notes = clean_mono(cache, doc, tr, mute_mode, threshold_db, memos[tr], log)
-                    # round 1 listens to the whole film; later rounds only around what the last fix changed
-                    windows = None if rn == 1 else _windows_around(last_changes, len(samples) / RATE)
+                    windows = None if whole else _windows_around(scope, len(samples) / RATE)
                     if windows is not None:
                         print(f"[verify] round {rn}: listening to {len(windows)} window(s) around the "
-                              f"{len(last_changes)} segments the last fix changed", file=log, flush=True)
+                              + (f"{len(scope)} places that changed since the last check" if since_last and rn == 1 else
+                                 f"{len(scope)} segments the last fix changed"), file=log, flush=True)
                     words, tinfo = _listen(samples, Path(td), windows, model, language, device, backend, log)
                     def again(wins, samples=samples):
                         print(f"[verify] listening again to {len(wins)} window(s) where a word was heard in silence",
                               file=log, flush=True)
                         return classify(_listen(samples, Path(td), wins, model, language, device, backend, log)[0], doc, wl)
-                    its, ghosts = place_silent(classify(words, doc, wl), samples, again if rn == 1 else None)
+                    its, ghosts = place_silent(classify(words, doc, wl), samples, again if whole else None)
                     silent_hits += [dict(g, track=tr) for g in ghosts]
                     try:
-                        its += close_listen(samples, doc, wl, None if rn == 1 else {c["segment_id"] for c in last_changes},
+                        # up close a mute that did not change sounds as it did: only new and changed ones again
+                        its += close_listen(samples, doc, wl, close_ids,
                                             language=language, device=device, backend=backend, model=model, log=log)
                     except Exception as e:  # noqa: BLE001  the whole-film check still counts
                         print(f"[verify] the close check could not run: {e}", file=log, flush=True)
-                        close_error = str(e)[:300]
+                        close_error, failed_close = str(e)[:300], True
                     del samples
                     for it in its:
                         it["track"] = tr
                     found += its
                     notes_all[tr], tinfo_all = notes, tinfo
+                close_ids = set()
                 items = sorted(found, key=lambda x: (x["start"], x["track"]))
                 notes = {"tracks": {str(t): n for t, n in notes_all.items()},
                          "mute_mode": notes_all[stream]["mute_mode"],
@@ -533,34 +617,57 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                 leaks = sum(1 for i in items if i["kind"] == "leak")
                 rounds_out.append({"round": rn, "recognisable": len(items), "leaks": leaks,
                                    "misses": len(items) - leaks, "elapsed_s": round(time.time() - t1, 1),
-                                   "scope": "whole film" if rn == 1 else "around the last fix", "guessed": len(silent_hits),
+                                   "scope": "whole film" if whole else "around what changed since the last check"
+                                   if since_last and rn == 1 else "around the last fix", "guessed": len(silent_hits),
                                    **({"close_check_error": close_error} if close_error else {}), **notes, **tinfo})
                 guessed += silent_hits
                 if first is None:
                     first = items
                 print(f"[verify] round {rn}: {len(items)} listed words still recognisable "
                       f"({leaks} in a mute, {len(items) - leaks} with no segment)", file=log, flush=True)
-                if not fix or not items:
+                if not fix:
                     break
+                more = not since_last and full < passes     # the whole film may be listened to once more
+                if not items:
+                    if whole or not more:
+                        break
+                    scope, tries = None, 0      # the fixes hold; a fresh pass finds what the last one missed
+                    continue
                 ch = apply_fix(doc, items, mute_mode == "centre", rn)
                 if not ch:
                     break
+                fixed = _state(doc)
                 save_fixes(review_path, doc, ch)
                 changes_all += ch
-                last_changes = ch
+                # and what the reviewer saved meanwhile: it is in the review now, and nobody has listened to it
+                scope = ch + _differ(fixed, _state(doc))
+                close_ids = {s.get("id") for s in doc["segments"] if any(
+                    float(c["to"][0]) < float(s["end"]) and float(s["start"]) < float(c["to"][1]) for c in scope)}
+                tries += 1
                 print(f"[verify] round {rn}: widened/added {len(ch)} segments", file=log, flush=True)
-                if rn == rounds:
+                if tries >= rounds:
+                    if more:
+                        scope, tries = None, 0
+                        continue
                     unverified = len(ch)  # the last round's fixes are saved but not listened to again
                     break
             if changes_all and mute_mode == "centre":
                 decide()    # for the mutes that moved or are new, or the next check would still have to
         finally:
-            decode_s = cache.decode_s
-            cache.close()
+            decode_s = 0.0
+            if cache is not None:
+                decode_s = cache.decode_s
+                cache.close()
+    # True: the last time the whole film was listened to, nothing was heard; None: this run did not listen to all of it
+    settled = None if not full else next(r for r in reversed(rounds_out) if r["scope"] == "whole film")["recognisable"] == 0
+    # a check that only reports leaves what it heard for the next repair, which starts from the whole film
+    checked = None
+    if not failed_close and not unverified and (fix or not items):
+        checked = {"key": key, "state": _state(doc), "open": [[i["start"], i["end"]] for i in items]}
     result = {"schema": SCHEMA, "version": 1, "video": str(video), "review": str(review_path),
               "created_at": review_mod.now(), "audio_stream": stream, "audio_streams": tracks, "mute_mode": mute_mode, "fix": fix,
               "initial_count": len(first or []), "remaining": len(items), "items": items, "initial_items": first or [],
-              "guessed": guessed,
+              "guessed": guessed, "passes": full, "settled": settled, "checked": checked,
               "changes": changes_all, "unverified_changes": unverified, "rounds": rounds_out, "decode_s": decode_s, "elapsed_s": round(time.time() - t0, 1)}
     write_json(verify_path_for(review_path), result)
     return result
@@ -569,10 +676,16 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
 def summary_line(res: dict) -> str:
     n = len(res.get("guessed") or [])
     failed = next((r["close_check_error"] for r in res["rounds"] if r.get("close_check_error")), None)
+    if res["rounds"] and res["rounds"][0]["scope"].startswith("nothing changed"):
+        return "nothing changed since the last check, so nothing was listened to again"
+    fixes = len(res.get("changes") or [])
     return (f"{res['initial_count']} listed words recognisable"
             + (f" before the fix, {res['remaining']} in the last of {len(res['rounds'])} check(s)"
                + (f"; {res['unverified_changes']} more fixes were saved after it, not re-checked"
-                  if res.get("unverified_changes") else "") if res["fix"] else "")
+                  if res.get("unverified_changes") else "")
+               + (f"; {fixes} repairs, the whole film was heard {res['passes']} times" if res.get("passes", 0) > 1 else "")
+               + ("; the last whole pass still found words (they are repaired), so there may be more"
+                  if res.get("settled") is False and not res["remaining"] else "") if res["fix"] else "")
             + (f"; {n} more were only guessed, the clean sound is silent there" if n else "")
             + (f"; the close check of each mute could not run ({failed[:120]})" if failed else "")
             + f" ({res['elapsed_s']}s)")

@@ -114,7 +114,9 @@ class RunTests(unittest.TestCase):
     def test_fix_repeats_until_clean_and_marks_new_segments(self):
         with mock.patch.object(verify, "_transcribe", self.fake):
             r = verify.run(self.video, self.review, fix=True, log=io.StringIO())
-        self.assertEqual((r["initial_count"], r["remaining"], len(r["rounds"])), (2, 0, 2))
+        self.assertEqual((r["initial_count"], r["remaining"], len(r["rounds"])), (2, 0, 3))
+        self.assertEqual([x["scope"] for x in r["rounds"]], ["whole film", "around the last fix", "whole film"])
+        self.assertEqual((r["passes"], r["settled"]), (2, True))
         self.assertEqual(r["unverified_changes"], 0)
         saved = json.loads(self.review.read_text())["segments"]
         self.assertEqual(len(saved), 2)

@@ -80,10 +80,114 @@ class FastVerifyTests(unittest.TestCase):
 
         with mock.patch.object(verify, "_transcribe", fake):
             r = verify.run(self.video, review, fix=True, mute_mode="all", log=io.StringIO())
-        self.assertEqual((r["initial_count"], r["remaining"], len(r["rounds"])), (1, 0, 2))
+        self.assertEqual((r["initial_count"], r["remaining"], len(r["rounds"])), (1, 0, 3))
         self.assertGreater(lengths[0], 19)                      # round 1: the whole film
         self.assertLess(lengths[1], 2 * verify.WINDOW_PAD + 3)   # round 2: one window around the new mute
         self.assertEqual(r["rounds"][1]["scope"], "around the last fix")
+
+    def check(self, review, hear, **kw):
+        """verify.run where the n-th listening (from 1) hears hear.get(n) of the whole film's words, seconds
+        listened to in self.lengths; a word in a window is not modelled (the windows hear nothing)."""
+        import wave
+        self.lengths = []
+
+        def fake(wav, model, language, device, backend, log):
+            with wave.open(str(wav)) as w:
+                self.lengths.append(w.getnframes() / w.getframerate())
+            return hear.get(len(self.lengths), []), {"backend": "x", "model": "m", "device": "cpu", "transcribe_s": 0.1}
+
+        self.log = io.StringIO()
+        with mock.patch.object(verify, "_transcribe", fake):
+            return verify.run(self.video, review, mute_mode="all", log=self.log, **kw)
+
+    def fresh(self, name, *segs):
+        review = Path(self.td.name) / f"{name}.cleanfilter.json"
+        review.write_text(json.dumps(self.doc(*segs)))
+        verify.verify_path_for(review).unlink(missing_ok=True)
+        return review
+
+    def edit(self, review, f):
+        d = json.loads(review.read_text())
+        f(d["segments"])
+        review.write_text(json.dumps(d))
+
+    def test_the_whole_film_again_until_a_pass_hears_nothing(self):
+        review = self.fresh("until", (5.0, 5.5))
+        r = self.check(review, {1: [W(15.0, 15.4, "shit")], 3: [W(10.0, 10.4, "bitch")]}, fix=True)
+        self.assertEqual([x["scope"] for x in r["rounds"]],
+                         ["whole film", "around the last fix", "whole film", "around the last fix", "whole film"])
+        self.assertEqual((r["passes"], r["settled"], r["remaining"], len(r["changes"])), (3, True, 0, 2))
+        self.assertIn("listening to the whole film again (pass 3)", self.log.getvalue())
+
+    def test_it_stops_and_says_so_when_every_pass_finds_something(self):
+        review = self.fresh("cap", (5.0, 5.5))
+        r = self.check(review, {1: [W(15.0, 15.4, "shit")], 3: [W(10.0, 10.4, "bitch")]}, fix=True, passes=2)
+        self.assertEqual((r["passes"], r["settled"], r["remaining"], r["unverified_changes"]), (2, False, 0, 0))
+        self.assertIn("there may be more", verify.summary_line(r))
+
+    def test_a_word_no_fix_reaches_does_not_go_on_for_ever(self):
+        review = self.fresh("stuck", (5.0, 5.5))
+        with mock.patch.object(verify, "apply_fix", return_value=[]):
+            r = self.check(review, {n: [W(19.0, 19.3, "shit")] for n in range(1, 99)}, fix=True)
+        self.assertEqual((len(r["rounds"]), r["remaining"]), (1, 1))
+        # and the next render looks there again
+        self.check(review, {}, fix=True, changed_only=True)
+        self.assertEqual(len(self.lengths), 1)
+        self.assertLess(self.lengths[0], 13)
+
+    def test_a_render_after_a_small_change_listens_only_there(self):
+        review = self.fresh("small", (2.0, 2.5), (17.0, 17.5))
+        self.check(review, {}, fix=True, changed_only=True)
+        self.assertGreater(self.lengths[0], 19)         # never checked: the whole film
+        self.check(review, {}, fix=True, changed_only=True)
+        self.assertEqual(self.lengths, [])              # nothing changed
+        self.assertIn("nothing changed", self.log.getvalue())
+        self.edit(review, lambda s: s[1].update(end=17.8))
+        r = self.check(review, {1: [W(1.0, 1.4, "shit")]}, fix=True, changed_only=True)
+        self.assertLess(self.lengths[0], 10)            # one window at the end of the film
+        self.assertEqual(r["rounds"][0]["scope"], "around what changed since the last check")
+        self.assertEqual(r["passes"], 0)
+        self.assertIsNone(r["settled"])
+        self.check(review, {}, fix=True, changed_only=True)
+        self.assertEqual(self.lengths, [])              # that was the last thing to hear
+        self.check(review, {}, fix=True)
+        self.assertGreater(self.lengths[0], 19)         # the Check mutes button: always everything
+
+    def test_a_removed_or_kept_mute_is_a_change_too(self):
+        for name, f in {"removed": lambda s: s.pop(1), "kept": lambda s: s[1].update(action="keep")}.items():
+            with self.subTest(name):
+                review = self.fresh(name, (2.0, 2.5), (17.0, 17.5))
+                self.check(review, {}, fix=True)
+                self.edit(review, f)
+                self.check(review, {}, fix=True, changed_only=True)
+                self.assertEqual(len(self.lengths), 1)
+                self.assertLess(self.lengths[0], 10)
+
+    def test_another_word_list_or_an_unrepaired_find_means_the_whole_film(self):
+        review = self.fresh("words", (2.0, 2.5))
+        self.check(review, {}, fix=True)
+        words = Path(self.td.name) / "w.txt"
+        words.write_text("[tier:strong]\nzounds\n[tier:moderate]\ndrat\n[tier:blasphemy]\negad\n")
+        self.check(review, {}, fix=True, changed_only=True, wordlist=str(words))
+        self.assertGreater(self.lengths[0], 19)
+        self.check(review, {1: [W(15.0, 15.4, "shit")]})     # only reports it
+        self.check(review, {}, fix=True, changed_only=True)
+        self.assertGreater(self.lengths[0], 19)
+
+    def test_an_edit_saved_while_the_repair_listens_is_listened_to(self):
+        review = self.fresh("meanwhile", (2.0, 2.5))
+        real = verify.save_fixes
+
+        def save(path, doc, ch):
+            if not getattr(self, "edited", False):
+                self.edited = True
+                self.edit(review, lambda s: s.append({"id": "s0050", "start": 8.0, "end": 8.4, "action": "mute",
+                                                      "category": "profanity"}))
+            real(path, doc, ch)
+
+        with mock.patch.object(verify, "save_fixes", save):
+            self.check(review, {1: [W(18.0, 18.4, "shit")]}, fix=True, passes=1)
+        self.assertGreater(self.lengths[1], 15)     # two windows: the new mute and the reviewer's own
 
     def test_window_words_are_mapped_back_to_film_time(self):
         samples = np.zeros(verify.RATE * 100, np.int16)

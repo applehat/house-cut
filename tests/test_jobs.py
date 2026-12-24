@@ -121,6 +121,32 @@ class TestProgress(unittest.TestCase):
         self.assertEqual([states(p)[k] for k in ("vsound", "repair", "prepare", "encode")],
                          ["skipped", "skipped", "done", "done"])
 
+    def test_a_check_after_a_small_change_says_so(self) -> None:
+        p = Progress("render", {})
+        self.run_log(p, ["[verify] nothing changed since the last check: not listening again", "ffmpeg -hide_banner"])
+        self.assertEqual([states(p)[k] for k in ("vlisten", "vclose", "repair", "encode")],
+                         ["skipped", "skipped", "skipped", "done"])
+        p = Progress("render", {})
+        self.run_log(p, ["[audio] using the kept audio of track(s) 0",
+                         "[verify] 1 place(s) changed since the last check: listening only there",
+                         "[verify] round 1: building the clean audio of stream 0 (centre muting)", LISTEN.format(12),
+                         "[verify] round 1: 0 listed words still recognisable (0 in a mute, 0 with no segment)"])
+        s = {x.id: x for x in p.steps}["vlisten"]
+        self.assertEqual((s.result, s.learn), ("no listed word is heard; only where the review changed", False))
+
+    def test_the_whole_film_again_is_shown_in_the_repair(self) -> None:
+        p = Progress("render", {})
+        p.film_s = FILM
+        p.begin(0)
+        for ln in (*RENDER_LOG[:RENDER_LOG.index("[verify] round 2: 0 listed words still recognisable (0 in a mute, 0 with no segment)") + 1],
+                   "[verify] round 3: listening to the whole film again (pass 2)",
+                   "[verify] round 3: building the clean audio of stream 0 (centre muting)", LISTEN.format(3600)):
+            p.feed(ln, 1)
+        self.assertEqual(p.current.id, "repair")
+        self.assertTrue(p.current.detail.startswith("listening to the whole film again (pass 2): 1:00:00 / "))
+        p.feed('[verify-result] {"remaining": 0, "settled": false}', 2)
+        self.assertIn("there may be more", {x.id: x for x in p.steps}["repair"].result)
+
     def test_two_audio_tracks_share_the_listening(self) -> None:
         p = Progress("verify", {})
         p.film_s = FILM

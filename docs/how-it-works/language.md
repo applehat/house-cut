@@ -84,13 +84,20 @@ never listed). Words in segments you set to **keep** are not reported. The resul
 review (`<name>.cleanfilter.verify.json`). In the review screen, **Check mutes** runs it as a job on the
 saved review and lists the findings: each time jumps to that moment, **Widen** extends the mute over the word
 and **Add mute** creates a segment for a miss (marked `source: check`). With `--fix` the command does that
-itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are marked `source: verify`. After a
+itself, listens again around what it changed (up to 3 rounds, `--verify-rounds`), and then to the whole film again; segments it adds are marked `source: verify`. After a
 render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
 pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
 *Repair mutes first* (`--verify-fix`; ticked by default in the Render dialog) fixes the review before encoding:
 it opens the audio the analysis kept (or decodes each track once; see [kept film audio](../reference/settings.md#kept-film-audio)), listens to the whole muted film, widens or adds mutes for every listed word
-still recognisable, then listens again around what it changed, up to three rounds (about 10 minutes on a
-two-hour film with two English tracks on an RTX 3070 Ti; measured once).
+still recognisable, then listens again around what it changed, up to three rounds. One pass over a film misses words
+(on one film a second pass heard four the first had not), so it then listens to the whole film again, until a pass hears
+nothing or it has done so four times (`--verify-passes`). If the last pass still found words, they are repaired and the
+result says there may be more. One pass takes about 10 minutes for a two-hour film with two English tracks on an
+RTX 3070 Ti, and about 25 minutes for an 88-minute film with two tracks on a Quadro M4000 (each measured once).
+A later render of the same film listens only around the mutes and kept words that are different since that check, and not at
+all when nothing is. It listens to the whole film again when the word list, the speech model, the muting mode or the film
+file changed, when a check without repair heard a word, or when the changes cover more than 40% of the film;
+`--verify-full` asks for it, and **Check mutes** always does.
 On a graphics card the check also listens to every word mute on its own, in short windows. That finds words a
 whole-film transcription misses: still in the other speakers, or cut off at the edge. Up close Whisper also guesses
 words from the sentence around them, so a hit only counts when it disappears once the spot is made fully silent or

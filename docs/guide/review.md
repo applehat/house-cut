@@ -112,7 +112,7 @@ itself.
 
 ## Check mutes
 
-Listens to the clean audio of the saved review and lists listed words that can still be
+Listens to the clean audio of the whole film, as the saved review has it, and lists listed words that can still be
 recognised (see [What each step does](../how-it-works/language.md#checking-the-mutes)). Each row jumps to that time; **Widen** and
 **Add mute** fix it in one click. *Muting on surround tracks* (under the title) chooses, per film, between
 silencing everything everywhere and the per-row choice.

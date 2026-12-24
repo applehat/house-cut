@@ -33,19 +33,16 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
   Not tried there: a real 4K or HDR source (scaling and tone-mapping), blur, an H.264 source on the GPU route.
 
 ## Next up (in the order the owner and I would take them)
-1. **The mute check on tower: slow, and one pass is not enough.** It listens to the whole film before every render
-   (about 25 of 38 minutes when one mute changed). And after a check that ended with "no listed word is heard", the
-   check of the next render heard four more words ("sucka" three times, "oh my god"). Proposal, not agreed yet:
-   a film's first render repeats whole-film passes until one finds nothing; later renders listen only around the mutes
-   that changed. Mind: the check listens to every same-language track (`media.plan_audio_tracks`), but with sound
-   stereo / 5.1 / both only the main track is written. Dropping the other one halves the time, but three of those four
-   words were heard only there, so do it together with the repeated passes, not alone.
-   Then a real 4K HDR film on tower.
+1. **Prove the new mute check on tower** (agreed and built Dec 24, tested on synthetic clips): a first repair listens to
+   the whole film until a pass hears nothing (at most 4), a later render only where the review changed. Why: on Men in
+   Black II one changed mute cost 38 minutes, and a second pass heard four words the first had not. Measure both there.
+   Later: the check listens to every same-language track, but with sound stereo / 5.1 / both only the main one is
+   written. Dropping the other halves a pass, but three of those four words were heard only there.
 2. **Loudness default.** Built (`loudness.py`: off, clearer, night; off by default). The owner picks by ear with
    `cleanfilter loudness-samples FILM --at 1:02:03`. Then: let Check mutes and the review preview use the chosen
    loudness (a trace of a word in the other channels plays 3 dB, or 5 dB with night, louder than the check hears it).
 3. **Owner questions:** is 10 GB right for the kept film audio (`audiocache.py`; it lies in the config folder unless a
-   work folder is set)? Should a mute repair end with whole-film passes until one finds nothing (some minutes each)?
+   work folder is set)?
    Should the crude-line request say that lines are muted from confidence 70 (it says 50; needs a paid comparison)?
 4. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
    route (its tone-mapping looked far too dark in a test); the Docker image has not run the route, and

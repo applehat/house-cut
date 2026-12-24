@@ -49,6 +49,7 @@ LANGUAGE = ("subs", "sound", "listen", "dialogue", "timing")
 KEPT = "kept from the last job"
 CHECK = ("vsound", "vlisten", "vclose")
 
+SHORT_CHECK = 0.3        # seconds per minute of film: a mute check that only listens where the review changed
 CREEP_MAX = 0.9          # a step that reports nothing is never taken to be further than this
 ETA_MIN_SECONDS = 20.0   # a running step must have been measured this long, ...
 ETA_MIN_PART = 0.02      # ... and have moved this far, before its speed counts
@@ -168,6 +169,7 @@ class Progress:
         self._track = 0
         self._repaired = 0
         self._heard_tracks: set[str] = set()
+        self._pass = 1        # how often the mute check listened to the whole film
         self._again = False   # listening once more to a few places: not the progress of the step
         self._times = times
         picture = cmd[cmd.index("--picture") + 1] if cmd and "--picture" in cmd[:-1] else ""
@@ -294,6 +296,9 @@ class Progress:
             self.start("listen", now)
         s = self.current
         if s is None or dur <= 0:
+            return
+        if s.id == "repair" and self._pass > 1:
+            s.detail = f"listening to the whole film again (pass {self._pass}): {clock(pos)} / {clock(dur)}"
             return
         if self._again and s.id == "vlisten":
             return
@@ -447,7 +452,20 @@ class Progress:
         cur = self.current
         m = re.match(r"round (\d+): (.*)", rest)
         rn, what = (int(m.group(1)), m.group(2)) if m else (0, rest)
-        if what.startswith("building the clean audio") and rn == 1:
+        if what.startswith("nothing changed since the last check"):
+            self.skip((*CHECK, "repair"), "nothing changed since the last check", now)
+        elif "changed since the last check: listening only there" in what:
+            for s in self.steps:
+                if s.id in ("vlisten", "vclose", "repair"):
+                    s.learn, s.weight = False, min(s.weight, SHORT_CHECK)
+            s = self._get("vlisten")
+            if s is not None:
+                s.result = "only where the review changed"
+        elif what.startswith("listening to the whole film again"):
+            self._pass += 1
+            if cur is not None and cur.id == "repair":
+                cur.detail = what
+        elif what.startswith("building the clean audio") and rn == 1:
             self._track += 1
             self._again = False
             self.start("vlisten", now)
@@ -482,11 +500,13 @@ class Progress:
         if not self._is("repair"):
             return
         try:
-            left = int(json.loads(rest).get("remaining"))
+            res = json.loads(rest)
+            left = int(res.get("remaining"))
         except (ValueError, TypeError, AttributeError):
-            left = None
+            res, left = {}, None
+        more = "; the last full pass still found some, there may be more" if left == 0 and res.get("settled") is False else ""
         self.close(("repair",), now, _count(self._repaired, "repair")
-                   + ("" if left is None else ", no listed word is heard" if not left else f", {_count(left, 'word')} still heard"))
+                   + ("" if left is None else ", no listed word is heard" if not left else f", {_count(left, 'word')} still heard") + more)
 
     def _render(self, tag: str, rest: str, now: float) -> None:
         cur = self.current

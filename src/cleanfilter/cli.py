@@ -447,13 +447,14 @@ def cmd_make_edl(a) -> int:
     return 0
 
 
-def _run_verify(video: Path, review_json: str, a, fix: bool) -> dict | None:
+def _run_verify(video: Path, review_json: str, a, fix: bool, changed_only: bool = False) -> dict | None:
     """Verification pass for render/verify commands; prints one machine-readable result line.
     Never raises: a failed check must not stop a render."""
     import json
     from . import verify
     try:
-        res = verify.run(video, review_json, fix=fix, rounds=a.verify_rounds, mute_mode=getattr(a, "mute_mode", None),
+        res = verify.run(video, review_json, fix=fix, rounds=a.verify_rounds, passes=max(1, a.verify_passes),
+                         changed_only=changed_only, mute_mode=getattr(a, "mute_mode", None),
                          stream=getattr(a, "audio_stream", None), model=getattr(a, "model", None),
                          device=getattr(a, "device", "auto"), backend=getattr(a, "backend", None),
                          threshold_db=getattr(a, "centre_threshold", -12.0),
@@ -462,7 +463,7 @@ def _run_verify(video: Path, review_json: str, a, fix: bool) -> dict | None:
         print(f"[verify] could not run: {e}", file=sys.stderr, flush=True)
         print("[verify-result] " + json.dumps({"error": str(e)}), file=sys.stderr, flush=True)
         return None
-    short = {k: res[k] for k in ("initial_count", "remaining", "fix", "mute_mode", "elapsed_s")}
+    short = {k: res[k] for k in ("initial_count", "remaining", "fix", "mute_mode", "elapsed_s", "passes", "settled")}
     short["rounds"] = len(res["rounds"])
     short["changes"] = len(res["changes"])
     short["by_kind"] = {k: sum(1 for i in res["items"] if i["kind"] == k) for k in ("leak", "miss")}
@@ -520,7 +521,7 @@ def cmd_render(a) -> int:
             raise SystemExit(f"No --edl given and no review file at {cand}")
         edl = str(cand)
     if a.verify_fix and not a.dry_run and str(edl).lower().endswith(".json"):
-        _run_verify(video, str(edl), a, True)   # fixes the review first; the result is the final state
+        _run_verify(video, str(edl), a, True, changed_only=not a.verify_full)   # fixes the review first; the result is the final state
     res = render(video, edl, out=a.output, edition=a.edition, out_dir=out_dir(a.out_dir), bleep=a.bleep,
                  force=a.overwrite, dry_run=a.dry_run, full_encode=a.full_encode, encoder=a.encoder, out_codec=a.codec,
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
@@ -890,8 +891,12 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--verify-fix", action="store_true",
                    help="before rendering, verify and repair the review: widen mutes that leak a word and add "
                         "mutes for words nobody listed, up to --verify-rounds rounds; new segments are "
-                        "marked source=verify")
-    q.add_argument("--verify-rounds", type=int, default=3)
+                        "marked source=verify. The whole film is listened to until a pass hears nothing (up to "
+                        "--verify-passes times); a later render only listens where the review has changed")
+    q.add_argument("--verify-rounds", type=int, default=3, help="most repairs in a row before the next pass (default 3)")
+    q.add_argument("--verify-passes", type=int, default=4, help="most times --verify-fix listens to the whole film (default 4)")
+    q.add_argument("--verify-full", action="store_true",
+                   help="with --verify-fix: listen to the whole film also when only a few mutes changed since the last check")
     q.add_argument("--picture", choices=["original", "1080p-sdr", "4k-sdr", "4k-hdr"], default=None,
                    help="picture of the clean edition: 1080p-sdr (default; scaled down and HDR converted to SDR, "
                         "small files), 4k-sdr, 4k-hdr (lower bitrate only) or original (untouched when nothing "
@@ -935,7 +940,8 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("video")
     q.add_argument("--review", help="review JSON (default: the video's review file)")
     q.add_argument("--fix", action="store_true", help="widen leaking mutes / add missing ones and repeat")
-    q.add_argument("--verify-rounds", type=int, default=3, help="most rounds with --fix (default 3)")
+    q.add_argument("--verify-rounds", type=int, default=3, help="most repairs in a row with --fix (default 3)")
+    q.add_argument("--verify-passes", type=int, default=4, help="most times --fix listens to the whole film (default 4)")
     q.add_argument("--mute-mode", choices=["all", "centre"], default=None, help="as for render (default: the review's)")
     q.add_argument("--centre-threshold", type=float, default=-12.0)
     q.add_argument("--audio-stream", type=int, default=None)
