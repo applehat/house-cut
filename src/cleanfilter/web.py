@@ -441,6 +441,7 @@ class ReviewUpdateRequest(BaseModel):
     segments: list[SegmentModel]
     subtitles: SubtitleOptions | None = None  # omitted = leave the film's setting unchanged
     audio: AudioOptions | None = None  # omitted = leave the film's setting unchanged
+    repair_seen: int | None = None  # the last mute repair the page knows of (review "repairs"); later ones are kept
 
 
 class SubtitlePreviewRequest(BaseModel):
@@ -694,6 +695,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                 seg_dict.setdefault(k, v)
             new_segs.append(seg_dict)
 
+        verify_mod.keep_repairs(doc, new_segs, body.repair_seen)
         muteplan.keep_newer(doc.get("segments") or [], new_segs)
         changed = muteplan.without(doc.get("segments") or []) != muteplan.without(new_segs)
         doc["segments"] = new_segs

@@ -65,6 +65,15 @@ segment records where it was found (`source`: `whisper`, `centre`, `subtitles`, 
 added by the mute check); the review panel shows it. Not used: vocal separation (Demucs), see the
 ROADMAP.
 
+## Analysing a film again
+
+The first analysis saves what it heard and where it placed each word, next to the review
+(`<name>.cleanfilter.language.json`). When you analyse the same file again, nothing is transcribed. Words, crude lines
+and channel decisions that are the same as before keep what was found for them, and the audio is not opened. After a
+change to the word list only the places of the new words are timed. With nothing changed, the mutes come out the same.
+`--transcribe-again` (or the option in the Analyze dialog) starts from nothing.
+A new analysis replaces the review, including the mutes a repair added to it.
+
 ## Checking the mutes
 
 `cleanfilter verify` builds the audio of the clean edition without the video
@@ -79,13 +88,19 @@ itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are mark
 render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
 pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
 *Repair mutes first* (`--verify-fix`; ticked by default in the Render dialog) fixes the review before encoding:
-it decodes each audio track once, listens to the whole muted film, widens or adds mutes for every listed word
+it opens the audio the analysis kept (or decodes each track once; see [kept film audio](../reference/settings.md#kept-film-audio)), listens to the whole muted film, widens or adds mutes for every listed word
 still recognisable, then listens again around what it changed, up to three rounds (about 10 minutes on a
 two-hour film with two English tracks on an RTX 3070 Ti; measured once).
 On a graphics card the check also listens to every word mute on its own, in short windows. That finds words a
 whole-film transcription misses: still in the other speakers, or cut off at the edge. Up close Whisper also guesses
 words from the sentence around them, so a hit only counts when it disappears once the spot is made fully silent or
 slightly wider. The repair then mutes every channel there, or widens the mute.
+A word the whole-film pass reports where the clean sound is silent is not counted as audible: Whisper's word times drift,
+and it guesses. Those places are listened to again in a short window, which finds the word if it is really nearby;
+otherwise it is only listed as guessed (`guessed` in the result). So a repaired review that is checked again by a
+recogniser that hears the same reports 0 and is not changed.
+You can keep the review open during a repair. Edits you save meanwhile are kept, and a page that was opened before the
+repair takes over its mutes the next time it saves.
 The check re-creates the clean audio with the render's filters rather than decoding the finished file, and with several
 kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
 understood by a person, and it is only as good as the wordlist.

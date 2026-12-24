@@ -64,9 +64,12 @@ def _drop_other_track(doc: dict, stream) -> None:
 
 
 def ensure(video: Path, doc: dict, *, transcribe: bool, stream: int | None = None, log=sys.stderr,
-           reader=None, muted_only: bool = False, threshold_db: float | None = None) -> dict[str, dict]:
+           reader=None, muted_only: bool = False, threshold_db: float | None = None,
+           scratch: str | Path | None = None) -> dict[str, dict]:
     """Decide the segments of a review that have no decision yet (with `transcribe`, also those whose other
-    channels were never listened to). Changes `doc`; returns the new decisions by segment id."""
+    channels were never listened to). Changes `doc`; returns the new decisions by segment id.
+    scratch: a folder to decode the track into when no earlier step kept it; without it (and without a
+    `reader`) each mute is then read from the film on its own."""
     from . import centre
     auds = [s for s in media.probe(video)["streams"] if s["codec_type"] == "audio"]
     if not auds:
@@ -93,8 +96,16 @@ def ensure(video: Path, doc: dict, *, transcribe: bool, stream: int | None = Non
         return {}
     print(f"[centre] audio stream {stream} ({lay.get('layout')}): deciding {len(todo)} mutes", file=log, flush=True)
     kw = {} if threshold_db is None else {"threshold_db": threshold_db}
-    pl = centre.plan(video, stream, [{"start": float(s["start"]), "end": float(s["end"])} for s in todo], lay=lay,
-                     transcribe=transcribe, log=log, reader=reader, **kw)
+    own = None
+    if reader is None and scratch is not None:
+        from .audiocache import LazyReader
+        reader = own = LazyReader(video, stream, scratch, log)
+    try:
+        pl = centre.plan(video, stream, [{"start": float(s["start"]), "end": float(s["end"])} for s in todo], lay=lay,
+                         transcribe=transcribe, log=log, reader=reader, **kw)
+    finally:
+        if own is not None:
+            own.close()
     got = {(w["start"], w["end"]): w for w in pl["windows"]}
     out = {}
     for s in todo:
@@ -105,6 +116,33 @@ def ensure(video: Path, doc: dict, *, transcribe: bool, stream: int | None = Non
                           "listened": bool(pl["transcribed"]) or kind == "heard", "at": [a, b]}
         out[s.get("id")] = s["mute_auto"]
     return out
+
+
+def saved_form(doc: dict) -> dict:
+    """The decisions of a finished analysis, to be used again by the next one of the same film."""
+    return {**(doc.get("mute_plan") or {}), "loud_db": _loud(),
+            "decisions": [s["mute_auto"] for s in doc.get("segments", []) if isinstance(s.get("mute_auto"), dict)]}
+
+
+def _loud() -> float:
+    from .centre import loud_db
+    return loud_db()
+
+
+def restore(doc: dict, saved: dict | None) -> int:
+    """Give the segments of a new analysis the decisions an earlier one made for exactly these edges on the same
+    track. Returns how many got one."""
+    if not saved or saved.get("stream") is None or saved.get("loud_db") != _loud():
+        return 0
+    by = {tuple(d["at"]): d for d in saved.get("decisions") or [] if d.get("at")}
+    doc["mute_plan"] = {k: saved.get(k) for k in ("stream", "layout", "centre")}
+    n = 0
+    for s in doc.get("segments", []):
+        d = by.get((float(s["start"]), float(s["end"])))
+        if d is not None and wants_plan(s):
+            s["mute_auto"] = dict(d)
+            n += 1
+    return n
 
 
 def keep_newer(old: list[dict], new: list[dict]) -> None:

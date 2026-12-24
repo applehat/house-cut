@@ -709,6 +709,8 @@ function rvAutosaveTick() {
   saveReview({ auto: true });
 }
 
+function rvLastRepair(r) { return ((r && r.repairs) || []).reduce(function(n, x) { return Math.max(n, x.n || 0); }, 0); }
+
 async function saveReview(opts) {
   opts = opts || {};
   if (!currentReview || !currentVideoId) return;
@@ -721,17 +723,27 @@ async function saveReview(opts) {
       return;
     }
   }
-  const vid = currentVideoId, rev = rv.rev;
+  const vid = currentVideoId, rev = rv.rev, seen = rvLastRepair(currentReview);
   const body = JSON.stringify({ segments: currentReview.segments.map(function(s) {
     const o = Object.assign({}, s); o.reviewed = !!s.reviewed; return o;
   }), subtitles: { style: (currentReview.subtitles && currentReview.subtitles.style) || null },
-    audio: { mute_mode: (currentReview.audio && currentReview.audio.mute_mode) || null } });
+    audio: { mute_mode: (currentReview.audio && currentReview.audio.mute_mode) || null }, repair_seen: seen });
   const p = (async function() {
     try {
       const data = await api("/api/review/" + encodeURIComponent(vid), { method: "PUT", body: body });
       if (vid !== currentVideoId) return;
       currentVideo = data.video;
-      for (const k of Object.keys(data.review || {})) if (k !== "segments") currentReview[k] = data.review[k];
+      const repaired = rvLastRepair(data.review) !== seen;   // a mute repair ran while this page was open: show its mutes
+      for (const k of Object.keys(data.review || {})) if (k !== "segments" && !(repaired && k === "repairs")) currentReview[k] = data.review[k];
+      if (repaired && rv.rev === rev) {
+        currentReview.segments = data.review.segments;
+        currentReview.repairs = data.review.repairs;
+        rvIndex();
+        if (rv.sel && !rv.byId.has(rv.sel)) rv.sel = rv.sorted.length ? rv.sorted[0].id : null;
+        rvRenderAll();
+        rvLoadSound();
+        toast("The mute repair changed some mutes; they are shown now");
+      }
       if (data.review && !data.review.subtitles && rv.rev === rev) delete currentReview.subtitles;
       if (data.review && !data.review.audio && rv.rev === rev) delete currentReview.audio;
       rv.saveErr = "";

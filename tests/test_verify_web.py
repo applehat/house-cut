@@ -35,6 +35,24 @@ class TestVerifyApi(unittest.TestCase):
     def _put(self, **extra):
         return self.client.put(f"/api/review/{self.vid}", json={"segments": self.segs, **extra})
 
+    def test_a_page_opened_before_a_repair_saves_without_undoing_it(self):
+        page = self._put().json()["review"]
+        rp = next((self.tmp / "_reviews").glob("*.cleanfilter.json"))
+        doc = json.loads(rp.read_text())
+        sid = doc["segments"][0]["id"]
+        changes = verify.apply_fix(doc, [{"start": 2.1, "end": 2.3, "word": "shit", "matched": "shit", "kind": "leak",
+                                          "segment_id": sid},
+                                         {"start": 3.0, "end": 3.2, "word": "damn", "matched": "damn", "kind": "miss",
+                                          "segment_id": None}], False, 1)
+        verify.save_fixes(rp, doc, changes)
+        url = f"/api/review/{self.vid}"
+        stale = {"segments": page["segments"], "repair_seen": 0}
+        got = self.client.put(url, json=stale).json()["review"]
+        self.assertEqual([(s["start"], s["end"]) for s in got["segments"]], [(1.0, 2.7), (2.92, 3.6)])
+        # the page now knows of the repair: deleting its mute is the reviewer's choice
+        kept = {"segments": got["segments"][:1], "repair_seen": got["repairs"][-1]["n"]}
+        self.assertEqual(len(self.client.put(url, json=kept).json()["review"]["segments"]), 1)
+
     def test_verify_needs_a_review(self) -> None:
         r = self.client.post("/api/jobs/verify", json={"video_id": self.vid})
         self.assertEqual(r.status_code, 400)

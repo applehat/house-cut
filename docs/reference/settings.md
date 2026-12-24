@@ -20,6 +20,8 @@ variables cover the rest. All of them are optional.
 | `CLEANFILTER_EDITION` | Edition name for copies next to the original (`Clean`) |
 | `CLEANFILTER_REVIEW_DIR` | Keep review files here instead of next to the films |
 | `CLEANFILTER_WORK_DIR` | Folder for detector output, and for new reviews when `CLEANFILTER_REVIEW_DIR` is not set |
+| `CLEANFILTER_AUDIO_CACHE_GB` | Most disk space for [kept film audio](#kept-film-audio), in GB (`10`; `0` keeps nothing) |
+| `CLEANFILTER_AUDIO_CACHE_DIR` | Folder for it (`audio-cache` in the work folder, or in the config folder when no work folder is set) |
 | `CLEANFILTER_MODELS_DIR` | Folder for downloaded models |
 | `CLEANFILTER_PORT` | Port of the web page (`8787`) |
 
@@ -34,6 +36,14 @@ variables cover the rest. All of them are optional.
 You can change these later without losing reviews. One in the review folder is always used; without one there, the app takes the
 most recently saved review in the work folder or next to the film. Reviews are not moved, and an edit is saved where the
 review was found.
+
+### Kept film audio
+
+Decoding the sound of a film takes minutes, and the analysis, the crude lines, the mute repair and **Check mutes**
+all need it. The first of them keeps the decoded speech-quality audio (16 kHz, every channel) and the others open it.
+Two hours take about 0.7 GB for a stereo track, 1.6 GB for 5.1 and 2.1 GB for 7.1. When the limit is reached, the audio
+used longest ago is removed. A film that was replaced is decoded again. If the folder is full or cannot be written,
+everything works as before, only slower. You can delete the folder whenever no job is running.
 
 ## Rendering
 

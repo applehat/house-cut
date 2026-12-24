@@ -41,3 +41,6 @@ config/plex-connection.json*
 
 # built documentation
 /site/
+
+# decoded film audio kept between steps when no work or config folder is set
+config/audio-cache/
