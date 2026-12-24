@@ -43,6 +43,9 @@ $CF analyze "$V" --scenes                                        # include scene
 $CF make-edl "Movie (2010).cleanfilter.json" -o "Movie (2010)"   # .edl + .combined.json
 ```
 
+`render`, `verify` and `narrow-crude` find the film's review [wherever the settings put it](settings.md#where-reviews-are-kept);
+`--review-dir DIR` looks in that folder only.
+
 Useful options: `--review-dir`, `--work-dir`, `--out-dir`, `--edition Name`,
 `--encoder auto|nvenc|qsv|vaapi|software`, `--codec auto|h264|hevc`,
 `--blur-method gaussian|box|pixelate`, `--blur-boxes interpolate|hold`,

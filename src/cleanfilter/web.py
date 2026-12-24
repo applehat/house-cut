@@ -67,6 +67,10 @@ class WebSettings:
     whisper_model: str = field(default_factory=lambda: os.environ.get("CLEANFILTER_WHISPER_MODEL") or "small")
     preview_dir: Path = field(default_factory=lambda: Path(tempfile.gettempdir()) / "cleanfilter-previews")
 
+    def review_path(self, video: Path) -> Path:
+        """The film's review file (see review.find_review): the one place the web app gets it from."""
+        return review.find_review(video, self.review_dir, self.work_dir)
+
     def target_path(self, video: Path, override_mode: str | None = None, ext: str = ".mkv") -> tuple[Path, Path | None]:
         """(expected output file, --out-dir for the render or None) for the given output mode."""
         mode = (override_mode or self.output_mode or "same-folder").strip().lower()
@@ -281,7 +285,7 @@ class LibraryIndex:
 
     def enrich(self, item: dict[str, Any], jobs: JobQueue) -> dict[str, Any]:
         video: Path = item["path"]
-        rp = review.review_path_for(video, self.settings.review_dir)
+        rp = self.settings.review_path(video)
         review_status = "none"
         seg_counts = None
         duration = None
@@ -637,7 +641,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def api_get_review(video_id: str) -> dict[str, Any]:
         item = _require_video(video_id)
         enriched = index.enrich(item, jobs)
-        rp = review.review_path_for(item["path"], cfg.review_dir)
+        rp = cfg.review_path(item["path"])
         if not rp.exists():
             return {"video": enriched, "review": None}
         doc = read_json(rp)
@@ -646,7 +650,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     @app.put("/api/review/{video_id}")
     def api_put_review(video_id: str, body: ReviewUpdateRequest) -> dict[str, Any]:
         item = _require_video(video_id)
-        rp = review.review_path_for(item["path"], cfg.review_dir)
+        rp = cfg.review_path(item["path"])
         if not rp.exists():
             # Allow creating a manual review file even before analyze
             doc = review.build(item["path"], None, None, {"manual": True})
@@ -754,7 +758,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                            "reason": f"Downloading the summary model ({st['model']}, about {st['size_mb'] // 1000 + 1} GB) "
                                      f"on first use: {st.get('download_pct', 0)}%. Try again when it is done."}
         video: Path = item["path"]
-        rp = review.review_path_for(video, cfg.review_dir)
+        rp = cfg.review_path(video)
         doc = read_json(rp) if rp.exists() else None
         key = str(video)
         mtime = video.stat().st_mtime
@@ -786,7 +790,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         from .wordlist import WordList, DEFAULT_TIERS
         item = _require_video(video_id)
         p: Path = item["path"]
-        rp = review.review_path_for(p, cfg.review_dir)
+        rp = cfg.review_path(p)
         doc = read_json(rp) if rp.exists() else None
         key = (video_id, int(item["mtime"]))
         if key not in subtitle_cache:
@@ -849,7 +853,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def api_split_segment(video_id: str, seg_id: str) -> dict[str, Any]:
         """Split a joined language segment (a run of dense swearing) back into its individual words."""
         item = _require_video(video_id)
-        rp = review.review_path_for(item["path"], cfg.review_dir)
+        rp = cfg.review_path(item["path"])
         if not rp.exists():
             raise HTTPException(status_code=404, detail="No review file")
         doc = read_json(rp)
@@ -876,7 +880,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         from .wordlist import WordList
         item = _require_video(video_id)
         video = Path(item["path"])
-        rp = review.review_path_for(video, cfg.review_dir)
+        rp = cfg.review_path(video)
         doc = read_json(rp) if rp.exists() else None
         key = (str(video), video.stat().st_mtime if video.exists() else 0)
         if key not in _clean_sub_cache:  # reading embedded tracks scans the whole file: keep it
@@ -903,7 +907,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     @app.post("/api/review/{video_id}/approve")
     def api_approve_review(video_id: str, body: ApproveRequest | None = None) -> dict[str, Any]:
         item = _require_video(video_id)
-        rp = review.review_path_for(item["path"], cfg.review_dir)
+        rp = cfg.review_path(item["path"])
         if not rp.exists():
             raise HTTPException(status_code=404, detail="No review file found; run Analyze first")
         doc = read_json(rp)
@@ -922,7 +926,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         before this was stored get it here from the loudness of each word; listening for the word in the
         other channels is left to the mute check and the render (`listened` false until then)."""
         item = _require_video(video_id)
-        rp = review.review_path_for(item["path"], cfg.review_dir)
+        rp = cfg.review_path(item["path"])
         if not rp.exists():
             raise HTTPException(status_code=404, detail="No review file found; run Analyze first")
         with mute_plan_lock:
@@ -945,7 +949,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
 
     def review_mute_mode(p: Path) -> str:
         try:
-            doc = read_json(review.review_path_for(p, cfg.review_dir))
+            doc = read_json(cfg.review_path(p))
             m = str((doc.get("audio") or {}).get("mute_mode") or "")
             return m if m in ("all", "centre") else render_mod.DEFAULT_MUTE_MODE
         except Exception:
@@ -1080,7 +1084,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         """Titles whose review JSON is waiting for approval, newest update first."""
         out = []
         for it in index.all_items():
-            rp = review.review_path_for(it["path"], cfg.review_dir)
+            rp = cfg.review_path(it["path"])
             if not rp.exists():
                 continue
             try:
@@ -1158,7 +1162,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         p: Path = item["path"]
         draw: list[list[Any]] = []
         if segment and boxes:
-            rp = review.review_path_for(p, cfg.review_dir)
+            rp = cfg.review_path(p)
             if rp.exists():
                 try:
                     doc = read_json(rp)
@@ -1265,7 +1269,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             video_path=video,
             cmd=cmd,
             options=body.model_dump(),
-            expected_output=str(review.review_path_for(video, cfg.review_dir)),
+            expected_output=str(review.new_review_path(video, cfg.review_dir, cfg.work_dir)),
             origin=origin,
             reason=reason,
         )
@@ -1280,7 +1284,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def api_start_render(body: RenderRequest) -> dict[str, Any]:
         item = _require_video(body.video_id)
         video: Path = item["path"]
-        rp = review.review_path_for(video, cfg.review_dir)
+        rp = cfg.review_path(video)
         if not rp.exists():
             raise HTTPException(status_code=400, detail="No review file found; run Analyze first")
         doc = read_json(rp)
@@ -1347,7 +1351,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         """Check mutes: build the review's clean audio, transcribe it, list listed words still audible."""
         item = _require_video(body.video_id)
         video: Path = item["path"]
-        rp = review.review_path_for(video, cfg.review_dir)
+        rp = cfg.review_path(video)
         if not rp.exists():
             raise HTTPException(status_code=400, detail="No review file found; run Analyze first")
         cmd = [sys.executable, "-m", "cleanfilter", "verify", str(video), "--review", str(rp)]
@@ -1367,7 +1371,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def api_get_verify(video_id: str) -> dict[str, Any]:
         """The newest verification result of this film (from Check mutes, verify, or a render)."""
         item = _require_video(video_id)
-        rp = review.review_path_for(item["path"], cfg.review_dir)
+        rp = cfg.review_path(item["path"])
         vp = verify_mod.verify_path_for(rp)
         if not vp.exists():
             return {"result": None}

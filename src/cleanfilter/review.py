@@ -55,6 +55,30 @@ def review_path_for(video: Path, review_dir: Path | None = None) -> Path:
     return d / f"{video.stem}.cleanfilter.json"
 
 
+def new_review_path(video: Path, review_dir: Path | None = None, work_dir: Path | None = None) -> Path:
+    """Where an analysis writes the review: the review folder, else the work folder, else next to the film."""
+    return review_path_for(video, review_dir or work_dir)
+
+
+def find_review(video: Path, review_dir: Path | None = None, work_dir: Path | None = None) -> Path:
+    """The review of a film, for everything that reads or edits one; `new_review_path` when there is none yet.
+
+    One in the review folder wins. Otherwise the most recently saved one in the work folder or next to the
+    film: the settings may have changed since, and older versions looked next to the film only.
+    """
+    home = new_review_path(video, review_dir, work_dir)
+    if review_dir and home.is_file():
+        return home
+    found = []
+    for p in dict.fromkeys((home, review_path_for(video, work_dir), review_path_for(video))):
+        try:
+            if p.is_file():
+                found.append((p.stat().st_mtime_ns, p))
+        except OSError:
+            pass
+    return max(found, key=lambda x: x[0])[1] if found else home
+
+
 def _video_info(video: Path, duration: float) -> dict:
     st = video.stat()
     return {"path": str(video.resolve()), "name": video.name, "duration": round(duration, 3),

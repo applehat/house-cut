@@ -1,6 +1,7 @@
 # Review file format
 
-The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (schema `cleanfilter-review` v1).
+The review of a film is a JSON file, `<video>.cleanfilter.json` (schema `cleanfilter-review` v1), next to the film
+unless [another folder is set](settings.md#where-reviews-are-kept).
 
 ```json
 {

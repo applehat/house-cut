@@ -19,9 +19,21 @@ variables cover the rest. All of them are optional.
 | `CLEANFILTER_OUTPUT_DIR` | Folder for `separate-dir` |
 | `CLEANFILTER_EDITION` | Edition name for copies next to the original (`Clean`) |
 | `CLEANFILTER_REVIEW_DIR` | Keep review files here instead of next to the films |
-| `CLEANFILTER_WORK_DIR` | Folder for detector output. Set `CLEANFILTER_REVIEW_DIR` too, or the web page will not find new reviews |
+| `CLEANFILTER_WORK_DIR` | Folder for detector output, and for new reviews when `CLEANFILTER_REVIEW_DIR` is not set |
 | `CLEANFILTER_MODELS_DIR` | Folder for downloaded models |
 | `CLEANFILTER_PORT` | Port of the web page (`8787`) |
+
+### Where reviews are kept
+
+| Set | New reviews go to |
+| --- | --- |
+| neither variable | next to the film |
+| `CLEANFILTER_WORK_DIR` only | the work folder |
+| `CLEANFILTER_REVIEW_DIR`, with or without the other | the review folder |
+
+You can change these later without losing reviews. One in the review folder is always used; without one there, the app takes the
+most recently saved review in the work folder or next to the film. Reviews are not moved, and an edit is saved where the
+review was found.
 
 ## Rendering
 
