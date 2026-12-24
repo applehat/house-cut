@@ -80,7 +80,7 @@ itself and repeats up to 3 rounds (`--verify-rounds`); segments it adds are mark
 render, the Render dialog's *Check the muted audio afterwards* option (and `render --verify`) runs the same
 pass; the count is shown in the Jobs list and stored in the job result, and a failed check never stops the render.
 *Repair mutes first* (`--verify-fix`; ticked by default in the Render dialog) fixes the review before encoding:
-it decodes each audio track once, listens to the whole muted film, widens or adds mutes for every listed word
+it opens the audio the analysis kept (or decodes each track once; see [kept film audio](../reference/settings.md#kept-film-audio)), listens to the whole muted film, widens or adds mutes for every listed word
 still recognisable, then listens again around what it changed, up to three rounds (about 10 minutes on a
 two-hour film with two English tracks on an RTX 3070 Ti; measured once).
 On a graphics card the check also listens to every word mute on its own, in short windows. That finds words a

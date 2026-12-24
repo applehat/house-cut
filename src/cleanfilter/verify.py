@@ -10,7 +10,6 @@ listed). Words the reviewer chose to keep are not reported.
 """
 from __future__ import annotations
 
-import subprocess
 import sys
 import tempfile
 import time
@@ -54,57 +53,32 @@ WINDOW_GAP = 1.0    # silence between those windows in the file that is transcri
 
 
 class AudioCache:
-    """The audio tracks of a film, decoded once (every channel, 16 kHz, 16-bit) into scratch files.
+    """The audio tracks of a film, decoded once (every channel, 16 kHz, 16-bit), or as an earlier step kept
+    them (audiocache.py); `folder` takes them when they cannot be kept.
 
-    Decoding a two-hour lossless surround track takes minutes; the check needs each track several times
-    (channel levels around every mute, the muted audio of each round), so one pass through the file feeds
-    them all. Sample n of a track is film time n / RATE."""
+    The check needs each track several times (channel levels around every mute, the muted audio of each
+    round). Sample n of a track is film time n / RATE."""
 
     def __init__(self, video: Path, tracks: list[int], folder: Path, log=sys.stderr):
-        import numpy as np
+        from . import audiocache
         self.video, self.tracks = Path(video), list(tracks)
         auds = [s for s in media.probe(video)["streams"] if s["codec_type"] == "audio"]
         self.layouts = {t: (media.layout_of(auds[t]) if t < len(auds) else {"centre": None, "channels": 1})
                         for t in tracks}
-        self.channels = {t: int((auds[t].get("channels") if t < len(auds) else 1) or 1) for t in tracks}
-        t0 = time.time()
-        print(f"[verify] decoding audio track(s) {', '.join(map(str, tracks))} once", file=log, flush=True)
-        cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video)]
-        files = {}
-        for t in tracks:
-            files[t] = folder / f"track{t}.s16"
-            cmd += ["-map", f"0:a:{t}", "-vn", "-af", f"aresample={RATE}:async=1:first_pts=0",
-                    "-c:a", "pcm_s16le", "-f", "s16le", str(files[t])]
-        subprocess.run(cmd, check=True)
-        self.data = {}
-        for t in tracks:
-            ch = self.channels[t]
-            n = files[t].stat().st_size // (2 * ch)
-            self.data[t] = (np.memmap(files[t], dtype=np.int16, mode="r", shape=(n, ch)) if n
-                            else np.zeros((0, ch), np.int16))
-        self.decode_s = round(time.time() - t0, 1)
-        print(f"[verify] decoded in {self.decode_s}s", file=log, flush=True)
+        self._open = audiocache.open_tracks(self.video, self.tracks, folder, log)
+        self.channels = {t: self._open[t].channels for t in tracks}
+        self.data = {t: self._open[t].data for t in tracks}
+        self.decode_s = self._open.decode_s
 
     def close(self) -> None:
-        # release the memory maps so the scratch files can be removed (Windows keeps a mapped file locked)
-        for m in self.data.values():
-            mm = getattr(m, "_mmap", None)
-            if mm is not None:
-                try:
-                    mm.close()
-                except (BufferError, ValueError):
-                    pass
+        # release the memory maps so the files can be removed (Windows keeps a mapped file locked)
         self.data.clear()
+        self._open.close()
 
     def reader(self, track: int):
         """(start, duration) -> float32 (frames, channels): the window centre.plan asks for."""
-        import numpy as np
-        mm = self.data[track]
-
-        def read(start: float, dur: float):
-            i, j = max(0, int(round(start * RATE))), max(0, int(round((start + dur) * RATE)))
-            return np.asarray(mm[i:j], np.float32) / 32768.0
-        return read
+        from .audiocache import window
+        return lambda start, dur: window(self.data[track], start, dur)
 
 
 def clean_mono(cache: AudioCache, doc: dict, track: int, mute_mode: str = "all", threshold_db: float = -12.0,

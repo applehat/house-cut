@@ -229,13 +229,16 @@ def save_language(path: Path, video: Path, prof: dict) -> None:
 
 
 def analyze_one(video: Path, a) -> Path:
-    from . import profanity, nudity, review
     t0 = time.time()
+    import tempfile
+    # the steps share the film's decoded audio: it is kept for later runs, or here when that is not possible
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-audio-", ignore_cleanup_errors=True) as audio_dir:
+        return _analyze(video, a, t0, audio_dir)
+
+
+def _analyze(video: Path, a, t0: float, audio_dir: str) -> Path:
+    from . import profanity, nudity, review
     prof = nud = None
-    audio_dir = None
-    if getattr(a, "crude", False) and not a.no_profanity:
-        import tempfile    # the crude-line filter times its lines on the audio the profanity pass decodes
-        audio_dir = tempfile.TemporaryDirectory(prefix="cleanfilter-audio-", ignore_cleanup_errors=True)
     lang_file = language_path_for(video, a)
     if not a.no_profanity:
         prof = profanity.detect(video, reuse=load_language(lang_file, video, a), source=a.source, model=a.model, compute_type=a.compute_type,
@@ -243,7 +246,7 @@ def analyze_one(video: Path, a) -> Path:
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
                                 backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
-                                close_pass=a.close_pass, audio_dir=audio_dir.name if audio_dir else None)
+                                close_pass=a.close_pass, audio_dir=audio_dir)
         save_language(lang_file, video, prof)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
@@ -304,13 +307,11 @@ def analyze_one(video: Path, a) -> Path:
         analysis["elapsed_s"] = round(time.time() - t0, 2)
     cr = None
     if getattr(a, "crude", False):
-        from . import closepass, crude, media as _media
+        from . import crude, media as _media
         close = (prof or {}).get("close_pass") or {}
-        mix, fc = (Path(audio_dir.name) / n for n in ("mix.wav", "fc.wav")) if audio_dir else (None, None)
-        audio = closepass.FilmAudio(mix, fc if fc.exists() else None) if mix is not None and mix.exists() else None
         try:
             cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
-                              tiers=_tiers(a.tiers), device=a.device, audio=audio,
+                              tiers=_tiers(a.tiers), device=a.device, audio_dir=audio_dir,
                               audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
                               use_llm=a.llm, words_muted=prof is not None,
                               muted_spans=[(s["start"], s["end"]) for s in prof.get("segments", [])] if prof else None,
@@ -318,11 +319,6 @@ def analyze_one(video: Path, a) -> Path:
         except Exception as e:  # on by default: a failed download must not throw the rest of the analysis away
             print(f"[crude] WARNING: crude-line detection failed and was skipped: {e}", file=sys.stderr, flush=True)
             analysis["crude"] = {"error": str(e)[:500]}
-        finally:
-            if audio is not None:
-                audio.close()
-    if audio_dir is not None:
-        audio_dir.cleanup()
     if cr is not None:
         ci = cr["info"]
         print(f"[crude] {video.name}: {ci['segments']} crude-sentence segments ({ci['muted']} muted, "
@@ -344,7 +340,7 @@ def analyze_one(video: Path, a) -> Path:
     try:    # shown in the review; the render decides whatever is missing here
         from . import muteplan
         t1 = time.time()
-        if muteplan.ensure(video, doc, transcribe=True):
+        if muteplan.ensure(video, doc, transcribe=True, scratch=audio_dir):
             analysis["mute_plan_s"] = round(time.time() - t1, 1)
             analysis["elapsed_s"] = round(time.time() - t0, 2)
     except Exception as e:

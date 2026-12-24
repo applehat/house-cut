@@ -495,7 +495,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
     around it (closepass.py); mode "full" (default) adds a whole-film Whisper pass for words the
     subtitles omit, "guided" transcribes only around the subtitle cues. close_pass=False is the
     earlier behaviour (Whisper word times, subtitle-only words as estimated suggestions).
-    audio_dir: keep the close pass's decoded WAVs (mix.wav, fc.wav) there for a later step."""
+    audio_dir: where the film is decoded to when its audio cannot be kept (audiocache.py), for a later step."""
     video = Path(video)
     dur = media.duration(video)
     wl = WordList.load(wordlist, tiers)
@@ -533,7 +533,7 @@ def detect(video: str | Path, source: str = "auto", sub_file: str | None = None,
                                 backend=backend, model=model, language=language, threads=threads, vad=vad,
                                 device=device, audio_stream=audio_stream, thorough=thorough, dur=dur,
                                 tiers=tiers, log=log, audio_dir=audio_dir, reuse=reuse)
-        except subprocess.CalledProcessError as e:
+        except (subprocess.CalledProcessError, OSError) as e:
             print(f"warning: the close pass could not decode the audio ({e}); using Whisper word times",
                   file=log, flush=True)
 

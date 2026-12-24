@@ -110,38 +110,53 @@ class FilmAudio:
     the full mix and, when the track has one, the front-centre (dialogue) channel."""
 
     def __init__(self, mix: Path, fc: Path | None = None):
-        self.mix_path, self.fc_path = Path(mix), (Path(fc) if fc else None)
+        self.mix_path, self._fc_path = Path(mix), (Path(fc) if fc else None)
         self._mix = _read_wav(self.mix_path)
-        self._fc = _read_wav(self.fc_path) if self.fc_path else None
+        self._fc = _read_wav(self._fc_path) if self._fc_path else None
+        self._tracks, self._workdir = None, None
 
     @classmethod
     def decode(cls, video: Path, stream: int, centre: int | None, workdir: Path, log=sys.stderr) -> "FilmAudio":
-        mix, fc = Path(workdir) / "mix.wav", Path(workdir) / "fc.wav"
-        t0 = time.time()
+        """From the kept audio of the film when there is one (audiocache.py). workdir: for what cannot be kept."""
+        from . import audiocache
+        tracks = audiocache.open_tracks(video, [stream], workdir, log)
+        try:
+            self = cls(tracks[stream].mix_path)
+        except BaseException:
+            tracks.close()
+            raise
+        self._tracks, self._workdir = tracks, Path(workdir)
         if centre is not None:
-            fcg = (f"[0:a:{stream}]asplit=2[a][b];[a]pan=mono|c0=c{int(centre)},aresample=16000[fc];"
-                   f"[b]aresample=16000,aformat=channel_layouts=mono[mx]")
-            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video), "-filter_complex", fcg,
-                   "-map", "[mx]", "-c:a", "pcm_s16le", "-bitexact", str(mix),
-                   "-map", "[fc]", "-c:a", "pcm_s16le", "-bitexact", str(fc)]
-        else:
-            cmd = ["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:a:{stream}", "-vn", "-ac", "1",
-                   "-ar", "16000", "-c:a", "pcm_s16le", "-bitexact", str(mix)]
-        print(f"[closepass] decoding audio stream {stream} ({'mix + centre' if centre is not None else 'mix'})",
-              file=log, flush=True)
-        subprocess.run(cmd, check=True)
-        print(f"[closepass] decoded in {time.time() - t0:.0f}s", file=log, flush=True)
-        return cls(mix, fc if centre is not None else None)
+            self._fc = tracks[stream].data[:, int(centre)]
+        return self
+
+    @property
+    def fc_path(self) -> Path | None:
+        """A WAV of the dialogue channel (what a transcriber wants), written when it is first asked for."""
+        if self._fc_path is None and self._fc is not None:
+            self._workdir.mkdir(parents=True, exist_ok=True)
+            path = self._workdir / f"fc-{id(self):x}.wav"
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(SR)
+                for i in range(0, len(self._fc), SR * 600):
+                    w.writeframes(self._fc[i:i + SR * 600].tobytes())
+            self._fc_path = path
+        return self._fc_path
 
     def close(self) -> None:
         """Release the memory maps (Windows cannot delete a mapped file). window() always copies, so
         nothing still points into them."""
-        for m in (self._mix, self._fc):
+        maps = [self._mix] + ([self._fc] if self._tracks is None else [])
+        self._mix = np.zeros(0, dtype=np.int16)
+        self._fc = None
+        for m in maps:
             mm = getattr(m, "_mmap", None)
             if mm is not None:
                 mm.close()
-        self._mix = np.zeros(0, dtype=np.int16)
-        self._fc = None
+        if self._tracks is not None:
+            self._tracks.close()
 
     @property
     def has_centre(self) -> bool:

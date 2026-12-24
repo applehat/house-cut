@@ -456,13 +456,14 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
            device: str = "auto", duration: float | None = None, scorer=None, client=None,
            use_llm: bool = True, terms: "Terms | None" = None, audio=None, audio_stream: int | None = None,
            clock_offsets: dict | None = None, align: bool = True, words_muted: bool = False,
-           muted_spans: list | None = None, log=sys.stderr, **params) -> dict:
+           muted_spans: list | None = None, audio_dir: str | Path | None = None, log=sys.stderr, **params) -> dict:
     """Find crude lines. Returns {"segments", "info"}.
 
     cues: subtitle cues (read from the video when None); words: Whisper words, used when there are no
     usable subtitles and to measure the subtitle clock. client: an llm.Client (default: the connection
     from Settings or the environment, unless use_llm is False). audio: a closepass.FilmAudio already
-    decoded (else the video's audio is decoded when something was flagged). clock_offsets: the profanity
+    decoded (else the video's audio is opened when something was flagged: as an earlier step kept it, or
+    decoded into audio_dir when it cannot be kept). clock_offsets: the profanity
     pass's per-block subtitle clock offsets. words_muted: the language pass runs too, so lines that are
     only listed words are left to it. muted_spans: [(start, end)] of the language pass's mutes (film time):
     a line the model flags for its swearing alone is added only where none of them covers it, so the model
@@ -586,7 +587,7 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
         t3 = time.time()
         try:
             spans, aligned = _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log,
-                                     {k: notes[k].get("words") for k in flagged})
+                                     {k: notes[k].get("words") for k in flagged}, audio_dir)
         except Exception as e:
             print(f"[crude] WARNING: could not time the lines on the audio ({str(e)[:300]}); using subtitle times",
                   file=log, flush=True)
@@ -609,8 +610,9 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
     return {"segments": segs, "info": info}
 
 
-def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log, quotes=None) -> tuple[dict, str]:
-    """closepass.locate_lines for the flagged lines, decoding the audio when it is not given."""
+def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, log, quotes=None,
+            audio_dir=None) -> tuple[dict, str]:
+    """closepass.locate_lines for the flagged lines, opening the film's audio when it is not given."""
     import tempfile
     from . import closepass, media
     from .profanity import Word, estimate_sub_offsets, offsets_from
@@ -621,7 +623,7 @@ def _locate(flagged, lines, video, audio, audio_stream, words, clock_offsets, lo
         if audio is None:
             stream = audio_stream if audio_stream is not None else media.pick_audio_stream(Path(video), log)
             own = audio = closepass.FilmAudio.decode(Path(video), stream, media.audio_layout(Path(video), stream)["centre"],
-                                                     Path(td), log)
+                                                     Path(audio_dir or td), log)
         try:
             if lines[0]["source"] == "transcript":
                 offsets, how = None, "transcript"
