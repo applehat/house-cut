@@ -619,7 +619,6 @@ function rvTeardown() {
   rvEl("rvCheckList").innerHTML = "";
   rvEl("rvCheckState").textContent = "";
   rvEl("rvCheckRun").disabled = false;
-  rvEl("rvCheckBar").style.display = "none";
 }
 
 async function openReview(videoId) {
@@ -652,6 +651,7 @@ function rvInitScreen() {
   rvEl("tpLead").value = String(rv.lead);
   rvSyncPreviewSwitch();
   rvSubsInit();
+  loadJobs();
   rvEl("noReviewBanner").style.display = currentReview ? "none" : "block";
   rvEl("reviewGrid").style.display = currentReview ? "" : "none";
   rvEl("rvBulk").open = window.innerWidth > 980;
@@ -666,6 +666,45 @@ function rvInitScreen() {
   rvPlayState();
   rvLoadSound();
 }
+
+/* ================= the job of this film ================= */
+// The same card as on the Jobs tab: a waiting or running job of the open film, and how it ended if that
+// happened while the page was open.
+const rvJob = { id: null, vid: null, open: rvLoad("rv_jobsteps", "") === "1", html: "", ended: "" };
+
+function rvJobShow(jobs) {
+  const el = rvEl("rvJob");
+  if (rvJob.vid !== currentVideoId) { rvJob.vid = currentVideoId; rvJob.id = null; rvJob.ended = ""; }
+  const mine = jobs.filter(function(j) { return j.video_id === currentVideoId; });
+  const j = mine.find(function(x) { return x.status === "running"; }) || mine.filter(jobActive).pop() ||
+    mine.find(function(x) { return x.id === rvJob.id; });
+  let html = "";
+  if (j && currentVideo) {
+    rvJob.id = j.id;
+    html = jobBody(j, { steps: rvJob.open }) + '<div class="job-acts"><button class="sm" data-rvjob="steps">' + (rvJob.open ? "Hide steps" : "Show steps") + "</button>" +
+      (j.status === "done" && j.kind === "analyze" ? '<button class="sm primary" data-rvjob="reload">Open the new review</button>' : "") +
+      jobCancelBtn(j) + (jobActive(j) ? "" : '<button class="sm" data-rvjob="close">Close</button>') + "</div>";
+    if (j.status === "done" && j.kind === "render" && rvJob.ended !== j.id) {
+      currentVideo.has_clean_edition = true;
+      rvUpdateHeader();
+    }
+    if (!jobActive(j)) rvJob.ended = j.id;
+  }
+  if (html === rvJob.html) return;
+  rvJob.html = html;
+  el.innerHTML = html;
+  el.style.display = html ? "" : "none";
+}
+
+document.addEventListener("click", function(ev) {
+  const b = ev.target.closest && ev.target.closest("[data-rvjob]");
+  if (!b) return;
+  const what = b.dataset.rvjob;
+  if (what === "steps") { rvJob.open = !rvJob.open; rvStore("rv_jobsteps", rvJob.open ? "1" : ""); }
+  else rvJob.id = null;
+  if (what === "reload") openReview(currentVideoId);
+  loadJobs();
+});
 
 /* ================= header / save ================= */
 
@@ -2207,15 +2246,20 @@ async function rvRunCheck() {
   const vid = currentVideoId, tok = ++rv.check.token;
   rv.check.busy = true; rv.check.stale = false;
   rvEl("rvCheckRun").disabled = true;
-  rvEl("rvCheckBar").style.display = "";
   try {
     let job = await api("/api/jobs/verify", { method: "POST", body: JSON.stringify({ video_id: vid, fix: false }) });
     while (job.status === "queued" || job.status === "running") {
       if (tok !== rv.check.token || vid !== currentVideoId) return;
-      rvEl("rvCheckState").textContent = job.status === "queued" ? "Waiting for other jobs..." : (job.stage || "working");
-      rvEl("rvCheckBarFill").style.width = Math.max(3, job.progress || 0) + "%";
+      rvEl("rvCheckState").textContent = job.status === "queued" ? "Waiting for other jobs..." : "Checking, " + jobPercent(job) + "% (shown above)";
       await new Promise(function(r) { setTimeout(r, 1500); });
       job = await api("/api/jobs/" + encodeURIComponent(job.id));
+    }
+    if (job.status === "cancelled") {
+      rv.check.busy = false;
+      rvEl("rvCheckRun").disabled = false;
+      rvRenderCheck();
+      rvEl("rvCheckState").textContent = "Check cancelled";
+      return;
     }
     if (job.status !== "done") throw new Error(job.error || "check failed");
     const d = await api("/api/review/" + encodeURIComponent(vid) + "/verify");
@@ -2225,12 +2269,10 @@ async function rvRunCheck() {
     rvEl("rvCheckState").textContent = "Check failed: " + (e.message || e);
     rv.check.busy = false;
     rvEl("rvCheckRun").disabled = false;
-    rvEl("rvCheckBar").style.display = "none";
-    return;
+      return;
   }
   rv.check.busy = false;
   rvEl("rvCheckRun").disabled = false;
-  rvEl("rvCheckBar").style.display = "none";
   rvRenderCheck();
 }
 

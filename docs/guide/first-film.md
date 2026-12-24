@@ -3,7 +3,7 @@
 ## 1. Analyze
 
 On the **Library** tab, find the film and press **Analyze**. The defaults look for swearing, crude lines,
-nudity and sex scenes. The **Jobs** tab shows progress. One job runs at a time.
+nudity and sex scenes. The **Jobs** tab [shows progress](jobs.md). One job runs at a time.
 
 On an RTX 3070 Ti a two-hour film took about 16 minutes. On a CPU it takes much longer.
 

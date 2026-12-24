@@ -184,5 +184,37 @@ console.log(JSON.stringify(bad));
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.strip(), "[]")
 
+    def test_job_card_texts(self) -> None:
+        """The card says what is known and nothing more; only jobs that can be stopped have a Cancel button."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        js = next(s for s in self.parser.scripts if "function jobBody(" in s)
+        code = "\n".join([js[js.index("function esc("):js.index("function setHash(")],
+                          js[js.index("const JOB_KINDS"):js.index("async function cancelJob(")],
+                          "function verifyLine() { return ''; } function llmLine() { return ''; }", r"""
+const j = {id: "a", kind: "render", video_name: "<b>", status: "running", progress: 41.9, stage: "S", steps: [
+  {id: "x", label: "X", state: "done", result: "228 mutes", seconds: 240}, {id: "y", label: "Y", state: "skipped", seconds: null}]};
+const at = (o) => Object.assign({}, j, o), card = (o) => jobBody(at(o), {film: true, steps: true}) + jobCancelBtn(at(o));
+const bad = [];
+const want = (what, ok) => { if (!ok) bad.push(what); };
+want("no time without a basis", jobLeft(j) === "");
+want("whole job", jobLeft(at({left_s: 4800, step_left_s: 60})) === "about 1 h 20 min left");
+want("this step only", jobLeft(at({left_s: null, step_left_s: 720})) === "about 12 min left in this step");
+want("nearly there", jobLeft(at({left_s: 0})) === "less than a minute left");
+want("no time while stopping", jobLeft(at({left_s: 600, cancelling: true})) === "");
+want("text", ["41%", "&lt;b&gt;", "228 mutes", "4 min", "not needed", ">Cancel<"].every((t) => card({}).includes(t)));
+want("stopping", /disabled>Stopping/.test(card({cancelling: true})));
+for (const s of ["done", "error", "cancelled"]) want(s, !card({status: s}).includes("data-cancel"));
+want("cancelled is no error", !jobStatusClass("cancelled") && card({status: "cancelled"}).includes(">Cancelled<"));
+console.log(JSON.stringify(bad));
+"""])
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "card.js"
+            f.write_text(code, encoding="utf-8")
+            r = subprocess.run([node, str(f)], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "[]"), r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

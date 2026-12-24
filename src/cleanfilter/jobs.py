@@ -112,11 +112,11 @@ class Leftovers:
     def _work_dirs(self) -> list[Path]:
         return [p for p in self.out.parent.glob("cleanfilter-*") if p.is_dir()] if self.out is not None else []
 
-    def clean(self, logs: list[str], ok: bool) -> None:
+    def clean(self, kept: list[str], ok: bool) -> None:
         self._rmtree(self.tmp)
         if ok:
             return
-        if any("download" in x for x in logs):
+        if any("download" in x for x in kept):
             self._partial_downloads()
         if self.out is None:
             return
@@ -124,7 +124,7 @@ class Leftovers:
             render.part_path(self.out).unlink(missing_ok=True)
         except OSError:
             pass
-        commands = [x for x in logs if x.startswith("ffmpeg ")]
+        commands = [x for x in kept if x.startswith("ffmpeg ")]
         for d in self._work_dirs():
             if d in self.before:
                 continue
@@ -189,6 +189,7 @@ class Job:
     verify: dict[str, Any] | None = None  # summary of the verification pass (verify jobs, and after a render)
     cancelling: bool = False  # the user asked to stop it; its processes are being ended
     steps: Progress | None = None
+    kept: list[str] = field(default_factory=list)  # log lines the clean-up needs, also after the log has moved on
 
     def __post_init__(self) -> None:
         if self.steps is None:
@@ -365,6 +366,11 @@ class JobQueue:
         if not line:
             return
         with self._lock:
+            if line.startswith("frame=") and job.logs and job.logs[-1].startswith("frame="):
+                job.logs[-1] = line     # the encoder reports twice a second: only the newest is of use
+                return
+            if line.startswith("ffmpeg ") or "download" in line:
+                job.kept = [*job.kept[-50:], line]
             job.logs.append(line)
             if len(job.logs) > MAX_LOG_LINES:
                 job.logs = job.logs[-MAX_LOG_LINES:]
@@ -482,7 +488,7 @@ class JobQueue:
         try:
             rc = self._run(job, cmd, {**env, **left.env()})
         finally:
-            left.clean(job.logs, ok=rc == 0)
+            left.clean(job.kept, ok=rc == 0)
         if rc != 0:
             with self._lock:
                 if job.cancelling:

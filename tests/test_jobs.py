@@ -202,6 +202,7 @@ open(main, "wb").write(b"half")
 open(os.path.join(tempfile.mkdtemp(), "sound.wav"), "wb").write(b"half")
 open(sys.argv[4], "wb").write(b"half")
 print("ffmpeg -hide_banner -i x " + main, flush=True)
+for k in range(700): print("frame=%d time=00:00:00.10 bitrate=1" % k, "\nnote %d" % k, flush=True)   # more than the log holds
 child = ("import signal,subprocess,sys,time\n"
          "[signal.signal(s, signal.SIG_IGN) for s in (signal.SIGTERM, signal.SIGINT)]\n"
          "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
@@ -256,7 +257,7 @@ class CancelCase(unittest.TestCase):
         return self.q.enqueue(kind="verify", video_id=video, video_path=self.film, cmd=[sys.executable, "-c", "print(1)"])
 
     def running(self, job: J.Job) -> list[int]:
-        self.assertTrue(wait_for(lambda: job.logs and job.logs[-1].startswith("frame=")), job.logs[1:])
+        self.assertTrue(wait_for(lambda: job.logs and job.logs[-1] == "frame=1 time=00:00:01.00 bitrate=1"), job.logs[1:])
         pids = [int(x) for x in self.pids.read_text().split()]
         self.assertTrue(all(alive(p) for p in pids))
         return pids
@@ -273,6 +274,7 @@ class TestCancel(CancelCase):
         self.assertTrue(tmps)
         nxt = self.quick("w")
         waiting = self.q.cancel(job.id)
+        self.assertFalse([x for x in job.logs if x.startswith("ffmpeg ")], "the log must have moved past the command")
         self.assertEqual((waiting["status"], waiting["cancelling"]), ("running", True))
         self.assertTrue(wait_for(lambda: job.status != "running"))
         self.assertEqual((job.status, job.error, job.cancelling), ("cancelled", None, False))

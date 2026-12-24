@@ -347,11 +347,11 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
 .rv-pop-x { position: absolute; top: 6px; right: 6px; width: 34px; height: 34px; padding: 0; font-size: 22px; line-height: 1; border-radius: 50%; background: rgba(0, 0, 0, 0.6); color: #fff; border-color: rgba(255, 255, 255, 0.3); }
 
 /* ---- check mutes ---- */
+.rv-job { margin: 8px 0 12px; padding: 12px 14px; }
+.rv-job .subtext { word-break: normal; overflow-wrap: anywhere; }
 .rv-check { display: none; margin: 8px 0 12px; padding: 10px 12px; }
 .rv-check.open { display: block; }
 .rv-check-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.rv-check-bar { height: 4px; background: var(--border, #333); border-radius: 2px; margin: 4px 0 8px; overflow: hidden; }
-.rv-check-bar > div { height: 100%; width: 0; background: var(--accent, #4a9eff); transition: width 0.4s; }
 .rv-check-row { display: flex; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px solid var(--border, #333); flex-wrap: wrap; }
 .rv-check-t { font-variant-numeric: tabular-nums; min-width: 64px; }
 .rv-check-w { font-weight: 600; }

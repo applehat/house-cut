@@ -36,6 +36,7 @@ nav:
       - Your first film: guide/first-film.md
       - Reviewing a film: guide/review.md
       - Rendering and output: guide/render.md
+      - Following and stopping a job: guide/jobs.md
       - Connecting Plex: guide/plex.md
       - Automatic analysis: guide/auto.md
   - How it works:

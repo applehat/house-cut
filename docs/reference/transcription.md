@@ -60,11 +60,12 @@ only one run, and matched segments with start/end timing differences.
 
 ## Progress
 
-Both backends print `[whisper-progress]` lines while transcribing, and
-the Jobs page maps them to the 20-55% band with a stage such as
-`profanity (whisper.cpp large-v3-turbo) 34:10 / 1:52:00`.
-The nudity scan prints `[nudity-start]` and `[nudity-progress]` lines and gets its own
-stage in the 55-92% band, for example `nudity (nudenet) 28:00 / 1:52:00 (3360/13440 frames)`.
+Both backends print `[whisper-progress]` lines while transcribing, the picture scans print
+`[nudity-progress]` and `[scenes-progress]`, and ffmpeg prints its `time=`. `jobsteps.py` turns these and the
+result lines into the step list, the percentage and the time left of a [job](../guide/jobs.md). A changed log
+line can leave a step without progress or result; `tests/test_jobs.py` holds a whole log of each kind.
+
+`POST /api/jobs/{id}/cancel` stops a waiting or running job. It answers 409 when the job is already over.
 
 ## Older NVIDIA cards
 
