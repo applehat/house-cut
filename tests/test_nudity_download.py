@@ -122,10 +122,9 @@ class DownloadStageTests(unittest.TestCase):
         q = JobQueue.__new__(JobQueue)
         q._lock = threading.Lock()
         job = Job(id="x", kind="analyze", video_id="v", video_path="v", video_name="v", cmd=[])
-        job.progress = 50.0
+        job.status = "running"
         q._update_progress(job, "[nudity-download] 640m.onnx: 40% (41/104 MB, 12.3 MB/s)")
-        self.assertEqual(job.stage, "nudity (downloading 640m model 40%)")
-        self.assertEqual(job.progress, 55.0)
+        self.assertEqual(job.stage, "Look for nudity: downloading the picture model, 40%")
 
 
 if __name__ == "__main__":

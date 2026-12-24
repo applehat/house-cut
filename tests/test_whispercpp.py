@@ -7,7 +7,7 @@ from unittest import mock
 
 from cleanfilter import devices, whispercpp
 from cleanfilter.compare import compare, format_report
-from cleanfilter.jobs import Job, JobQueue, whisper_band_progress
+from cleanfilter.jobs import Job, JobQueue
 from cleanfilter.profanity import Word, choose_backend, match_words
 from cleanfilter.wordlist import WordList
 
@@ -130,29 +130,24 @@ class TestBackendChoice(unittest.TestCase):
 
 
 class TestProgress(unittest.TestCase):
-    def test_band(self):
-        self.assertEqual(whisper_band_progress(0, 100), 20.0)
-        self.assertAlmostEqual(whisper_band_progress(50, 100), 37.5)
-        self.assertEqual(whisper_band_progress(100, 100), 55.0)
-        self.assertEqual(whisper_band_progress(150, 100), 55.0)
-        self.assertEqual(whisper_band_progress(5, 0), 20.0)
-
     def test_job_progress_lines(self):
         q = JobQueue.__new__(JobQueue)  # no worker thread needed
         import threading
         q._lock = threading.Lock()
         job = Job(id="x", kind="analyze", video_id="v", video_path="/v", video_name="v", cmd=[])
-        job.progress = 5.0
+        job.status = "running"
         q._update_progress(job, "[whisper] backend=whispercpp model=large-v3-turbo (reason)")
-        self.assertEqual(job.stage, "profanity (whispercpp large-v3-turbo)")
-        self.assertEqual(job.progress, 20.0)
+        self.assertEqual(job.stage, "Listen for listed words")
         q._update_progress(job, "[whisper-progress] whisper.cpp large-v3-turbo 34:10 / 1:52:00 (2050.0/6720.0s)")
-        self.assertEqual(job.stage, "profanity (whisper.cpp large-v3-turbo) 34:10 / 1:52:00")
-        self.assertAlmostEqual(job.progress, 20 + 35 * 2050 / 6720, places=3)
+        self.assertEqual(job.stage, "Listen for listed words: 34:10 / 1:52:00")
+        at = job.progress
+        self.assertGreater(at, 0)
         q._update_progress(job, "[whisper-progress] whisper.cpp large-v3-turbo 10:00 / 1:52:00 (600.0/6720.0s)")
-        self.assertGreater(job.progress, 30.0)  # never goes backwards
-        q._update_progress(job, "[profanity] v: 3 mute segments")
-        self.assertEqual(job.progress, 55.0)
+        self.assertEqual(job.progress, at)  # never goes backwards
+        q._update_progress(job, "[profanity] v: 3 mute segments via whisper in 9s")
+        self.assertGreater(job.progress, at)
+        step = next(x for x in job.summary()["steps"] if x["id"] == "listen")
+        self.assertEqual((step["state"], step["result"]), ("done", "3 mutes"))
 
 
 class TestCompare(unittest.TestCase):

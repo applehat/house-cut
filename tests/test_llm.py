@@ -318,7 +318,7 @@ class TestDetect(Base):
         self.assertIn("refused the API key", res["info"]["llm_not_used"])
         job = Job(id="1", kind="analyze", video_id="v", video_path="x", video_name="x", cmd=[])
         for ln in self.log.getvalue().splitlines():
-            JobQueue._update_progress(mock.Mock(_lock=mock.MagicMock(), _crude_progress=JobQueue._crude_progress), job, ln)
+            JobQueue._update_progress(mock.Mock(_lock=mock.MagicMock()), job, ln)
         self.assertIn("refused the API key", job.summary()["warning"])
 
     def test_no_llm_switch(self) -> None:

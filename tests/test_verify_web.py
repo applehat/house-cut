@@ -89,8 +89,9 @@ class TestVerifyJobParsing(unittest.TestCase):
         q._lock = threading.Lock()
         for kind in ("render", "verify"):
             j = self.job(kind)
+            j.status = "running"
             q._update_progress(j, "[verify] round 1: building the clean audio of stream 1 (all muting)")
-            self.assertIn("checking mutes", j.stage)
+            self.assertIn("Listen to the muted film", j.stage)
             q._update_progress(j, '[verify-result] {"initial_count": 4, "remaining": 1}')
             self.assertEqual(j.verify, {"initial_count": 4, "remaining": 1})
 

@@ -316,13 +316,13 @@ class JobStageTests(unittest.TestCase):
         q = JobQueue.__new__(JobQueue)
         q._lock = threading.Lock()
         job = Job(id="x", kind="analyze", video_id="v", video_path="v", video_name="v", cmd=[])
-        job.progress = 92.0
+        job.status = "running"
         q._update_progress(job, "[nudity-confirm] 3/41 1:11:13 confirmed (14/36 frames)")
-        self.assertEqual(job.stage, "nudity (confirming hits 3/41)")
-        self.assertEqual(job.progress, 92.0)
+        self.assertEqual(job.stage, "Look closer at each find: 3 of 41")
         q._update_progress(job, "[nudity] v: 41 segments from 12972 frames in 300s (decoder cpu; 4 confirmed, "
                                 "37 unconfirmed kept for review)")
-        self.assertEqual(job.stage, "nudity done")
+        step = next(x for x in job.summary()["steps"] if x["id"] == "confirm")
+        self.assertEqual((step["state"], step["result"]), ("done", "41 finds"))
 
 
 if __name__ == "__main__":

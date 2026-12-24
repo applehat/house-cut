@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -262,14 +263,17 @@ class TestJobsAndCli(unittest.TestCase):
     def test_job_stage(self):
         job = Job(id="j", kind="analyze", video_id="v", video_name="n", video_path=Path("x"), cmd=[])
         q = JobQueue.__new__(JobQueue)
-        q._crude_progress(job, "[crude] downloading model model_quantized.onnx: 40% (50/119 MB)")
-        self.assertEqual(job.stage, "crude sentences (downloading model 40%)")
-        q._crude_progress(job, "[crude] scoring 1548 lines")
-        self.assertEqual(job.stage, "crude sentences (scoring 1548 lines)")
-        q._crude_progress(job, "[crude] judging lines: 40% (800/2000)")
-        self.assertEqual(job.stage, "crude sentences (judging lines 40%)")
-        q._crude_progress(job, "[crude] x.mkv: 3 crude-sentence segments (2 muted, rest review-only)")
-        self.assertEqual(job.stage, "crude sentences done")
+        q._lock = threading.Lock()
+        job.status = "running"
+        q._update_progress(job, "[crude] downloading model model_quantized.onnx: 40% (50/119 MB)")
+        self.assertEqual(job.stage, "Look for crude lines: downloading the model, 40%")
+        q._update_progress(job, "[crude] scoring 1548 lines")
+        self.assertEqual(job.stage, "Look for crude lines: scoring 1548 lines")
+        q._update_progress(job, "[crude] judging lines: 40% (800/2000)")
+        self.assertEqual(job.stage, "Look for crude lines: judging the lines, 40%")
+        q._update_progress(job, "[crude] x.mkv: 3 crude-sentence segments (2 muted, rest review-only)")
+        step = next(x for x in job.summary()["steps"] if x["id"] == "crude")
+        self.assertEqual((step["state"], step["result"]), ("done", "3 lines, 2 muted"))
 
     def test_cli_flags(self):
         from cleanfilter.cli import build_parser

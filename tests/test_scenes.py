@@ -296,35 +296,31 @@ class TestSegments(unittest.TestCase):
 class TestJobProgress(unittest.TestCase):
     def test_scenes_stage_and_progress_after_nudity(self):
         import threading
-        from cleanfilter.jobs import Job, JobQueue, SCENES_BAND
+        from cleanfilter.jobs import Job, JobQueue
         q = JobQueue.__new__(JobQueue)
         q._lock = threading.Lock()
         job = Job(id="x", kind="analyze", video_id="v", video_path="v", video_name="v", cmd=[])
-        job.progress = 60.0
+        job.status = "running"
         q._update_progress(job, "[nudity] v: 2 segments from 13440 frames in 300s (decoder cpu)")
-        self.assertEqual(job.progress, 92.0)
         q._update_progress(job, "[scenes] loading model")
-        self.assertEqual((job.stage, job.progress), ("sex scenes (loading model)", SCENES_BAND[0]))
+        self.assertEqual(job.stage, "Look for sex scenes")
+        start = job.progress
         q._update_progress(job, "[scenes] downloading model vision_model.onnx: 40% (148/354 MB)")
-        self.assertEqual(job.stage, "sex scenes (downloading model 40%)")
-        q._update_progress(job, "[scenes] decoding keyframes of 1:48:06")
-        self.assertEqual(job.stage, "sex scenes (decoding keyframes)")
+        self.assertEqual(job.stage, "Look for sex scenes: downloading the model, 40%")
         q._update_progress(job, scenes.progress_line(1234, 7690, 3243.0, 6486.0))
-        self.assertEqual(job.stage, "sex scenes (scoring 1234/7690 frames)")
-        lo, hi = SCENES_BAND
-        self.assertAlmostEqual(job.progress, lo + (hi - lo) * 0.95 * 0.5, places=3)
+        self.assertEqual(job.stage, "Look for sex scenes: 54:03 / 1:48:06")
         mid = job.progress
+        self.assertGreater(mid, start)
         q._update_progress(job, scenes.progress_line(100, 7690, 60.0, 6486.0))
         self.assertEqual(job.progress, mid)  # never goes backwards
         # a block reason mentioning NudeNet must not be taken for the nudity stage
         q._update_progress(job, "[scenes] 1 NudeNet hit(s): FEMALE_BREAST_EXPOSED")
-        self.assertEqual(job.stage, "sex scenes (scoring 100/7690 frames)")
+        self.assertTrue(job.stage.startswith("Look for sex scenes"))
         q._update_progress(job, "[scenes] reading subtitles")
-        self.assertEqual(job.stage, "sex scenes (reading subtitles)")
+        self.assertEqual(job.stage, "Look for sex scenes: reading the subtitles")
         q._update_progress(job, "[scenes] v.mkv: 7 segments (2 suggested cuts) in 689.1s")
-        self.assertEqual((job.stage, job.progress), ("sex scenes done", hi))
-        q._update_progress(job, "[analyze] v.mkv: 160 segments, status=pending_review")
-        self.assertEqual(job.progress, 98.0)
+        step = next(x for x in job.summary()["steps"] if x["id"] == "scenes")
+        self.assertEqual((step["state"], step["result"]), ("done", "7 finds, 2 suggested cuts"))
 
     def test_progress_line_total_never_below_n(self):
         self.assertTrue(scenes.progress_line(50, 40, 10.0, 100.0).startswith("[scenes-progress] 50/50 frames"))

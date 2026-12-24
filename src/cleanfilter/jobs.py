@@ -1,12 +1,14 @@
 """Single-worker sequential background job queue for analyze and render."""
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import queue
-import re
+import shutil
+import signal
 import subprocess
-import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -14,55 +16,149 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import media, plex
+from . import media, plex, render
+from .jobsteps import Progress, StepTimes
 
-FFMPEG_TIME_RE = re.compile(r"time=(\d+):(\d+):(\d+(?:\.\d+)?)")
-# '[whisper-progress] <backend> <model> <pos> / <dur> (<pos>s/<dur>s)' printed by both backends
-WHISPER_PROGRESS_RE = re.compile(
-    r"\[whisper-progress\]\s+(\S+)\s+(\S+)\s+\S+\s+/\s+\S+\s+\(([\d.]+)/([\d.]+)s\)"
-)
-WHISPER_START_RE = re.compile(r"\[whisper\] backend=(\S+) model=(\S+)")
-WHISPER_BAND = (20.0, 55.0)  # progress band used by the transcription stage
-# '[nudity-progress] <n>/<total> frames <pos> / <dur> (<pos>s/<dur>s)'
-NUDITY_PROGRESS_RE = re.compile(
-    r"\[nudity-progress\]\s+(\d+)/(\S+)\s+frames\s+(\S+)\s+/\s+(\S+)\s+\(([\d.]+)/([\d.]+)s\)"
-)
-NUDITY_BAND = (55.0, 92.0)  # progress band used by the nudity scan
-# '[scenes-progress] <n>/<total> frames <pos> / <dur> (<pos>s/<dur>s)' from scenes.detect
-SCENES_PROGRESS_RE = re.compile(
-    r"\[scenes-progress\]\s+(\d+)/(\d+)\s+frames\s+\S+\s+/\s+\S+\s+\(([\d.]+)/([\d.]+)s\)"
-)
-SCENES_BAND = (92.0, 97.5)  # sex-scene stage (optional, runs after nudity, before writing the review)
-
-
-def whisper_band_progress(pos: float, dur: float) -> float:
-    """Map transcription position to the 20..55 % progress band."""
-    lo, hi = WHISPER_BAND
-    if dur <= 0:
-        return lo
-    frac = min(1.0, max(0.0, pos / dur))
-    return lo + (hi - lo) * frac
+FINAL = ("done", "error", "cancelled")   # a job in one of these states never changes again
 MAX_LOG_LINES = 600
 MAX_JOBS_KEPT = 60
-
-
-def _clock(s: float) -> str:
-    s = max(0, int(s))
-    h, rem = divmod(s, 3600)
-    m, sec = divmod(rem, 60)
-    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
 
 
 def _iso_now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def _parse_ffmpeg_time(line: str) -> float | None:
-    m = FFMPEG_TIME_RE.search(line)
-    if not m:
-        return None
-    h, mn, s = int(m.group(1)), int(m.group(2)), float(m.group(3))
-    return h * 3600.0 + mn * 60.0 + s
+class CannotCancel(Exception):
+    """The job is over already, or its work is and only the last bit of bookkeeping is left."""
+
+
+class ProcessTree:
+    """A command and everything it starts (ffmpeg, whisper-cli, ...), so that all of it can be stopped.
+
+    Linux: the command leads its own process group. Windows: it is put in a job object, which its children
+    join by themselves; stopping either is one call that leaves nobody the time to start something new."""
+
+    def __init__(self, cmd: list[str], env: dict[str, str] | None = None) -> None:
+        self._job: Any = None
+        kw: dict[str, Any] = {} if os.name == "nt" else {"start_new_session": True}
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, env=env, bufsize=0, **kw)
+        if os.name == "nt":
+            self._job = self._job_object()
+
+    def _job_object(self) -> Any:
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL("kernel32", use_last_error=True)
+            k.CreateJobObjectW.restype = wintypes.HANDLE
+            k.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+            k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+            k.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+            k.CloseHandle.argtypes = [wintypes.HANDLE]
+            job = k.CreateJobObjectW(None, None)
+            if not job:
+                return None
+            if not k.AssignProcessToJobObject(job, int(self.proc._handle)):
+                k.CloseHandle(job)
+                return None
+            return k, job
+        except (OSError, AttributeError, TypeError, ValueError):
+            return None
+
+    def kill(self) -> None:
+        if os.name == "nt":
+            if self._job is None or not self._job[0].TerminateJobObject(self._job[1], 1):
+                subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
+        else:
+            try:
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+
+    def close(self) -> None:
+        """After the command has ended: release the handle (Windows), and collect killed children that were
+        handed to us because we are the first process of a container (Linux)."""
+        if os.name == "nt":
+            if self._job is not None:
+                self._job[0].CloseHandle(self._job[1])
+                self._job = None
+            return
+        try:
+            while os.waitpid(-self.proc.pid, os.WNOHANG)[0]:
+                pass
+        except OSError:
+            pass
+
+
+class Leftovers:
+    """What a stopped or crashed command leaves behind: its temporary folder (every job gets its own), and,
+    for a render, the working files next to the output. An earlier clean copy and the original are never
+    touched: a render writes elsewhere and only puts the finished file in place at the very end."""
+
+    def __init__(self, job: "Job") -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="cleanfilter-job-"))
+        self.began = time.time()
+        self.out = Path(job.expected_output) if job.kind == "render" and job.expected_output else None
+        self.before: set[Path] = set()
+        self.new_dirs: list[Path] = []
+        if self.out is not None:
+            self.new_dirs = [p for p in self.out.parents if not p.exists()]   # the innermost first
+            self.before = set(self._work_dirs())
+
+    def env(self) -> dict[str, str]:
+        return {k: str(self.tmp) for k in ("TMPDIR", "TEMP", "TMP")}
+
+    def _work_dirs(self) -> list[Path]:
+        return [p for p in self.out.parent.glob("cleanfilter-*") if p.is_dir()] if self.out is not None else []
+
+    def clean(self, logs: list[str], ok: bool) -> None:
+        self._rmtree(self.tmp)
+        if ok:
+            return
+        if any("download" in x for x in logs):
+            self._partial_downloads()
+        if self.out is None:
+            return
+        try:
+            render.part_path(self.out).unlink(missing_ok=True)
+        except OSError:
+            pass
+        commands = [x for x in logs if x.startswith("ffmpeg ")]
+        for d in self._work_dirs():
+            if d in self.before:
+                continue
+            if any(str(d) in c for c in commands):   # named in this job's own command
+                self._rmtree(d)
+            else:
+                self._rmdir(d)      # made, but nothing written yet; another render's would not be empty for long
+        for d in self.new_dirs:
+            self._rmdir(d)
+
+    def _partial_downloads(self) -> None:
+        """Half-downloaded models. The app's own downloads carry its process id in the name."""
+        from .whispercpp import models_dir
+        try:
+            for p in models_dir().rglob("*.part*"):
+                if p.is_file() and not p.name.endswith(f".part{os.getpid()}") and p.stat().st_mtime >= self.began:
+                    p.unlink()
+        except OSError:
+            pass
+
+    @staticmethod
+    def _rmdir(d: Path) -> None:
+        try:
+            d.rmdir()
+        except OSError:
+            pass    # not empty, or not there
+
+    @staticmethod
+    def _rmtree(d: Path) -> None:
+        for _ in range(10):     # Windows lets go of a killed process's files a moment later
+            shutil.rmtree(d, ignore_errors=True)
+            if not d.exists():
+                return
+            time.sleep(0.3)
 
 
 @dataclass
@@ -74,7 +170,7 @@ class Job:
     video_name: str
     cmd: list[str]
     options: dict[str, Any] = field(default_factory=dict)
-    status: str = "queued"  # queued | running | done | error
+    status: str = "queued"  # queued | running | done | error | cancelled
     stage: str = "queued"
     progress: float = 0.0
     duration: float | None = None
@@ -91,8 +187,23 @@ class Job:
     llm_usage: dict[str, Any] | None = None  # language-model tokens this job used, summed over its passes
     warning: str | None = None  # something the job worked around that its owner should fix
     verify: dict[str, Any] | None = None  # summary of the verification pass (verify jobs, and after a render)
+    cancelling: bool = False  # the user asked to stop it; its processes are being ended
+    steps: Progress | None = None
+
+    def __post_init__(self) -> None:
+        if self.steps is None:
+            self.steps = Progress(self.kind, self.options, self.cmd, self.plex_scan)
+
+    def refresh(self) -> None:
+        """Bring stage and percentage up to date; a step that prints nothing still moves on with the clock."""
+        if self.status == "running":
+            self.progress = self.steps.percent(time.monotonic())
+            self.stage = "stopping" if self.cancelling else self.steps.stage() or self.stage
 
     def summary(self) -> dict[str, Any]:
+        self.refresh()
+        now = time.monotonic()
+        left, step_left = self.steps.left(now) if self.status == "running" and not self.cancelling else (None, None)
         return {
             "id": self.id,
             "kind": self.kind,
@@ -111,6 +222,10 @@ class Job:
             "reason": self.reason,
             "llm_usage": self.llm_usage,
             "warning": self.warning,
+            "cancelling": self.cancelling,
+            "steps": self.steps.as_list(now),
+            "left_s": None if left is None else round(left),
+            "step_left_s": None if step_left is None else round(step_left),
         }
 
     def detail(self) -> dict[str, Any]:
@@ -123,7 +238,10 @@ class Job:
 class JobQueue:
     """Runs one analyze/render job at a time with live log capture and progress."""
 
-    def __init__(self, on_complete: Any = None) -> None:
+    def __init__(self, on_complete: Any = None, times_path: Path | None = None) -> None:
+        """times_path: where to remember how long each step takes on this machine (for the time left)."""
+        self._times = StepTimes(times_path)
+        self._tree: ProcessTree | None = None   # of the running job
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
         self._order: list[str] = []
@@ -131,6 +249,8 @@ class JobQueue:
         self._on_complete = on_complete
         self._worker = threading.Thread(target=self._run_loop, name="cleanfilter-worker", daemon=True)
         self._worker.start()
+        # a job's processes are in a group of their own, so Ctrl+C on the app does not reach them
+        atexit.register(self.stop_running)
 
     def enqueue(
         self,
@@ -148,7 +268,8 @@ class JobQueue:
         with self._lock:
             for jid in reversed(self._order):
                 existing = self._jobs[jid]
-                if existing.video_id == video_id and existing.kind == kind and existing.status in ("queued", "running"):
+                if existing.video_id == video_id and existing.kind == kind and existing.status not in FINAL \
+                        and not existing.cancelling:
                     return existing
             jid = uuid.uuid4().hex[:10]
             job = Job(
@@ -164,12 +285,13 @@ class JobQueue:
                 origin=origin,
                 reason=reason,
             )
+            job.steps = Progress(kind, job.options, cmd, plex_scan and plex.is_configured(), self._times)
             self._jobs[jid] = job
             self._order.append(jid)
-            while len(self._order) > MAX_JOBS_KEPT:
-                old_id = self._order.pop(0)
-                if self._jobs.get(old_id) and self._jobs[old_id].status in ("done", "error"):
-                    self._jobs.pop(old_id, None)
+            over = [j for j in self._order if self._jobs[j].status in FINAL]
+            for old_id in over[:max(0, len(self._order) - MAX_JOBS_KEPT)]:   # the oldest finished ones
+                self._order.remove(old_id)
+                del self._jobs[old_id]
         self._q.put(jid)
         return job
 
@@ -187,16 +309,56 @@ class JobQueue:
         with self._lock:
             return [
                 j.summary() for j in self._jobs.values()
-                if j.status in ("queued", "running") and (origin is None or j.origin == origin)
+                if j.status not in FINAL and (origin is None or j.origin == origin)
             ]
 
     def active_for_video(self, video_id: str) -> dict[str, Any] | None:
         with self._lock:
             for jid in reversed(self._order):
                 j = self._jobs.get(jid)
-                if j and j.video_id == video_id and j.status in ("queued", "running"):
+                if j and j.video_id == video_id and j.status not in FINAL:
                     return j.summary()
         return None
+
+    def cancel(self, job_id: str) -> dict[str, Any] | None:
+        """Stop a queued or running job. Returns its summary (None: no such job); a running one is "cancelling"
+        until its processes are gone. Raises CannotCancel when there is nothing left to stop."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            if job.status in ("done", "error"):
+                raise CannotCancel("This job is already finished")
+            if job.status == "queued":
+                self._set_cancelled(job)
+            elif job.status == "running" and not job.cancelling:
+                tree = self._tree
+                if tree is not None and tree.proc.poll() is not None:
+                    raise CannotCancel("This job is just finishing")
+                job.cancelling = True
+                if tree is not None:    # else it is about to start, and looks at `cancelling` first
+                    tree.kill()
+            return job.summary()
+
+    def stop_running(self) -> None:
+        """The app is closing: do not leave ffmpeg and Whisper working for nobody."""
+        with self._lock:
+            running = [j.id for j in self._jobs.values() if j.status == "running"]
+        for jid in running:
+            try:
+                self.cancel(jid)
+            except CannotCancel:
+                pass
+        end = time.time() + 5
+        while running and time.time() < end and any(self._jobs[j].status == "running" for j in running):
+            time.sleep(0.05)
+
+    @staticmethod
+    def _set_cancelled(job: Job) -> None:
+        job.steps.end(time.monotonic(), ok=False)
+        job.status = job.stage = "cancelled"
+        job.cancelling = False
+        job.finished_at = _iso_now()
 
     def _append_log(self, job: Job, line: str) -> None:
         line = line.rstrip("\r\n")
@@ -224,154 +386,15 @@ class JobQueue:
                     pass
                 if isinstance(job.verify, dict) and job.verify.get("error"):
                     job.warning = "The mute check could not run, so some muted words may still be heard: " + job.verify["error"]
-                return
             if line.startswith("[centre] channel-group transcription skipped"):
                 job.warning = job.warning or ("The other speakers could not be checked for muted words, so some may "
                                               "still be heard there.")
-            if line.startswith("[verify]") or (job.kind == "verify" and line.startswith("[centre]")):
-                rest = line.split("] ", 1)[-1]
-                job.stage = ("checking mutes: " + rest)[:90]
-                job.progress = max(job.progress, 15.0 if job.kind == "verify" else 98.0)
-                return
-            if job.kind == "verify":
-                m = WHISPER_PROGRESS_RE.search(line)
-                if m:
-                    pos, dur = float(m.group(3)), float(m.group(4))
-                    job.progress = max(job.progress, 20.0 + 70.0 * min(1.0, pos / dur if dur > 0 else 0.0))
-                    job.stage = f"checking mutes: listening {_clock(pos)} / {_clock(dur)}"
-                return
-            if job.kind == "analyze":
-                low = line.lower()
-                m = WHISPER_PROGRESS_RE.search(line)
-                ms = WHISPER_START_RE.search(line)
-                if m:
-                    backend, model, pos, dur = m.group(1), m.group(2), float(m.group(3)), float(m.group(4))
-                    pct = whisper_band_progress(pos, dur)
-                    if job.progress < WHISPER_BAND[1] + 0.01 or job.stage.startswith("profanity ("):
-                        job.progress = max(job.progress, min(pct, WHISPER_BAND[1]))
-                        job.stage = (f"profanity ({backend} {model}) {_clock(pos)} / {_clock(dur)}")
-                    return
-                if ms:
-                    job.stage = f"profanity ({ms.group(1)} {ms.group(2)})"
-                    job.progress = max(job.progress, WHISPER_BAND[0])
-                    return
-                mn = NUDITY_PROGRESS_RE.search(line)
-                if mn:
-                    n, total, pos_s, dur_s = mn.group(1), mn.group(2), mn.group(3), mn.group(4)
-                    pos, dur = float(mn.group(5)), float(mn.group(6))
-                    lo, hi = NUDITY_BAND
-                    frac = min(1.0, max(0.0, pos / dur)) if dur > 0 else 0.0
-                    job.progress = max(job.progress, lo + (hi - lo) * frac)
-                    job.stage = f"nudity (nudenet) {pos_s} / {dur_s} ({n}/{total} frames)"
-                    return
-                if line.startswith("[nudity-confirm]"):
-                    # "[nudity-confirm] 3/41 1:11:13 confirmed (14/36 frames)"
-                    parts = line.split()
-                    job.stage = f"nudity (confirming hits {parts[1] if len(parts) > 1 else ''})".strip()
-                    job.progress = max(job.progress, NUDITY_BAND[1] - 1.0)
-                    return
-                if line.startswith("[nudity-download]"):
-                    # "[nudity-download] 640m.onnx: 40% (41/104 MB, 12.3 MB/s)"
-                    pct = re.search(r":\s*(\d+)%", line)
-                    job.stage = "nudity (downloading 640m model" + (f" {pct.group(1)}%" if pct else "") + ")"
-                    job.progress = max(job.progress, NUDITY_BAND[0])
-                    return
-                if line.startswith("[nudity-start]") or line.startswith("[nudity-decoder]"):
-                    if line.startswith("[nudity-decoder]"):
-                        job.stage = "nudity (nudenet, " + line.split("decoder=", 1)[-1].split(" ", 1)[0] + ")"
-                    else:
-                        job.stage = "nudity (nudenet)"
-                    job.progress = max(job.progress, NUDITY_BAND[0])
-                    return
-                if line.startswith("[scenes"):
-                    self._scenes_progress(job, line)
-                    return
-                if line.startswith("[crude] "):
-                    self._crude_progress(job, line)
-                    return
-                if "[profanity]" in low:
-                    job.stage = "profanity done"
-                    job.progress = max(job.progress, 55.0)
-                elif "[nudity]" in low:
-                    job.stage = "nudity done"
-                    job.progress = max(job.progress, 92.0)
-                elif "[analyze]" in low:
-                    job.stage = "writing review"
-                    job.progress = max(job.progress, 98.0)
-                elif "whisper" in low or "transcrib" in low:
-                    job.stage = "profanity (whisper)"
-                    job.progress = max(job.progress, 20.0)
-                elif "nudenet" in low or "nudity" in low:
-                    job.stage = "nudity scan"
-                    job.progress = max(job.progress, 60.0)
-            elif job.kind == "render":
-                t = _parse_ffmpeg_time(line)
-                if t is not None and job.duration and job.duration > 0:
-                    pct = min(96.0, max(job.progress, (t / job.duration) * 95.0))
-                    job.progress = pct
-                    job.stage = f"encoding ({int(pct)}%)"
-                elif "[render]" in line.lower():
-                    job.stage = "finalizing"
-                    job.progress = max(job.progress, 98.0)
-
-    @staticmethod
-    def _crude_progress(job: Job, line: str) -> None:
-        """Stage for crude.detect lines (runs before writing the review)."""
-        rest = line[len("[crude] "):]
-        if rest.startswith("WARNING: THE LANGUAGE MODEL COULD NOT BE USED: "):
-            job.warning = ("Crude lines: the language model could not be used, so the weaker local filter was. "
-                           + rest.split(": ", 2)[2])
-        pct = re.search(r":\s*(\d+)%", rest)
-        if rest.startswith("downloading model"):
-            job.stage = "crude sentences (downloading model" + (f" {pct.group(1)}%" if pct else "") + ")"
-        elif rest.startswith("reading subtitles"):
-            job.stage = "crude sentences (reading subtitles)"
-        elif rest.startswith("scoring"):
-            job.stage = "crude sentences (" + rest + ")"
-        elif rest.startswith("asking ") or rest.startswith("timing "):
-            job.stage = "crude sentences (" + rest + ")"
-        elif rest.startswith("judging lines"):
-            job.stage = "crude sentences (judging lines" + (f" {pct.group(1)}%" if pct else "") + ")"
-        elif "crude-sentence segments" in rest:
-            job.stage = "crude sentences done"
-        else:
-            return
-        job.progress = max(job.progress, SCENES_BAND[1])
-
-    @staticmethod
-    def _scenes_progress(job: Job, line: str) -> None:
-        """Stage/progress for scenes.detect lines (caller holds the lock)."""
-        lo, hi = SCENES_BAND
-        m = SCENES_PROGRESS_RE.search(line)
-        if m:
-            n, total, pos, dur = m.group(1), m.group(2), float(m.group(3)), float(m.group(4))
-            frac = min(1.0, max(0.0, pos / dur)) if dur > 0 else 0.0
-            # decoding/scoring is ~95 % of the stage; subtitles and aggregation are the rest
-            job.progress = max(job.progress, lo + (hi - lo) * 0.95 * frac)
-            job.stage = f"sex scenes (scoring {n}/{total} frames)"
-            return
-        if not line.startswith("[scenes] "):
-            return
-        rest = line[len("[scenes] "):]
-        pct = re.search(r":\s*(\d+)%", rest)
-        if rest.startswith("downloading model"):
-            job.stage = "sex scenes (downloading model" + (f" {pct.group(1)}%" if pct else "") + ")"
-        elif rest.startswith("loading model"):
-            job.stage = "sex scenes (loading model)"
-        elif rest.startswith("decoding keyframes"):
-            job.stage = "sex scenes (decoding keyframes)"
-        elif rest.startswith("scoring frames"):
-            job.stage = "sex scenes (scoring frames)"
-        elif rest.startswith("reading subtitles"):
-            job.stage = "sex scenes (reading subtitles)"
-            job.progress = max(job.progress, lo + (hi - lo) * 0.95)
-        elif re.search(r": \d+ segments", rest):
-            job.stage = "sex scenes done"
-            job.progress = max(job.progress, hi)
-            return
-        else:
-            return
-        job.progress = max(job.progress, lo)
+            no_llm = "[crude] WARNING: THE LANGUAGE MODEL COULD NOT BE USED: "
+            if line.startswith(no_llm):
+                job.warning = ("Crude lines: the language model could not be used, so the weaker local filter was. "
+                               + line[len(no_llm):])
+            job.steps.feed(line, time.monotonic())
+            job.refresh()
 
     def _run_loop(self) -> None:
         while True:
@@ -382,6 +405,7 @@ class JobQueue:
                 with self._lock:
                     job = self._jobs.get(jid)
                     if job:
+                        job.steps.end(time.monotonic(), ok=False)
                         job.status = "error"
                         job.stage = "error"
                         job.error = f"{type(exc).__name__}: {exc}"
@@ -389,20 +413,55 @@ class JobQueue:
             finally:
                 self._q.task_done()
 
+    def _run(self, job: Job, cmd: list[str], env: dict[str, str]) -> int:
+        """Run the command to its end, or until `cancel` kills it, reading its log on the way."""
+        with self._lock:
+            if job.cancelling:
+                return -1
+            tree = self._tree = ProcessTree(cmd, env)
+        # read in a thread of its own: a pipe stays open for as long as any child has it
+        reader = threading.Thread(target=self._read, args=(job, tree.proc.stdout), daemon=True)
+        reader.start()
+        rc = tree.proc.wait()
+        if rc != 0:
+            tree.kill()     # a command that crashed leaves its ffmpeg or Whisper running
+        reader.join(timeout=15)
+        if not reader.is_alive():
+            tree.proc.stdout.close()
+        tree.close()
+        return rc
+
+    def _read(self, job: Job, stream: Any) -> None:
+        buf = bytearray()
+        while True:
+            ch = stream.read(1)
+            if ch and ch not in (b"\n", b"\r"):
+                buf.extend(ch)
+                continue
+            if buf:
+                text = buf.decode("utf-8", errors="replace")
+                self._append_log(job, text)
+                self._update_progress(job, text)
+                buf.clear()
+            if not ch:
+                return
+
     def _execute(self, jid: str) -> None:
         with self._lock:
             job = self._jobs.get(jid)
-            if not job:
+            if not job or job.status != "queued":   # cancelled while it waited
                 return
+            self._tree = None
             job.status = "running"
             job.started_at = _iso_now()
             job.stage = "starting"
-            job.progress = 5.0
+            job.steps.begin(time.monotonic())
 
         try:
             dur = media.duration(Path(job.video_path))
             with self._lock:
                 job.duration = dur
+                job.steps.film_s = float(dur or 0.0)
         except Exception:
             pass
 
@@ -418,36 +477,19 @@ class JobQueue:
         # python -u: stream log lines live even if the environment drops PYTHONUNBUFFERED
         if len(cmd) >= 3 and Path(cmd[0]).name.startswith("python") and cmd[1] == "-m" and "-u" not in cmd[:2]:
             cmd.insert(1, "-u")
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=env,
-            bufsize=0,
-        )
-        assert proc.stdout is not None
-        buf = bytearray()
-        while True:
-            ch = proc.stdout.read(1)
-            if not ch:
-                if buf:
-                    text = buf.decode("utf-8", errors="replace")
-                    self._append_log(job, text)
-                    self._update_progress(job, text)
-                break
-            if ch in (b"\n", b"\r"):
-                if buf:
-                    text = buf.decode("utf-8", errors="replace")
-                    self._append_log(job, text)
-                    self._update_progress(job, text)
-                    buf.clear()
-            else:
-                buf.extend(ch)
-
-        proc.stdout.close()
-        rc = proc.wait()
+        left = Leftovers(job)
+        rc: int | None = None
+        try:
+            rc = self._run(job, cmd, {**env, **left.env()})
+        finally:
+            left.clean(job.logs, ok=rc == 0)
         if rc != 0:
             with self._lock:
+                if job.cancelling:
+                    self._set_cancelled(job)
+                    job.logs.append("Cancelled")
+                    return
+                job.steps.end(time.monotonic(), ok=False)
                 job.status = "error"
                 job.stage = "failed"
                 job.finished_at = _iso_now()
@@ -466,8 +508,7 @@ class JobQueue:
 
         if job.kind == "render" and job.plex_scan and plex.is_configured():
             with self._lock:
-                job.stage = "plex scan"
-                job.progress = 98.0
+                job.steps.start("plex", time.monotonic())
             self._append_log(job, "[plex] Triggering Plex library scan...")
             scan_res = plex.trigger_scan(job.expected_output or job.video_path)
             result["plex_scan"] = scan_res
@@ -477,6 +518,9 @@ class JobQueue:
                 self._append_log(job, f"[plex] Scan warning: {scan_res.get('error') or scan_res.get('errors')}")
 
         with self._lock:
+            job.steps.end(time.monotonic(), ok=True)
+            job.steps.learn(self._times)
+            job.cancelling = False      # the work was finished before the cancel reached it
             job.status = "done"
             job.stage = "done"
             job.progress = 100.0

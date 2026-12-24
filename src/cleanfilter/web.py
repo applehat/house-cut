@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__, autoanalyze, devices, encoders, llm, media, muteplan, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, subclock, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
-from .jobs import JobQueue
+from .jobs import CannotCancel, JobQueue
 from . import render as render_mod
 from . import subtitles as subs_mod
 from .render import edition_output_path
@@ -528,7 +528,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     cfg.preview_dir.mkdir(parents=True, exist_ok=True)
     index = LibraryIndex(cfg)
     index.scan()
-    jobs = JobQueue(on_complete=lambda _job: index.scan())
+    jobs = JobQueue(on_complete=lambda _job: index.scan(), times_path=config_dir() / "job-times.json")
 
     info_cache: dict[str, Any] = {}
     info_lock = threading.Lock()
@@ -1215,6 +1215,22 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         if not j:
             raise HTTPException(status_code=404, detail="Job not found")
         return j
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def api_cancel_job(job_id: str) -> dict[str, Any]:
+        """Stop a queued or running job. A running one answers with "cancelling" and is "cancelled" a moment later."""
+        j = jobs.get_job(job_id)
+        if j and j["kind"] == "analyze" and j["status"] in ("queued", "running"):
+            item = index.get(j["video_id"])
+            if item:
+                auto.leave_alone(item)      # first, so the watcher cannot queue the film again in between
+        try:
+            done = jobs.cancel(job_id)
+        except CannotCancel as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        if done is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return done
 
     def _enqueue_analyze(body: AnalyzeRequest, item: dict[str, Any], origin: str = "user", reason: str | None = None):
         video: Path = item["path"]

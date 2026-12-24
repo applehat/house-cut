@@ -220,6 +220,7 @@ class AutoAnalyzer:
         self._seen: set[str] = set()
         self._backlog: list[dict[str, Any]] = []
         self._history: list[dict[str, Any]] = []
+        self._left_alone: set[str] = set()  # analysis cancelled by the user since the app started
         self._load()
 
     # -- persistence
@@ -313,6 +314,17 @@ class AutoAnalyzer:
         })
         del self._history[:-HISTORY_MAX]
 
+    def leave_alone(self, item: dict[str, Any]) -> None:
+        """The user cancelled this film's analysis: the watcher must not queue it again by itself."""
+        key = str(item["path"])
+        with self._lock:
+            self._left_alone.add(key)   # also stops a tick that is running right now
+            self._seen.add(key)
+            self._backlog = [b for b in self._backlog if b["path"] != key]
+            if self.settings.enabled:
+                self._remember(item, "not queued", "you cancelled its analysis")
+            self._save_state()
+
     # -- the watcher tick
     def tick(self) -> dict[str, Any]:
         """One pass: detect new stable files, decide, and submit at most one job."""
@@ -399,7 +411,7 @@ class AutoAnalyzer:
         while self._backlog and not self._gate(s, now):
             entry = self._backlog.pop(0)
             item = next((i for i in self.index.all_items() if str(i["path"]) == entry["path"]), None)
-            if item is None or not Path(entry["path"]).exists():
+            if item is None or not Path(entry["path"]).exists() or entry["path"] in self._left_alone:
                 continue
             why = self.skip_reason(item)
             if why:  # a review or clean edition appeared meanwhile (e.g. the user analysed it)
@@ -455,6 +467,7 @@ class AutoAnalyzer:
                 )
             with self._lock:
                 for key, reason in prev["_paths"]:
+                    self._left_alone.discard(key)   # asked for again
                     self._backlog.append({"path": key, "reason": reason})
                 self._save_state()
             return {"queued": prev["count"], "by_rating": prev["by_rating"]}

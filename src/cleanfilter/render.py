@@ -16,6 +16,7 @@ then embedded in the output MKV and written as sidecars named like the edition.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -821,6 +822,11 @@ def _mask_pipe(proc: subprocess.Popen, plan: BlurPlan, pipe: dict) -> int:
     return n
 
 
+def part_path(out: Path) -> Path:
+    """Where the finished file is put together, next to its final place (hidden, so no library lists it)."""
+    return out.with_name(f".cleanfilter-part-{hashlib.sha1(out.name.encode()).hexdigest()[:10]}{out.suffix}")
+
+
 def render(video: str | Path, edl: str | Path, out: str | Path | None = None, edition: str = "Clean",
            out_dir: str | None = None, bleep: bool = False, ext: str = ".mkv", force: bool = False,
            dry_run: bool = False, encoder: str = "auto", out_codec: str = "auto",
@@ -1004,6 +1010,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             if rc != 0:
                 raise SystemExit(f"ffmpeg failed with code {rc}")
         t_main = time.time() - t0
+        print(f"[render] picture and sound done in {t_main:.0f}s", file=log, flush=True)
 
         # ---- subtitles
         sub_report = []
@@ -1095,8 +1102,14 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                 mcmd += [f"-metadata:s:s:{i}", f"title={title}"]
                 disp = "forced+default" if src.get("generated") else ("forced" if src.get("forced") else "0")
                 mcmd += [f"-disposition:s:{i}", disp]
-            mcmd.append(str(out))
-            subprocess.run(mcmd, check=True)
+            # an earlier clean copy stays whole until this one is finished, also when the job is stopped here
+            part = part_path(out)
+            mcmd.append(str(part))
+            try:
+                subprocess.run(mcmd, check=True)
+                part.replace(out)
+            finally:
+                part.unlink(missing_ok=True)
         else:
             tmp_video.replace(out)
         el = time.time() - t0
