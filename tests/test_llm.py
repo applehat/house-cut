@@ -349,16 +349,18 @@ class TestDetect(Base):
         self.assertEqual((sw["flagged"], sw["already_muted"], sw["added"]), (2, 1, 1))
         self.assertEqual(sw["unlisted_words"], ["naughty"])
 
-    def test_suggested_subtitle_comes_with_the_flag(self) -> None:
+    def test_a_rewritten_line_is_not_asked_for_and_ignored(self) -> None:
+        # a prompt file from an earlier version may still get one
         f = self.fake(json.dumps({"lines": [
             {"n": 2, "words": "NAUGHTY", "category": "sexual", "confidence": 90, "reason": "r", "clean": "Silly joke."},
-            {"n": 3, "words": "ZESTY", "category": "sexual", "confidence": 90, "reason": "r", "clean": "ZESTY talk."}]}))
+            {"n": 3, "words": "ZESTY", "category": "sexual", "confidence": 90, "reason": "r", "clean": {"x": 1}}]}))
         llm.save(self.cfg, f.url, "m1", KEY)
         res = self.detect()
-        by = {s["label"]: s["crude"] for s in res["segments"]}
-        self.assertEqual(by["NAUGHTY joke."]["clean"], "Silly joke.")
-        self.assertNotIn("clean", by["ZESTY talk."])     # unchanged line: not a suggestion
-        self.assertEqual(res["info"]["suggested_subtitles"], 1)
+        self.assertEqual([(s["label"], s["action"], s["crude"]["words"]) for s in res["segments"]],
+                         [("NAUGHTY joke.", "mute", "NAUGHTY"), ("ZESTY talk.", "mute", "ZESTY")])
+        self.assertNotIn("Silly", json.dumps(res))
+        self.assertTrue(all("clean" not in s["crude"] for s in res["segments"]))
+        self.assertNotIn("rewrit", f.requests[0]["messages"][0]["content"])
 
     def test_lines_of_only_listed_words(self) -> None:
         f = self.fake(json.dumps({"lines": [{"n": 4, "confidence": 95}, {"n": 2, "confidence": 30}]}))

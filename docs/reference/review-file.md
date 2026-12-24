@@ -36,8 +36,8 @@ The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (sche
   in `label`; `confirmed: false` marks low-score, review-only suggestions (action `keep`). Their `crude`
   object holds the `score`, `category`, `why`, the `judge`, the `line` with its `cue_span`, and how it was timed
   (`aligned`, `wide`, `line`, or `cue` = subtitle time). `analysis.crude.llm.usage` has the tokens used.
-  `muted` is `words` (only the quoted `words` are muted) or `line`, `line_span` is where the whole line is spoken, and
-  `clean` is the model's rewrite of the line (no longer used).
+  `muted` is `words` (only the quoted `words` are muted) or `line`, `line_span` is where the whole line is spoken.
+  Reviews from earlier versions can also have `clean`, the model's rewrite of the line; it is ignored.
   Unknown extra fields on a segment are preserved when the review is saved from the web UI.
 * Profanity segments from the close pass also carry `timing` (`pinned`, `bracketed`, `steady`, `line`,
   `run`, `approximate`, `unconfirmed`), `timing_note` (the sentence shown in the panel), `word_start` /
