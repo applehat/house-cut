@@ -6,6 +6,10 @@ One film has been taken all the way through on the owner's machine (Windows 11, 
 56 GB 4K HDR remux of a 2 h 08 m film became a 7.3 GB 1080p SDR clean copy in 32 minutes of rendering,
 after about 16 minutes of analysis. What follows is what that run and the tests behind it showed.
 
+A second film (88 minutes, 1080p) was done in the Docker container on an Unraid server with a Quadro M4000: 47 minutes
+of analysis and 44 minutes for the first render, most of it the mute check listening to the film. A full encode took
+28 minutes. Changing one mute reused the picture, and a cancelled render left the earlier copy whole.
+
 ## Works, and was used on that film
 
 | Step | What it does | Measured |
@@ -28,13 +32,11 @@ after about 16 minutes of analysis. What follows is what that run and the tests 
 - Sex-scene detection: on by default, mostly review-only suggestions, some false.
 - Spliced cuts with bridge cards (the alternative to blanking): unit-tested and tried on excerpts; no full film.
 - Automatic analysis of new media by age rating: tested against mocked Plex responses only.
-- Built on December 24 and tested on short synthetic clips only: re-renders that copy the unchanged picture, film audio
-  kept between steps, job steps with time left and a Cancel button (on Windows tested with stand-ins only), a steadier
-  mute repair, a re-analysis that times nothing again when nothing changed, and Plex refreshing only the library that
-  holds the new copy.
+- Cancel on Windows: tested with stand-ins only.
+- The mute repair can miss words: on the second film a later check found four words the first had not heard.
 - Loudness settings (*Clearer speech*, *Night*), off by default: measured, but nobody has listened to them yet.
-- The Docker images: built and tested by CI on every push; the GPU picture route and the language-model
-  pass have only been run natively on Windows.
+- The Docker images: built and tested by CI on every push; the GPU picture route has only been run
+  natively on Windows.
 
 ## Known gaps
 

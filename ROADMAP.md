@@ -17,19 +17,30 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
   one-by-one review flows. Ask before changing defaults or starting paid work.
 - **Language model:** DeepSeek (`deepseek-flash`) through the Settings card; about $0.20 to $0.29 per film.
   This is the one exception to "local and free", and it is off until a key is entered.
-- **Tower** runs the CUDA image from `main`. Its Quadro M4000 encodes with NVENC but cannot decode HEVC, so
-  for an HEVC source the GPU picture route fails to start and the render falls back to the CPU route by
-  itself (untested there). The language-model key and Plex sign-in have to be entered in tower's own
-  Settings tab; tower has not rendered a film with this build.
+- **Tower** (container `plex-clean-filter`, image `ghcr.io/applehat/plex-clean-filter:latest`) is where House Cut lives.
+  Plex sign-in and the language-model key are entered there. Its Quadro M4000 encodes with NVENC but cannot decode HEVC.
+- **First film done on tower, Dec 24:** Men in Black II, 88 min, two English 5.1 tracks (DTS, AC3). The file name says
+  2160p but it is 1920x1038 SDR HEVC, so a normal render copies the picture; a blanked scene forced an encode for the test.
+
+  | Job | Time |
+  | --- | --- |
+  | Analysis (Whisper on the GPU) | 47 min: listening 9 + 11, nudity 19, sound 1.5, word timing 3, crude lines 2 |
+  | First render | 44 min: sound 4.5, mute check 29, picture (copied from the source) and sound 10 |
+  | Full encode, no mute check | 28 min (NVENC, 3.3 times real time) |
+  | One mute changed, picture reused | 38 min: mute check 27, picture and sound 10 |
+  | Cancelled during the encode | stopped within seconds; the earlier copy was whole (the next render reused its picture) |
+
+  Not tried there: a real 4K or HDR source (scaling and tone-mapping), blur, an H.264 source on the GPU route.
 
 ## Next up (in the order the owner and I would take them)
-1. **Prove the Dec 24 work on a real film** (all of it was tested on synthetic clips only), in the container on
-   tower, which is where House Cut lives (the Windows PC run in December was a one-off; do not plan work there):
-   re-analyse Deadpool & Wolverine with "Transcribe again" (a re-analysis from the saved transcript could lose the mute
-   of a word said twice in one line, fixed now), review, render, then change one mute and render again. Look at:
-   the forced subtitles in Plex, the second render copying the picture (NVENC), step list and time
-   left, one cancelled render, Plex re-analysing the replaced file.
-   Run the mute repair twice in a row and compare `initial_count` and `guessed` in `.verify.json`.
+1. **The mute check on tower: slow, and one pass is not enough.** It listens to the whole film before every render
+   (about 25 of 38 minutes when one mute changed). And after a check that ended with "no listed word is heard", the
+   check of the next render heard four more words ("sucka" three times, "oh my god"). Proposal, not agreed yet:
+   a film's first render repeats whole-film passes until one finds nothing; later renders listen only around the mutes
+   that changed. Mind: the check listens to every same-language track (`media.plan_audio_tracks`), but with sound
+   stereo / 5.1 / both only the main track is written. Dropping the other one halves the time, but three of those four
+   words were heard only there, so do it together with the repeated passes, not alone.
+   Then a real 4K HDR film on tower.
 2. **Loudness default.** Built (`loudness.py`: off, clearer, night; off by default). The owner picks by ear with
    `cleanfilter loudness-samples FILM --at 1:02:03`. Then: let Check mutes and the review preview use the chosen
    loudness (a trace of a word in the other channels plays 3 dB, or 5 dB with night, louder than the check hears it).
