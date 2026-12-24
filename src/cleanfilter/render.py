@@ -244,7 +244,14 @@ def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: 
 
 
 def _mute_expr(mutes: list[dict]) -> str:
-    return "+".join(f"between(t,{s['start']:.3f},{s['end']:.3f})" for s in mutes)
+    """ffmpeg time expression that is true inside any of the spans ("" for none). Written as a balanced tree,
+    ((a+b)+(c+d)): newer ffmpeg builds refuse an expression nested deeper than about 100 levels ("Cannot
+    allocate memory"), and a plain a+b+c+... nests one level per term, so a film with more than about 100
+    mutes could not be rendered. Every place that joins spans into one expression uses this."""
+    terms = [f"between(t,{float(s['start']):.3f},{float(s['end']):.3f})" for s in mutes]
+    while len(terms) > 1:
+        terms = [f"({terms[i]}+{terms[i + 1]})" if i + 1 < len(terms) else terms[i] for i in range(0, len(terms), 2)]
+    return terms[0] if terms else ""
 
 
 # "centre" (default): on surround tracks silence the dialogue channel only, see mute_graph (stereo tracks are
@@ -567,7 +574,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         gray = {8: "gray", 10: "gray10le", 12: "gray12le"}[depth]
         segs = (blur_plan.segs if blur_plan is not None else [])
         chain = ",".join(blur_mod.segment_filter(sg, w, h, blur_method, blur_strength, blur_margin) for sg in segs) or "null"
-        en = "+".join(f"between(t,{float(sg['start']):.3f},{float(sg['end']):.3f})" for sg in segs) or "0"
+        en = _mute_expr(segs) or "0"
         fc.append("[0:v:0]split[vbase][vbl0]")
         fc.append(f"[vbl0]{chain},format={afmt}[vbl1]")
         fc.append(f"[1:v]setpts=PTS+{start:.6f}/TB,scale={w}:{h}:flags=bilinear,format={gray}[vmask]")
@@ -728,7 +735,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["video"] += " (decode, scale and tone-map on the GPU)"
     if blanks:
         bl = cutplan.map_ranges(blanks, cuts) if cuts else blanks
-        en = "+".join(f"between(t,{float(b['start']):.3f},{float(b['end']):.3f})" for b in bl)
+        en = _mute_expr(bl)
         if en:
             post.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{en}'")
             font = card_font()
