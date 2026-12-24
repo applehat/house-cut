@@ -1,6 +1,7 @@
 """The language-model client, its settings and the crude-line pass, against a local fake server."""
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -270,6 +271,16 @@ class TestJudge(Base):
         (self.cfg / "crude-prompt.txt").write_text("# note\nMine", encoding="utf-8")
         self.assertEqual(crude_llm.load_prompt(), "Mine")
 
+    def test_an_unedited_copy_of_an_older_prompt_is_replaced(self) -> None:
+        self.cfg.mkdir()
+        own, old = self.cfg / "crude-prompt.txt", b"# old\nOld default\n"
+        with mock.patch.object(crude_llm, "OLD_PROMPTS", {hashlib.sha256(old).hexdigest()}):
+            own.write_bytes(old.replace(b"\n", b"\r\n"))       # saved on Windows, still the same text
+            self.assertTrue(crude_llm.load_prompt().startswith("You check the subtitles"))
+            self.assertEqual(own.read_bytes(), (ROOT / "config" / "crude-prompt.txt").read_bytes())
+            own.write_bytes(old + b"and a line of my own\n")
+            self.assertIn("a line of my own", crude_llm.load_prompt())
+
 
 class Scorer:
     def __init__(self, fail=False):
@@ -415,6 +426,29 @@ class TestApi(Base):
             self.assertEqual(self.api.put("/api/llm", json={"url": f.url, "model": "x"}).status_code, 409)
             self.assertTrue(self.api.post("/api/llm/test", json={}).json()["ok"])
         self.assertEqual(f.requests[0]["model"], "em")
+
+
+class TestCrudeTry(Base):
+    def test_a_try_flags_lines_and_leaves_the_review_alone(self) -> None:
+        lib = self.tmp / "lib"
+        lib.mkdir()
+        (lib / "F (2001).mkv").write_bytes(b"x" * 100)
+        c = TestClient(create_app(WebSettings(libraries=[lib])))
+        vid = c.get("/api/library").json()["items"][0]["id"]
+        url = f"/api/media/{vid}/crude-try"
+        self.assertEqual(c.post(url, json={}).status_code, 400)     # no language model
+        f = self.fake()
+        llm.save(self.cfg, f.url, "m1", KEY)
+        cues = [{"start": 0, "end": 1, "text": "Hello."}, {"start": 1, "end": 2, "text": "NAUGHTY joke."}]
+        with mock.patch("cleanfilter.scenes._subtitle_sources", return_value=[{"forced": False, "cues": cues}]) as read:
+            r = c.post(url, json={"system": "My own words"}).json()
+            c.post(url, json={})
+        self.assertEqual((r["texts"], [x["line"] for x in r["flags"]]), (["Hello.", "NAUGHTY joke."], [1]))
+        self.assertEqual(read.call_count, 1)        # the subtitles are kept for the next try
+        sent = [b["messages"][0]["content"] for b in f.requests]
+        self.assertEqual(sent[0], "My own words")
+        self.assertIn("You check the subtitles", sent[-1])
+        self.assertEqual([p.name for p in lib.iterdir()], ["F (2001).mkv"])
 
 
 class TestJobs(Base):

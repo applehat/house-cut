@@ -6,8 +6,10 @@ dialogue is sent: no title, file name or times.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import re
+import shutil
 import sys
 import threading
 import time
@@ -18,6 +20,10 @@ from pathlib import Path
 from .llm import Client, LLMError
 
 PROMPT_ENV = "CLEANFILTER_CRUDE_PROMPT"
+# sha256 of the crude-prompt.txt files shipped before (line ends as \n): a copy of one of these in the config folder
+# was never edited, so it is replaced by today's. Add the old one here when config/crude-prompt.txt changes.
+OLD_PROMPTS = {"5b5ebac4994c4ce635068f3bfea2f583830728d0309081e1722db6c547344dc3",
+               "5c1eb8db0fc60fe7c1fa860334b324675353afa72bdf00b003f304cb4e8bde2f"}
 CHUNK = 100         # lines judged per request
 OVERLAP = 12        # lines of the neighbouring chunks sent along on each side (and judged twice)
 REFUSED_SCORE = 0.4     # a line the provider will not read: a person should look at it
@@ -60,10 +66,21 @@ def prompt_path() -> Path:
         return Path(env)
     from .cli import config_dir
     from .wordlist import project_root
-    for d in (config_dir(), project_root() / "config", project_root() / "config-defaults"):
-        if (d / "crude-prompt.txt").is_file():
-            return d / "crude-prompt.txt"
-    return project_root() / "config" / "crude-prompt.txt"
+    shipped = next((p for p in (project_root() / d / "crude-prompt.txt" for d in ("config", "config-defaults"))
+                    if p.is_file()), project_root() / "config" / "crude-prompt.txt")
+    own = config_dir() / "crude-prompt.txt"
+    if not own.is_file():
+        return shipped
+    if _digest(own) in OLD_PROMPTS and shipped.is_file() and _digest(shipped) not in OLD_PROMPTS:
+        try:
+            shutil.copyfile(shipped, own)
+        except OSError:
+            return shipped
+    return own
+
+
+def _digest(p: Path) -> str:
+    return hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
 
 def load_prompt(path: str | Path | None = None) -> str:
@@ -125,10 +142,10 @@ def read_answer(doc, texts: list[str], sent: range) -> tuple[dict[int, Flag], in
 
 
 def judge(texts: list[str], client: Client, prompt: str | None = None, log=sys.stderr, chunk: int = CHUNK,
-          overlap: int = OVERLAP) -> Verdict:
-    """Judge every line. Raises LLMError when nothing can be judged (wrong key, no balance, unreachable);
+          overlap: int = OVERLAP, system: str | None = None) -> Verdict:
+    """Judge every line. system: the whole system message, instead of prompt + FORMAT. Raises LLMError when nothing can be judged (wrong key, no balance, unreachable);
     lines lost to other failures are returned as `unread`."""
-    system = (prompt or load_prompt()) + "\n" + FORMAT
+    system = system or (prompt or load_prompt()) + "\n" + FORMAT
     v = Verdict()
     lock, stop = threading.Lock(), threading.Event()
     state = {"done": 0, "next": time.time() + 3}

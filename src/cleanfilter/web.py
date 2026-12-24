@@ -505,6 +505,11 @@ class LLMRequest(BaseModel):
     key: Any = None
 
 
+class CrudeTryRequest(BaseModel):
+    # the whole message the language model gets before the lines; omitted = what an analysis sends
+    system: str | None = Field(default=None, max_length=20000)
+
+
 class OutputRequest(BaseModel):
     output_mode: str | None = None
     clean_library: str | None = None
@@ -1630,6 +1635,46 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {**llm.test_connection(conn, config_dir()), "usage": llm.usage_total(config_dir())}
+
+    crude_try_lock = threading.Lock()
+    crude_try_cues: dict[tuple, list[str]] = {}     # reading them out of a film can take minutes
+
+    @app.post("/api/media/{video_id}/crude-try")
+    def api_crude_try(video_id: str, body: CrudeTryRequest) -> dict[str, Any]:
+        """Ask the language model about a film's subtitle lines, for example with another wording, and return what
+        it flags. The review is neither read nor changed. This uses the provider's tokens like an analysis does."""
+        from . import crude, crude_llm
+        from .scenes import _subtitle_sources
+        path: Path = _require_video(video_id)["path"]
+        conn = llm.load(config_dir())
+        if not conn["configured"]:
+            raise HTTPException(status_code=400, detail=conn["error"] or "No language model is set up")
+        if not crude_try_lock.acquire(blocking=False):
+            raise HTTPException(status_code=409, detail="Another try is still running")
+        try:
+            st = path.stat()
+            key = (str(path), st.st_size, st.st_mtime)
+            if key not in crude_try_cues:
+                srcs = _subtitle_sources(path)
+                full = [s for s in srcs if not s.get("forced")] or srcs
+                if not full:
+                    raise HTTPException(status_code=400, detail="This film has no text subtitles")
+                best = max(full, key=lambda s: len(s["cues"]))
+                crude_try_cues.clear()
+                crude_try_cues[key] = [crude.clean_line(c["text"]) for c in best["cues"]]
+            texts = crude_try_cues[key]
+            client = llm.Client(conn)
+            try:
+                v = crude_llm.judge(texts, client, system=body.system)
+            except (llm.LLMError, OSError, ValueError) as exc:
+                raise HTTPException(status_code=502, detail=str(exc))
+            finally:
+                llm.record_usage(config_dir(), client.usage, "crude lines")
+            return {"texts": texts, "usage": client.usage, "unread": sorted(v.unread),
+                    "flags": [{"line": i, "score": f.score, "category": f.category, "words": f.words, "reason": f.reason}
+                              for i, f in sorted(v.flags.items())]}
+        finally:
+            crude_try_lock.release()
 
     @app.get("/api/llm/balance")
     def api_llm_balance() -> dict[str, Any]:
