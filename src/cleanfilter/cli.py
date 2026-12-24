@@ -57,11 +57,21 @@ def review_dir(arg: str | None) -> Path | None:
 
 
 def work_dir(video: Path, arg: str | None) -> Path:
-    """Where detector JSON/EDL go: --work-dir, $CLEANFILTER_WORK_DIR, else next to the review file."""
+    """Where detector JSON/EDL go: --work-dir, $CLEANFILTER_WORK_DIR, else next to the film."""
     d = arg or os.environ.get("CLEANFILTER_WORK_DIR")
     p = Path(d) if d else video.parent
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def saved_review(video: Path, a) -> Path:
+    """The review to read for a film. --review-dir means that folder and no other; without it every folder the
+    settings point to is looked in, as the web page does."""
+    from . import review
+    if a.review_dir:
+        return review.review_path_for(video, Path(a.review_dir))
+    wd = os.environ.get("CLEANFILTER_WORK_DIR")
+    return review.find_review(video, review_dir(None), Path(wd) if wd else None)
 
 
 def out_dir(arg: str | None) -> str | None:
@@ -196,7 +206,7 @@ def language_path_for(video: Path, a) -> Path:
     """Next to the review file: what the language pass heard, so a changed word list can be applied
     without transcribing the film again."""
     from . import review
-    rp = review.review_path_for(video, review_dir(a.review_dir) or work_dir(video, a.work_dir))
+    rp = review.new_review_path(video, review_dir(a.review_dir), work_dir(video, a.work_dir))
     name = rp.name[: -len(".cleanfilter.json")] if rp.name.endswith(".cleanfilter.json") else rp.stem
     return rp.with_name(name + ".cleanfilter.language.json")
 
@@ -349,9 +359,8 @@ def analyze_one(video: Path, a) -> Path:
             analysis["elapsed_s"] = round(time.time() - t0, 2)
     except Exception as e:
         print(f"[centre] WARNING: could not decide which mutes silence every channel: {e}", file=sys.stderr, flush=True)
-    rd = review_dir(a.review_dir) or wd
-    rd.mkdir(parents=True, exist_ok=True)
-    rp = review.review_path_for(video, rd)
+    rp = review.new_review_path(video, review_dir(a.review_dir), wd)
+    rp.parent.mkdir(parents=True, exist_ok=True)
     if rp.exists() and not a.overwrite:
         old = read_json(rp)
         raise SystemExit(f"Review file exists: {rp} (status {old.get('status')}); use --overwrite to replace it")
@@ -462,8 +471,7 @@ def cmd_verify(a) -> int:
     video = Path(a.video)
     rj = a.review
     if not rj:
-        from .review import review_path_for
-        rj = str(review_path_for(video, review_dir(a.review_dir)))
+        rj = str(saved_review(video, a))
         if not Path(rj).exists():
             raise SystemExit(f"No --review given and no review file at {rj}")
     res = _run_verify(video, rj, a, a.fix)
@@ -479,7 +487,7 @@ def cmd_narrow(a) -> int:
     """Mute only the crude words of the crude lines in a finished review (the language model is not asked)."""
     from . import crude, review
     video = Path(a.video)
-    rp = Path(a.review) if a.review else review.review_path_for(video, review_dir(a.review_dir))
+    rp = Path(a.review) if a.review else saved_review(video, a)
     if not rp.exists():
         raise SystemExit(f"No review file at {rp}")
     doc = read_json(rp)
@@ -502,8 +510,7 @@ def cmd_render(a) -> int:
     video = Path(a.video)
     edl = a.edl
     if not edl:
-        from .review import review_path_for
-        cand = review_path_for(video, review_dir(a.review_dir))
+        cand = saved_review(video, a)
         if not cand.exists():
             raise SystemExit(f"No --edl given and no review file at {cand}")
         edl = str(cand)
@@ -644,7 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = p.add_subparsers(dest="cmd", required=True)
 
     def common_paths(q):
-        q.add_argument("--work-dir", help="where detector JSON/EDL are written (default: next to video)")
+        q.add_argument("--work-dir", help="where detector JSON/EDL are written, and the review when no review folder is set (default: next to video)")
         q.add_argument("--wordlist", help="wordlist file (default: $CLEANFILTER_CONFIG/profanity.txt)")
 
     def prof_opts(q):

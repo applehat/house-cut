@@ -31,10 +31,9 @@ subtitle words left without a mute (`close_pass.reconcile.unmuted`, always empty
 ## Runs of cursing
 
 Three or more listed words with gaps of 2 s or less, or a line with two or more listed
-words whose mutes cover at least half of it, become one *run* segment over the line(s): it quotes the line,
-(unless every word is timed and there is speech between them: then each word is muted on its own)
+words whose mutes cover at least half of it, become one *run* segment over the line(s). It quotes the line and
 is muted or kept as a whole, and the review panel's **Split into words** turns it back into one segment
-per word. Mutes of 1.5 s or longer (runs and line mutes) are written to a forced subtitle track (see
+per word. When every word is timed and there is speech between them, no run is made: each word is muted on its own. Mutes of 1.5 s or longer (runs and line mutes) are written to a forced subtitle track (see
 [Subtitles](subtitles.md)) so a viewer still knows what was said.
 
 ## Full and guided mode

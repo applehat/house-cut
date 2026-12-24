@@ -19,9 +19,21 @@ variables cover the rest. All of them are optional.
 | `CLEANFILTER_OUTPUT_DIR` | Folder for `separate-dir` |
 | `CLEANFILTER_EDITION` | Edition name for copies next to the original (`Clean`) |
 | `CLEANFILTER_REVIEW_DIR` | Keep review files here instead of next to the films |
-| `CLEANFILTER_WORK_DIR` | Folder for detector output. Set `CLEANFILTER_REVIEW_DIR` too, or the web page will not find new reviews |
+| `CLEANFILTER_WORK_DIR` | Folder for detector output, and for new reviews when `CLEANFILTER_REVIEW_DIR` is not set |
 | `CLEANFILTER_MODELS_DIR` | Folder for downloaded models |
 | `CLEANFILTER_PORT` | Port of the web page (`8787`) |
+
+### Where reviews are kept
+
+| Set | New reviews go to |
+| --- | --- |
+| neither variable | next to the film |
+| `CLEANFILTER_WORK_DIR` only | the work folder |
+| `CLEANFILTER_REVIEW_DIR`, with or without the other | the review folder |
+
+You can change these later without losing reviews. One in the review folder is always used; without one there, the app takes the
+most recently saved review in the work folder or next to the film. Reviews are not moved, and an edit is saved where the
+review was found.
 
 ## Rendering
 
@@ -45,6 +57,7 @@ variables cover the rest. All of them are optional.
 | `CLEANFILTER_PROFANITY_MODE` | `full` (default) or `guided` |
 | `CLEANFILTER_CLOSE_PASS` | `0` turns off precise word timing |
 | `CLEANFILTER_ALIGN_MODEL` | Local copy of the word-timing model |
+| `CLEANFILTER_WORDLIST` | Path of the word list |
 | `CLEANFILTER_SUBTITLE_STYLE` | `stars` (default), `clean`, `playful`, `remove` |
 | `CLEANFILTER_SUBSTITUTIONS` | Path of the replacement-word list |
 
@@ -54,6 +67,7 @@ variables cover the rest. All of them are optional.
 | --- | --- |
 | `CLEANFILTER_LLM_KEY`, `CLEANFILTER_LLM_URL`, `CLEANFILTER_LLM_MODEL` | The [language model](../how-it-works/crude-lines.md). A key alone means DeepSeek |
 | `CLEANFILTER_CRUDE_PROMPT`, `CLEANFILTER_CRUDE_TERMS` | Paths of the instructions and the term list |
+| `CLEANFILTER_CRUDE_MUTE` | `words` (default) mutes only the crude words when they can be placed; `line` always mutes the whole line |
 | `CLEANFILTER_CRUDE_DOWNLOAD` | `0` never downloads the local crude-line model |
 | `CLEANFILTER_SUMMARY_MODEL` | `qwen3-4b` (default), `phi4-mini`, `qwen2.5-1.5b` |
 | `CLEANFILTER_SUMMARY_DOWNLOAD` | `0` never downloads the card-text model |

@@ -32,8 +32,8 @@ stored in the config folder (`llm.json`) and is never shown again; change the se
 The provider may charge for tokens: each job shows what it used, and Settings shows the running total and,
 for DeepSeek, your balance. If the provider's content filter refuses a line, that line is added for review.
 
-What the model looks for is in `crude-prompt.txt`, and lines with a term from `crude-terms.txt` are always flagged. Both are
-editable in your config folder.
+What the model looks for is in `crude-prompt.txt`, and lines with a term from `crude-terms.txt` are always flagged: muted, or
+listed as a *keep* suggestion for the terms under `[tier:review]`. Both are editable in your config folder.
 
 ## Without one
 

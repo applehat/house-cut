@@ -1,6 +1,7 @@
 # Review file format
 
-The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (schema `cleanfilter-review` v1).
+The review of a film is a JSON file, `<video>.cleanfilter.json` (schema `cleanfilter-review` v1), next to the film
+unless [another folder is set](settings.md#where-reviews-are-kept).
 
 ```json
 {
@@ -27,8 +28,9 @@ The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (sche
 * `status`: `pending_review` or `approved`.
 * `action`: `mute`, `cut`, `blur`, `keep` (keep = ignore this detection).
 * `suggested_action` keeps what the analyzer proposed, so edits are visible.
-* `confidence` 0..1: Whisper word probability for speech; NudeNet score for visuals;
-  0.4 for "subtitles only" suggestions; max 0.6 for subtitle-timed hits.
+* `confidence` 0..1: for speech, how surely the word was timed (`pinned` 0.95, `bracketed` 0.9, `steady` 0.85, a whole
+  line 0.6, `unconfirmed` 0.4); without the close pass, Whisper's word probability, 0.4 for "subtitles only" and at most
+  0.6 for subtitle-timed hits. NudeNet score for visuals, the judge's score for crude sentences.
 * Times are seconds on the original timeline. `samples[].boxes` are normalised 0..1.
 * `category` is `profanity`, `nudity`, `sex scene`, `crude sentence` or `manual`. Nudity segments also carry
   `confirmed` (false = seen in too few nearby frames, suggested action `keep`) and `confirm`
@@ -36,8 +38,8 @@ The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (sche
   in `label`; `confirmed: false` marks low-score, review-only suggestions (action `keep`). Their `crude`
   object holds the `score`, `category`, `why`, the `judge`, the `line` with its `cue_span`, and how it was timed
   (`aligned`, `wide`, `line`, or `cue` = subtitle time). `analysis.crude.llm.usage` has the tokens used.
-  `muted` is `words` (only the quoted `words` are muted) or `line`, `line_span` is where the whole line is spoken, and
-  `clean` is the model's rewrite of the line (no longer used).
+  `muted` is `words` (only the quoted `words` are muted) or `line`, `line_span` is where the whole line is spoken.
+  Reviews from earlier versions can also have `clean`, the model's rewrite of the line; it is ignored.
   Unknown extra fields on a segment are preserved when the review is saved from the web UI.
 * Profanity segments from the close pass also carry `timing` (`pinned`, `bracketed`, `steady`, `line`,
   `run`, `approximate`, `unconfirmed`), `timing_note` (the sentence shown in the panel), `word_start` /
@@ -55,8 +57,8 @@ The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (sche
   (the other channels were transcribed) and `at` (the edges it was made for). `mute_all` true / false is the choice made in
   the review, or by the mute check, and wins. `mute_plan` (top level) says which audio track the picks are for and
   whether it has a dialogue channel.
-* `treatment` (cuts only): `bridge`, `plain` or `obscure` (reserved; renders as `bridge` for
-  now). Missing = the default: `bridge` for "sex scene" segments and cuts of 5 s or more,
-  otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".
+* `treatment` (cuts only): `blank` (black and silent for its length), `bridge`, `plain` or `obscure` (reserved; renders
+  as `bridge` for now). Missing = the *Cut scenes* setting: `blank` by default; with `splice`, `bridge` for "sex
+  scene" segments and cuts of 5 s or more, otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".
 * `transcript` (optional): Whisper segments, kept for card summaries and to keep cut edges out
   of the middle of a line.

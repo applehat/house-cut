@@ -26,7 +26,9 @@ import subprocess
 import textwrap
 from dataclasses import dataclass, field
 
-TREATMENTS = ("bridge", "plain", "obscure")
+TREATMENTS = ("bridge", "plain", "obscure")     # ways to take the scene out of the film
+BLANK = "blank"        # black and silent for its length: nothing is taken out, so render.py keeps it out of the plan
+CHOICES = (BLANK, *TREATMENTS)      # what a review may say
 BRIDGE_CATEGORIES = ("sex scene",)
 BRIDGE_MIN_S = 5.0     # cuts at least this long get a bridge card unless the reviewer says otherwise
 SNAP_WINDOW_S = 1.0    # how far an edge may move outward to reach a shot boundary / dialogue gap

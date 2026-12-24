@@ -19,8 +19,9 @@ Schema "cleanfilter-review" v1 (stable; a future web review UI reads/writes this
      "label": ..., "tier": ..., "samples": [{"t":..,"boxes":[[x1,y1,x2,y2,class,score],..]}] (blur/nudity only),
      "confirmed": bool (nudity only; false = seen in too few nearby frames, suggested "keep"),
      "confirm": {frames, hit_frames, window, best_track, person_frames, ...} (nudity only),
-     "treatment": "bridge" | "plain" | "obscure" (cut only; absent = default: bridge for "sex scene"
-                  and cuts of 5 s or more, else plain; "obscure" is reserved and renders as bridge),
+     "treatment": "blank" | "bridge" | "plain" | "obscure" (cut only; "blank" = black and silent, same length;
+                  "obscure" is reserved and renders as bridge; absent = the render's "Cut scenes" setting: blank, or
+                  with splice: bridge for "sex scene" and cuts of 5 s or more, else plain),
      "card_text": "one or two sentences shown on the bridge card" (cut only; empty = "Scene removed."),
      "card_source": "model:<name>" when the text was written by the summary model}
   ],
@@ -37,7 +38,7 @@ import datetime as _dt
 import os
 from pathlib import Path
 
-from .cutplan import TREATMENTS
+from .cutplan import CHOICES
 from .segments import read_json, write_json
 
 SCHEMA = "cleanfilter-review"
@@ -53,6 +54,30 @@ def now() -> str:
 def review_path_for(video: Path, review_dir: Path | None = None) -> Path:
     d = review_dir or video.parent
     return d / f"{video.stem}.cleanfilter.json"
+
+
+def new_review_path(video: Path, review_dir: Path | None = None, work_dir: Path | None = None) -> Path:
+    """Where an analysis writes the review: the review folder, else the work folder, else next to the film."""
+    return review_path_for(video, review_dir or work_dir)
+
+
+def find_review(video: Path, review_dir: Path | None = None, work_dir: Path | None = None) -> Path:
+    """The review of a film, for everything that reads or edits one; `new_review_path` when there is none yet.
+
+    One in the review folder wins. Otherwise the most recently saved one in the work folder or next to the
+    film: the settings may have changed since, and older versions looked next to the film only.
+    """
+    home = new_review_path(video, review_dir, work_dir)
+    if review_dir and home.is_file():
+        return home
+    found = []
+    for p in dict.fromkeys((home, review_path_for(video, work_dir), review_path_for(video))):
+        try:
+            if p.is_file():
+                found.append((p.stat().st_mtime_ns, p))
+        except OSError:
+            pass
+    return max(found, key=lambda x: x[0])[1] if found else home
 
 
 def _video_info(video: Path, duration: float) -> dict:
@@ -204,8 +229,8 @@ def validate(doc: dict) -> list[str]:
         ids.add(sid)
         if s.get("action") not in ACTIONS:
             errs.append(f"{sid}: bad action {s.get('action')!r} (allowed: {', '.join(ACTIONS)})")
-        if s.get("treatment") not in (None, "", *TREATMENTS):
-            errs.append(f"{sid}: bad treatment {s.get('treatment')!r} (allowed: {', '.join(TREATMENTS)})")
+        if s.get("treatment") not in (None, "", *CHOICES):
+            errs.append(f"{sid}: bad treatment {s.get('treatment')!r} (allowed: {', '.join(CHOICES)})")
         if s.get("card_text") is not None and not isinstance(s.get("card_text"), str):
             errs.append(f"{sid}: card_text must be text")
         try:

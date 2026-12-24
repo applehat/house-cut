@@ -84,7 +84,7 @@ Language segments (profanity and crude sentences) can only be **mute** or
 this film's subtitles: `*****`, clean words, playful words or removed (see
 [Subtitles](../how-it-works/subtitles.md)). The segment panel shows what the selected word will
 become and lets you type custom subtitle text for that segment; a muted crude sentence
-shows `[...]` for the whole line.
+shows `[...]` for its crude words and keeps the rest, unless you type your own text for the whole line.
 
 ## Subtitles over the player
 
@@ -95,9 +95,10 @@ film-time clock, on the original timeline, so they line up with every preview cl
 
 ## Cuts
 
-For a **cut**, the panel also shows *In the clean edition*: **Fade to a card** (a
-bridge card) or **Gentle cut, no card**, an editable card text, and a **Write summary** button
-that asks a local language model to describe what the story loses in that cut (see
+For a **cut**, the panel also shows *In the clean edition*: **Black screen and silence, same length** (the
+default), **Remove it: fade to a card** (a bridge card) or **Remove it: gentle cut, no card**. A cut with a card also
+has an editable card text and a **Write summary** button that asks a local language model to describe what the
+story loses in that cut (see
 [Cuts and bridge cards](../how-it-works/cuts.md)).
 
 ## Detection thumbnails

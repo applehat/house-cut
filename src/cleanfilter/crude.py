@@ -538,7 +538,7 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
         for i, f in verdict.flags.items():
             base[i] = f.score
             notes[i] = {"judge": client.model, "category": f.category, "why": f.reason or f.category,
-                        "words": f.words, **({"clean": f.clean} if f.clean is not None else {})}
+                        "words": f.words}
     terms = terms or Terms()
     found = [terms.find(t) for t in texts]
     scores = combine(base, [f[0] for f in found])
@@ -603,7 +603,6 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
             "lines": {"transcript": src.get("transcript", 0), "subtitles": src.get("subtitles", 0)},
             "subtitles": origin, "segments": len(segs), "muted": sum(1 for s in segs if s["action"] == "mute"),
             **({"swearing": swearing} if verdict else {}),
-            "suggested_subtitles": sum(1 for s in segs if (s.get("crude") or {}).get("clean") is not None),
             "timing": aligned, "timing_counts": dict(Counter(s["crude"]["timing"] for s in segs)),
             "timings": timings, "elapsed_s": timings["elapsed_s"]}
     return {"segments": segs, "info": info}

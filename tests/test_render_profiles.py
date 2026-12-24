@@ -7,7 +7,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cleanfilter import media, render
+from unittest import mock
+
+from cleanfilter import cutplan, media, render, review, summary
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg"))
 UHD_HDR = {"width": 3840, "height": 2160, "color_transfer": "smpte2084", "pix_fmt": "yuv420p10le"}
@@ -109,8 +111,85 @@ class BlankedSceneTests(unittest.TestCase):
             self.assertGreater(abs(media.duration(out2) - 8.0), 0.5)   # shorter, or longer by its card
 
 
-if __name__ == "__main__":
-    unittest.main()
+@unittest.skipUnless(HAVE_FFMPEG, "ffmpeg not installed")
+class BlankOneCutTests(unittest.TestCase):
+    """One cut set to "black screen" in the review while the others are removed, and the other way round."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp(prefix="cf_blank_"))
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, True)
+        cls.src = cls.tmp / "lib" / "Film (2000).mkv"
+        cls.src.parent.mkdir()
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=12",
+                        "-f", "lavfi", "-i", "sine=frequency=500:duration=12", "-c:v", "libx264", "-c:a", "aac",
+                        str(cls.src)], check=True, timeout=60)
+        cls.src.with_suffix(".srt").write_text("".join(
+            f"{i}\n00:00:{a:02d},000 --> 00:00:{a + 1:02d},000\n{t}\n\n"
+            for i, (a, t) in enumerate([(1, "before"), (3, "in the dark"), (5, "between"), (10, "after")], 1)))
+
+    def save(self, *treatments):
+        """Cuts of 2 s at 2, 6 (and 10) s, saved through the web page's API -> the review file."""
+        from fastapi.testclient import TestClient
+        from cleanfilter.web import WebSettings, create_app
+        with mock.patch.dict("os.environ", {"CLEANFILTER_CONFIG": str(self.tmp / "cfg"), "CLEANFILTER_CUTS": "splice",
+                                            "CLEANFILTER_AUTO_THREAD": "0"}):
+            c = TestClient(create_app(WebSettings(libraries=[self.src.parent], review_dir=self.tmp / "r",
+                                                  preview_dir=self.tmp / "p")))
+            self.assertEqual(c.get("/api/info").json()["cuts_default"], "splice")
+            vid = c.get("/api/library").json()["items"][0]["id"]
+            segs = [{"start": a, "end": a + 2.0, "action": "cut", "category": "nudity", **({"treatment": t} if t else {})}
+                    for a, t in zip((2.0, 6.0, 10.0), treatments)]
+            r = c.put(f"/api/review/{vid}", json={"segments": segs})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual([s.get("treatment") for s in r.json()["review"]["segments"]], list(treatments))
+            self.assertEqual(c.post(f"/api/review/{vid}/approve", json={}).status_code, 200)
+        return review.review_path_for(self.src, self.tmp / "r")
+
+    def test_saved_and_planned(self):
+        rv = self.save("blank", "plain", None)
+        for default, blanked, cut in (("splice", [(2.0, 4.0)], [(6.0, 8.0, "plain"), (10.0, 12.0, "plain")]),
+                                      ("blank", [(2.0, 4.0), (10.0, 12.0)], [(6.0, 8.0, "plain")])):
+            n = render.render(self.src, rv, out=self.tmp / "x.mkv", cuts_default=default, encoder="software", snap=False,
+                              dry_run=True, log=io.StringIO())["notes"]
+            # the third cut has no choice of its own: it follows the default
+            got = [(round(c["start"], 1), round(c["end"], 1), c["treatment"]) for c in n["cuts"]]
+            self.assertEqual((n["blanked"], got), (blanked, cut), default)
+
+    def test_length_and_timing_of_one_blanked_and_one_removed(self):
+        rv = self.save("blank", "plain")
+        out = self.tmp / "o.mkv"
+        res = render.render(self.src, rv, out=out, cuts_default="splice", encoder="software", snap=False, sidecar=True,
+                            log=io.StringIO())
+        self.assertEqual((res["blanks"], res["skips"]), (1, 1))
+        self.assertAlmostEqual(media.duration(out), 10.0, delta=0.2)      # 12 s less the removed 2 s
+
+        def frame(f, t):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(f), "-frames:v", "1", "-vf",
+                                  "scale=32:18,format=gray", "-f", "rawvideo", "-"], capture_output=True, timeout=60).stdout
+            self.assertEqual(len(raw), 32 * 18)
+            return raw
+
+        def apart(a, b):
+            return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+        self.assertLess(sum(frame(out, 3.0)) / 576, 30)                    # black at its own time
+        for there, here in ((1.0, 1.0), (5.0, 5.0), (8.0, 10.0)):         # only what follows the removed cut moves
+            self.assertLess(apart(frame(out, there), frame(self.src, here)), 3, there)
+        self.assertGreater(apart(frame(out, 8.0), frame(self.src, 8.0)), 3)
+        srt = next(self.tmp.glob("o*.srt")).read_text()
+        self.assertNotIn("in the dark", srt)
+        self.assertIn("00:00:05,000 --> 00:00:06,000\nbetween", srt)
+        self.assertIn("00:00:08,000 --> 00:00:09,000\nafter", srt)
+
+    def test_planning_and_card_text_leave_it_alone(self):
+        self.assertNotIn("blank", cutplan.TREATMENTS)      # those shorten the film; render.py tells them apart by this
+        doc = {"segments": [{"id": "a", "start": 0, "end": 60, "action": "cut", "category": "sex scene",
+                             "treatment": "blank"}]}
+        with mock.patch.object(summary, "dialogue_cues", side_effect=AssertionError("no card, no text")):
+            self.assertEqual(summary.fill_review(doc, None), [])
+        self.assertTrue(review.validate({"schema": review.SCHEMA, "status": "approved", "segments": [
+            {"id": "a", "start": 0, "end": 1, "action": "cut", "treatment": "explode"}]}))
 
 
 class GpuPictureTests(unittest.TestCase):
@@ -136,3 +215,7 @@ class GpuPictureTests(unittest.TestCase):
         from cleanfilter import encoders
         self.assertIsNone(encoders.gpu_convert({"encoder": "libx265"}))
         self.assertIsNone(encoders.gpu_convert({"encoder": "hevc_qsv"}))
+
+
+if __name__ == "__main__":
+    unittest.main()

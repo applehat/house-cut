@@ -295,7 +295,7 @@ class AutoAnalyzer:
             return r
         if "{edition-" in p.name.lower():
             return "is a rendered edition"
-        if review.review_path_for(p, self.web.review_dir).exists():
+        if self.web.review_path(p).exists():
             return "already has a review"
         same = edition_output_path(p, self.web.edition, None)
         sep = self.web.effective_output_dir("separate-dir")

@@ -15,7 +15,7 @@ It only ever *analyses*: nothing is rendered until you review and approve the ti
   **Rating unknown**, and by default unknown titles are *not* analysed (you can choose to
   analyse them anyway).
 - Separate thresholds for movies and TV, which libraries to watch, what to detect (profanity,
-  nudity, sex scenes) and optional quiet hours. Settings are saved in the config folder
+  nudity, sex scenes, crude lines) and optional quiet hours. Settings are saved in the config folder
   (`auto-analyze.json`).
 - The watcher scans the library every two minutes (`CLEANFILTER_AUTO_INTERVAL`, seconds), waits
   until a new file has stopped changing, skips trailers/extras, rendered editions and anything
