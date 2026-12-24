@@ -151,6 +151,7 @@ class Scorer:
 # ------------------------------------------------------------------ pure logic (unit tested)
 _SPEAKER = re.compile(r"^\s*(?:-\s*)?[A-Z][\w .'\-]{0,24}:\s+")
 _SOUND = re.compile(r"[\(\[][^\)\]]*[\)\]]")
+_TWICE = re.compile(r"\b(\w+)[-\u2010-\u2015]\1\b", re.I)
 _TAGS = re.compile(r"<[^>]+>|\{[^}]*\}")
 _END = re.compile(r"[.!?]+[\"')\]]*$")
 
@@ -244,10 +245,11 @@ class Terms:
 
     def find(self, text: str) -> tuple[str | None, str | None]:
         """(tier, term) of the strongest term in the line, or (None, None). Hyphens also split words
-        ("ball-gag"), and hyphenated words are tried joined ("hard-on")."""
+        ("ball-gag"), and hyphenated words are tried joined ("hard-on"), but not a word said
+        twice: "boo-boo" is not "boob*"."""
         from .wordlist import normalize
         for tier, wl in self.lists.items():
-            for t in (re.sub(r"[-\u2010-\u2015]", " ", text), text):
+            for t in (re.sub(r"[-\u2010-\u2015]", " ", text), _TWICE.sub(r"\1 \1", text)):
                 words = [w for w in (normalize(x) for x in t.split()) if w]
                 for i in range(len(words)):
                     m = wl.match_at(words, i)

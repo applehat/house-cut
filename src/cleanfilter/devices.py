@@ -67,7 +67,7 @@ def _cc_ok(min_cc: tuple[int, int], kind: str) -> bool:
     if cc is None or cc >= min_cc:
         return True
     print(f"note: GPU compute capability {cc[0]}.{cc[1]} is below {min_cc[0]}.{min_cc[1]}; "
-          f"{kind} will run on the CPU", file=sys.stderr)
+          f"{kind} cannot use this graphics card", file=sys.stderr)
     return False
 
 
@@ -75,7 +75,7 @@ def _cc_ok(min_cc: tuple[int, int], kind: str) -> bool:
 def whisper_cuda_available() -> bool:
     if not cuda_available():
         return False
-    if not _cc_ok(MIN_CC_WHISPER, "Whisper"):
+    if not _cc_ok(MIN_CC_WHISPER, "the faster-whisper engine"):
         return False
     try:
         import ctranslate2

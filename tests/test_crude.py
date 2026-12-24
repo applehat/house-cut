@@ -75,6 +75,8 @@ class TestTerms(unittest.TestCase):
     def test_find(self):
         self.assertEqual(self.t.find("Nice ball-gag, sir."), ("mute", "ball gag*"))
         self.assertEqual(self.t.find("He has a hard-on."), ("mute", "hardon*"))
+        self.assertEqual(self.t.find("Jay, how are you, boo-boo?"), (None, None))   # not "boob*"
+        self.assertIsNotNone(self.t.find("Nice boobs.")[0])
         self.assertEqual(self.t.find("It is really hard on your knees."), (None, None))
         self.assertEqual(self.t.find("Lungs, prostate and brain.")[0], "review")
         self.assertEqual(self.t.find("Good morning."), (None, None))
