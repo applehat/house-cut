@@ -89,6 +89,13 @@ class TestWebOutputMode(unittest.TestCase):
         self.assertTrue(kw["plex_scan"])           # the scan trigger gets the clean library file
         self.assertTrue(self.film.exists())        # the original is untouched
 
+    def test_the_picture_is_encoded_again_only_when_asked(self) -> None:
+        self.assertNotIn("--full-encode", self.render_cmd()[1]["cmd"])
+        self.assertIn("--full-encode", self.render_cmd(full_encode=True)[1]["cmd"])
+        page = self.client.get("/").text
+        self.assertIn('id="rnFull"', page)
+        self.assertIn('full_encode: document.getElementById("rnFull").checked', page)
+
     def test_default_mode_is_unchanged(self) -> None:
         r, kw = self.render_cmd()
         self.assertEqual(Path(kw["expected_output"]).parent, self.film.parent)

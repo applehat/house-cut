@@ -399,6 +399,7 @@ class RenderRequest(BaseModel):
     picture: str | None = None  # original | 1080p-sdr | 4k-sdr | 4k-hdr (None = the server default)
     sound: str | None = None  # original | 5.1 | stereo | both (None = the server default)
     cuts: str | None = None  # blank | splice: what a cut without its own setting does
+    full_encode: bool = False  # encode the picture again even when only mutes or subtitles changed
     overwrite: bool = True
     plex_scan: bool = True
 
@@ -1322,6 +1323,8 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--bleep")
         if body.overwrite:
             cmd.append("--overwrite")
+        if body.full_encode:
+            cmd.append("--full-encode")
         if body.verify_fix:
             cmd.append("--verify-fix")
         elif body.verify:

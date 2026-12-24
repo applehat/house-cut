@@ -37,6 +37,18 @@
   `-crf 18`). Dolby Vision layers and HDR10+ dynamic metadata are dropped; a Dolby Vision
   profile 7 or 8 film keeps its HDR10 base picture, but a profile 5 file (no HDR10 base) would
   show wrong colours and should not be rendered.
+* **Rendering again after a small change:** when only mutes, subtitles or the sound changed, the picture is copied
+  from the existing clean copy and only the sound and subtitles are made, which takes a fraction of the time. The
+  app records what each clean copy's picture was made from (the source's size and date, picture profile, encoder
+  and quality, frame rate, cuts and cards, blanked and blurred scenes) in `clean-copies.json` in the config
+  folder. The picture is only reused when all of that is the same, the clean copy on disk is still the file the
+  app wrote, and the copied picture lands at the same time as before; otherwise it is encoded and the job log
+  says why (`[picture] encoding the picture again: ...`). `--full-encode`, or *Encode the picture again* in the
+  Render dialog, always encodes. *Overwrite* has to be on, as for any second render. A bigger or smaller cut, or
+  a new blanked scene, changes the picture and needs the full encode.
+* The old clean copy is replaced only when the new one is finished, so a render that fails leaves it as it was.
+  Until then the disk holds the old copy, the new picture and sound, and the new file: about twice the size of
+  the clean copy has to be free.
 * Encoder auto-detect order: NVENC, then QSV, then VAAPI, then libx264/libx265.
   Each is tested with a tiny real encode first. If HEVC NVENC isn't available
   (some older cards), H.264 NVENC is used before falling back to the CPU.

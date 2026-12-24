@@ -510,7 +510,7 @@ def cmd_render(a) -> int:
     if a.verify_fix and not a.dry_run and str(edl).lower().endswith(".json"):
         _run_verify(video, str(edl), a, True)   # fixes the review first; the result is the final state
     res = render(video, edl, out=a.output, edition=a.edition, out_dir=out_dir(a.out_dir), bleep=a.bleep,
-                 force=a.overwrite, dry_run=a.dry_run, encoder=a.encoder, out_codec=a.codec,
+                 force=a.overwrite, dry_run=a.dry_run, full_encode=a.full_encode, encoder=a.encoder, out_codec=a.codec,
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
                  blur_margin=a.blur_margin, subtitles=not a.no_subtitles, mask_subs=not a.no_mask_subs,
                  sidecar=True if a.sidecar_subs else None,
@@ -824,6 +824,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--bleep", action="store_true")
     q.add_argument("--force", action="store_true", help="render even if the review is not approved")
     q.add_argument("--overwrite", action="store_true", help="overwrite an existing output file")
+    q.add_argument("--full-encode", action="store_true",
+                   help="encode the picture again even when only mutes or subtitles changed (by default the picture "
+                        "is then copied from the existing clean copy)")
     q.add_argument("--dry-run", action="store_true")
     q.add_argument("--encoder", choices=["auto", "nvenc", "qsv", "vaapi", "software"], default="auto")
     q.add_argument("--codec", choices=["auto", "h264", "hevc"], default="auto")
