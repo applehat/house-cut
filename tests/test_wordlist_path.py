@@ -43,7 +43,7 @@ class WordlistPathTests(unittest.TestCase):
 
     def test_the_mute_check_gets_the_list(self):
         (self.cfg / "profanity.txt").write_text(LIST)
-        a = mock.Mock(spec=["verify_rounds"], verify_rounds=1)
+        a = mock.Mock(spec=["verify_rounds"], verify_rounds=1, verify_passes=4)
         with mock.patch("cleanfilter.verify.run", side_effect=RuntimeError("stop")) as run:
             cli._run_verify(Path("v.mkv"), "v.json", a, True)
         self.assertEqual(run.call_args.kwargs["wordlist"], str(self.cfg / "profanity.txt"))
