@@ -58,5 +58,8 @@ The review of a film is a JSON file next to it, `<video>.cleanfilter.json` (sche
 * `treatment` (cuts only): `bridge`, `plain` or `obscure` (reserved; renders as `bridge` for
   now). Missing = the default: `bridge` for "sex scene" segments and cuts of 5 s or more,
   otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".
+* `repairs` (optional): the last mute repairs, each with a number `n`, the time and the segments it changed. A program
+  that saves segments it read earlier sends the last `n` it saw as `repair_seen` (`PUT /api/review/{id}`); changes of
+  later repairs are then kept.
 * `transcript` (optional): Whisper segments, kept for card summaries and to keep cut edges out
   of the middle of a line.

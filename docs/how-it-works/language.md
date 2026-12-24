@@ -87,6 +87,12 @@ On a graphics card the check also listens to every word mute on its own, in shor
 whole-film transcription misses: still in the other speakers, or cut off at the edge. Up close Whisper also guesses
 words from the sentence around them, so a hit only counts when it disappears once the spot is made fully silent or
 slightly wider. The repair then mutes every channel there, or widens the mute.
+A word the whole-film pass reports where the clean sound is silent is not counted as audible: Whisper's word times drift,
+and it guesses. Those places are listened to again in a short window, which finds the word if it is really nearby;
+otherwise it is only listed as guessed (`guessed` in the result). So a repaired review that is checked again by a
+recogniser that hears the same reports 0 and is not changed.
+You can keep the review open during a repair. Edits you save meanwhile are kept, and a page that was opened before the
+repair takes over its mutes the next time it saves.
 The check re-creates the clean audio with the render's filters rather than decoding the finished file, and with several
 kept audio tracks it checks each one. The check hears what Whisper hears: a word it cannot recognise may still be
 understood by a person, and it is only as good as the wordlist.

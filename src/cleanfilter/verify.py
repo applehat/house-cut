@@ -10,6 +10,7 @@ listed). Words the reviewer chose to keep are not reported.
 """
 from __future__ import annotations
 
+import copy
 import sys
 import tempfile
 import time
@@ -237,6 +238,39 @@ class _Samples:
         return out
 
 
+def _in_silence(samples, it: dict) -> bool:
+    """Does nothing sound where this word was heard? Then no mute can be missing there."""
+    from .centre import peak_db
+    return peak_db(_Samples(samples).window(float(it["start"]), float(it["end"])), RATE // 10) < CLOSE_SILENT_DB
+
+
+def _same_word(a: dict, b: dict) -> bool:
+    """One spoken word reported twice: on two tracks (up to a second apart), or on one track at the same time."""
+    if a.get("matched") != b.get("matched"):
+        return False
+    if a.get("track") != b.get("track") or a.get("cause") or b.get("cause"):
+        return abs(a["start"] - b["start"]) < 1.0
+    return a["start"] < b["end"] and b["start"] < a["end"]
+
+
+def place_silent(items: list[dict], samples, again) -> tuple[list[dict], list[dict]]:
+    """Sort out the words heard where the clean audio is silent. Whisper's word times drift by seconds in a
+    whole film, and it guesses words from the sentence around them; muting that spot again changes nothing.
+    So those places are listened to once more in short windows (`again(windows)` -> items; None: this was
+    one already). Returns (words that really sound, words that were only guessed)."""
+    ghosts = [it for it in items if _in_silence(samples, it)]
+    real = [it for it in items if it not in ghosts]
+    if not ghosts:
+        return real, []
+    if again is not None:
+        spans = [{"to": [it["start"], it["end"]]} for it in ghosts]
+        for it in again(_windows_around(spans, len(samples) / RATE)):
+            if not _in_silence(samples, it) and not any(_same_word(it, o) for o in real):
+                real.append(it)
+    return real, [g for g in ghosts if not any(o.get("matched") == g.get("matched")
+                                               and abs(o["start"] - g["start"]) <= WINDOW_PAD for o in real)]
+
+
 CLOSE_MARGINS = (0.6, 1.5)   # s of sound around a mute in its two close windows
 CLOSE_SILENT_DB = -65.0      # loudest 0.1 s inside a mute below this (dBFS): nothing is left there to hear
 CLOSE_EDGE = 0.25            # s: how much wider than the mute the second control silences
@@ -325,8 +359,7 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
     by_id = {s.get("id"): s for s in doc["segments"]}
     seen: list[dict] = []
     for it in items:
-        if any((o.get("matched") == it.get("matched") and abs(o["start"] - it["start"]) < 1.0)
-               or (it.get("cause") and o.get("segment_id") == it["segment_id"]) for o in seen):
+        if any(_same_word(o, it) or (it.get("cause") and o.get("segment_id") == it["segment_id"]) for o in seen):
             continue  # the same word heard on two audio tracks, or in both checks: one fix
         seen.append(it)
     for it in seen:
@@ -343,6 +376,8 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
             na, nb = min(float(s["start"]), a), max(float(s["end"]), b)
             if nb - na <= MAX_WIDEN:
                 old = (s["start"], s["end"])
+                if (na, nb) == (float(old[0]), float(old[1])) and (not centre_mode or s.get("mute_all") is True):
+                    continue    # everything there is silent already: not a change
                 s["start"], s["end"] = round(max(0.0, na), 3), round(nb, 3)
                 if centre_mode:
                     s["mute_all"] = True
@@ -367,6 +402,67 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
     return changes
 
 
+def _replay(segs: list[dict], changes: list[dict], fixed: dict[str, dict]) -> bool:
+    """Make a repair's changes in another copy of the segments (`fixed`: the repaired segments by id). A
+    segment that is gone, no longer a mute, or moved elsewhere there is left as it is. An added segment whose
+    id was given to something else meanwhile gets a new one (also in `changes`)."""
+    by_id = {s.get("id"): s for s in segs}
+    did = False
+    for c in changes:
+        src, s = fixed.get(c["segment_id"]), by_id.get(c["segment_id"])
+        if src is None:
+            continue
+        if c["change"] == "added":
+            if s is not None and s.get("source") == "verify" and s.get("label") == src.get("label"):
+                continue
+            new = dict(src)
+            if s is not None:
+                new["id"] = c["segment_id"] = _next_id({"segments": [*segs, *fixed.values()]})
+            segs.append(new)
+            by_id[new["id"]] = new
+            did = True
+            continue
+        if s is None or s.get("action") != "mute" or float(s["start"]) >= float(c["to"][1]) \
+                or float(s["end"]) <= float(c["to"][0]):
+            continue
+        want = {"start": min(float(s["start"]), float(c["to"][0])), "end": max(float(s["end"]), float(c["to"][1])),
+                **{k: src[k] for k in ("mute_all", "widened") if k in src}}
+        if any(s.get(k) != v for k, v in want.items()):
+            s.update(want)
+            did = True
+    segs.sort(key=lambda s: (float(s["start"]), float(s["end"])))
+    return did
+
+
+KEEP_REPAIRS = 10   # repairs remembered in a review
+
+
+def save_fixes(review_path: Path, doc: dict, changes: list[dict]) -> None:
+    """Write one round's changes into the review file as it is now: the reviewer may have saved edits while the
+    repair was listening. `doc` continues with the result. The review remembers what each repair changed
+    ("repairs"), so a page that was opened before it can be told apart (keep_repairs)."""
+    now = read_json(review_path)
+    _replay(now["segments"], changes, {s.get("id"): s for s in doc["segments"]})
+    past = now.get("repairs") or []
+    past.append({"n": max([int(r.get("n", 0)) for r in past], default=0) + 1, "at": review_mod.now(),
+                 "changes": [{k: c[k] for k in ("change", "segment_id", "to") if k in c} for c in changes]})
+    now["repairs"] = past[-KEEP_REPAIRS:]
+    review_mod.save(review_path, now)
+    doc.clear()
+    doc.update(now)
+
+
+def keep_repairs(stored: dict, new_segs: list[dict], seen: int | None) -> bool:
+    """The review page sends its whole list of segments. When it was opened before a repair (`seen`: the last
+    repair it knows of), saving it would silently undo the repair: make those changes in its list too."""
+    fixed = {s.get("id"): s for s in stored.get("segments") or []}
+    did = False
+    for r in stored.get("repairs") or []:
+        if int(r.get("n", 0)) > (seen or 0):
+            did = _replay(new_segs, copy.deepcopy(r["changes"]), fixed) or did
+    return did
+
+
 def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds: int = 3, mute_mode: str | None = None,
         stream: int | None = None, model: str | None = None, language: str | None = None, device: str = "auto",
         backend: str | None = None, threshold_db: float = -12.0, tiers: list[str] | None = None,
@@ -384,21 +480,24 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or render.DEFAULT_MUTE_MODE).lower()
     t0 = time.time()
     rounds_out, changes_all, first, memos = [], [], None, {t: {} for t in tracks}
+    guessed: list[dict] = []
     items: list[dict] = []
     unverified = 0
     last_changes: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="cleanfilter-verify-") as td:
         cache = AudioCache(video, tracks, Path(td), log)
         try:
-            if mute_mode == "centre":
+            def decide():
                 # what the review has no answer for yet is decided here and written there
                 from . import muteplan
                 new = muteplan.ensure(video, doc, transcribe=True, stream=stream, log=log,
                                       reader=cache.reader(stream), threshold_db=threshold_db)
                 muteplan.record(review_path, doc, new)
+            if mute_mode == "centre":
+                decide()
             for rn in range(1, (rounds if fix else 1) + 1):
                 t1 = time.time()
-                found, notes_all, tinfo_all = [], {}, {}
+                found, notes_all, tinfo_all, silent_hits, close_error = [], {}, {}, [], None
                 for tr in tracks:
                     print(f"[verify] round {rn}: building the clean audio of stream {tr} "
                           f"({mute_mode} muting)", file=log, flush=True)
@@ -409,12 +508,18 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                         print(f"[verify] round {rn}: listening to {len(windows)} window(s) around the "
                               f"{len(last_changes)} segments the last fix changed", file=log, flush=True)
                     words, tinfo = _listen(samples, Path(td), windows, model, language, device, backend, log)
-                    its = classify(words, doc, wl)
+                    def again(wins, samples=samples):
+                        print(f"[verify] listening again to {len(wins)} window(s) where a word was heard in silence",
+                              file=log, flush=True)
+                        return classify(_listen(samples, Path(td), wins, model, language, device, backend, log)[0], doc, wl)
+                    its, ghosts = place_silent(classify(words, doc, wl), samples, again if rn == 1 else None)
+                    silent_hits += [dict(g, track=tr) for g in ghosts]
                     try:
                         its += close_listen(samples, doc, wl, None if rn == 1 else {c["segment_id"] for c in last_changes},
                                             language=language, device=device, backend=backend, model=model, log=log)
                     except Exception as e:  # noqa: BLE001  the whole-film check still counts
                         print(f"[verify] the close check could not run: {e}", file=log, flush=True)
+                        close_error = str(e)[:300]
                     del samples
                     for it in its:
                         it["track"] = tr
@@ -428,7 +533,9 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                 leaks = sum(1 for i in items if i["kind"] == "leak")
                 rounds_out.append({"round": rn, "recognisable": len(items), "leaks": leaks,
                                    "misses": len(items) - leaks, "elapsed_s": round(time.time() - t1, 1),
-                                   "scope": "whole film" if rn == 1 else "around the last fix", **notes, **tinfo})
+                                   "scope": "whole film" if rn == 1 else "around the last fix", "guessed": len(silent_hits),
+                                   **({"close_check_error": close_error} if close_error else {}), **notes, **tinfo})
+                guessed += silent_hits
                 if first is None:
                     first = items
                 print(f"[verify] round {rn}: {len(items)} listed words still recognisable "
@@ -436,27 +543,36 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                 if not fix or not items:
                     break
                 ch = apply_fix(doc, items, mute_mode == "centre", rn)
+                if not ch:
+                    break
+                save_fixes(review_path, doc, ch)
                 changes_all += ch
                 last_changes = ch
-                review_mod.save(review_path, doc)
                 print(f"[verify] round {rn}: widened/added {len(ch)} segments", file=log, flush=True)
                 if rn == rounds:
                     unverified = len(ch)  # the last round's fixes are saved but not listened to again
                     break
+            if changes_all and mute_mode == "centre":
+                decide()    # for the mutes that moved or are new, or the next check would still have to
         finally:
             decode_s = cache.decode_s
             cache.close()
     result = {"schema": SCHEMA, "version": 1, "video": str(video), "review": str(review_path),
               "created_at": review_mod.now(), "audio_stream": stream, "audio_streams": tracks, "mute_mode": mute_mode, "fix": fix,
               "initial_count": len(first or []), "remaining": len(items), "items": items, "initial_items": first or [],
+              "guessed": guessed,
               "changes": changes_all, "unverified_changes": unverified, "rounds": rounds_out, "decode_s": decode_s, "elapsed_s": round(time.time() - t0, 1)}
     write_json(verify_path_for(review_path), result)
     return result
 
 
 def summary_line(res: dict) -> str:
+    n = len(res.get("guessed") or [])
+    failed = next((r["close_check_error"] for r in res["rounds"] if r.get("close_check_error")), None)
     return (f"{res['initial_count']} listed words recognisable"
             + (f" before the fix, {res['remaining']} in the last of {len(res['rounds'])} check(s)"
                + (f"; {res['unverified_changes']} more fixes were saved after it, not re-checked"
                   if res.get("unverified_changes") else "") if res["fix"] else "")
+            + (f"; {n} more were only guessed, the clean sound is silent there" if n else "")
+            + (f"; the close check of each mute could not run ({failed[:120]})" if failed else "")
             + f" ({res['elapsed_s']}s)")
