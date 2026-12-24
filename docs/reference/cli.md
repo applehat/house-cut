@@ -28,6 +28,8 @@ $CF narrow-crude "$V"               # older review: mute only the crude words of
 $CF render "$V" --verify            # check the muted audio after rendering (result in the job, never blocks)
 $CF render "$V" --verify-fix        # repair the review first, then render
 $CF render "$V" --mute-mode all     # surround: silence every channel (default: the dialogue channel only)
+$CF render "$V" --loudness clearer  # off (default) | clearer | night: comfortable on a TV at normal volume
+$CF loudness-samples "$V" --at 1:02:03   # the same minute in every loudness setting, to pick by ear (not into the library)
 $CF serve                           # web UI on port 8787
 
 # individual detectors (write detector JSON, not review files)

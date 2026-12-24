@@ -5,7 +5,7 @@ variables cover the rest. All of them are optional.
 
 ## Which one wins
 
-- **Clean copies** (where they go, picture, sound, cut scenes): what you save in Settings wins over the variable. The command line only reads the variables.
+- **Clean copies** (where they go, picture, sound, loudness, cut scenes): what you save in Settings wins over the variable. The command line only reads the variables.
 - **Plex and the language model**: the variables win over what is saved in Settings.
 
 ## Folders and output
@@ -51,6 +51,7 @@ everything works as before, only slower. You can delete the folder whenever no j
 | --- | --- |
 | `CLEANFILTER_PICTURE` | `1080p-sdr` (default), `4k-sdr`, `4k-hdr`, `original` |
 | `CLEANFILTER_SOUND` | `both` (default), `stereo`, `5.1`, `original` |
+| `CLEANFILTER_LOUDNESS` | `off` (default), `clearer`, `night` |
 | `CLEANFILTER_CUTS` | `blank` (default) or `splice` |
 | `CLEANFILTER_GPU_CONVERT` | `0` converts the picture on the CPU |
 | `CLEANFILTER_VAAPI_DEVICE` | Device for Intel or AMD encoding |
