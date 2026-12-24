@@ -1,7 +1,7 @@
 # Roadmap and handoff notes
 
-Status as of Dec 22, 2026. This is the source of truth for remaining work, so read it before changing anything.
-The owner paused the project on Dec 22 after the first full clean copy (Deadpool & Wolverine) played from Plex.
+Status as of Dec 24, 2026. This is the source of truth for remaining work, so read it before changing anything.
+The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; work went on from Dec 23.
 
 ## Where things stand (Dec 22, 2026)
 - **First film done end to end** on the owner's Windows PC (RTX 3070 Ti): analysis, language-model crude
@@ -23,37 +23,44 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
   Settings tab; tower has not rendered a film with this build.
 
 ## Next up (in the order the owner and I would take them)
-1. **Fast re-renders.** (a) Keep each film's decoded audio (speech quality, per track) in the work folder,
-   keyed by file size and date, with a size cap: the analysis, crude-line timing, mute repair and Check mutes
-   each decode it again today (about 3 minutes each). (b) When only mutes or subtitles changed since the
-   last render, take the picture from the existing clean copy and rebuild only audio and subtitles.
-2. **Job status and cancel.** A step list for the whole job, real percentages and time left (the encode and
-   the listening both report progress), result lines as steps finish, the same status on the review page,
-   and a cancel button. Today a job shows one stage line, "98%" from its first minute, and can only be
-   stopped by killing its processes (the job then shows as failed).
-3. **Loudness option** for the render: raise the dialogue channel, narrow the dynamic range, normalise to a
-   TV level; default to be decided by ear on an excerpt. The stereo mix already puts dialogue at full level.
-4. **Mute repair is not stable between runs.** Three runs on the same review found 18, 6 and 10 words, each
-   time ending at 0. Find out whether Whisper's output varies or the saved fixes are not all applied.
-5. **Transcript reuse loose ends.** A re-analysis with nothing changed re-timed 32 of 262 words (should be 0,
-   and then no audio decode: seconds, not 4 minutes); confirm the mute count matches a fresh analysis now
-   that the dialogue-channel words are saved.
-6. **Plex scan scope.** After a render every library is refreshed; refresh only the section that holds the
-   output, and re-analyse the item when a file is replaced (Plex kept the old track list until asked).
-7. **Subtitle clock in the output**: done (Dec 23, `subclock.py`). The first film's file was 0.5 s off at the start and
-   8.2 s at the end; the written tracks were not corrected, and the muted-lines track had the right line for
-   78 of 200 long mutes. Still unchecked: that Plex shows the forced track by default.
-8. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
-   route (its tone-mapping looked far too dark in a test); the Docker image has not run the route.
-9. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure
+1. **Prove the Dec 24 work on a real film** (all of it was tested on synthetic clips only). On the owner's Windows PC:
+   re-analyse Deadpool & Wolverine with "Transcribe again" (a re-analysis from the saved transcript could lose the mute
+   of a word said twice in one line, fixed now), review, render, then change one mute and render again. Look at:
+   the forced subtitles in Plex, the second render copying the picture (NVENC, `\\tower` share), step list and time
+   left, one cancelled render (Windows cancel was only tested with stand-ins), Plex re-analysing the replaced file.
+   Run the mute repair twice in a row and compare `initial_count` and `guessed` in `.verify.json`.
+2. **Loudness default.** Built (`loudness.py`: off, clearer, night; off by default). The owner picks by ear with
+   `cleanfilter loudness-samples FILM --at 1:02:03`. Then: let Check mutes and the review preview use the chosen
+   loudness (a trace of a word in the other channels plays 3 dB, or 5 dB with night, louder than the check hears it).
+3. **Owner questions:** is 10 GB right for the kept film audio (`audiocache.py`; it lies in the config folder unless a
+   work folder is set)? Should a mute repair end with whole-film passes until one finds nothing (some minutes each)?
+   Should the crude-line request say that lines are muted from confidence 70 (it says 50; needs a paid comparison)?
+4. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
+   route (its tone-mapping looked far too dark in a test); the Docker image has not run the route. Needs the RTX PC.
+5. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure
    against the hand labels in `tests/` and `scripts/experiments/crude_eval.py`. The playful subtitle style
    has no replacement for "Christ". Reasoning tokens are most of the cost; try a non-reasoning model.
-10. **Settings in the UI** for the output folder and the picture, sound and cut defaults: done (Settings,
-    *Clean copies*). Still open: with only `CLEANFILTER_WORK_DIR` set, reviews are written where the web page does
-    not look.
-11. **Nudity** (parked, see below), nudity tiers (deferred).
-12. **Housekeeping for the owner:** rotate the Unraid API key that was pasted in a chat; delete the stray
-    empty review file in `\\tower\Media\TV Series\Bluey` (the share was read-only for the tools then).
+6. **Small ones found on the way:** a second kept surround track gets its channel decisions by listening at render time
+   and they are not saved (`render.plan_others`); the review and work folders name reviews by file name only, so two
+   films with the same file name share one; the stereo mix's limiter lacks `latency=1` (about 5 ms late by design, not
+   measured); without whisper.cpp the language detection loads its model for every sample.
+7. **Nudity** (parked, see below), nudity tiers (deferred).
+8. **Housekeeping for the owner:** rotate the Unraid API key that was pasted in a chat; delete the stray
+   empty review file in `\\tower\Media\TV Series\Bluey` (the share was read-only for the tools then).
+
+### Built on Dec 24, 2026 (synthetic material only, see 1)
+- **Fast re-renders:** the decoded audio is kept and shared (`audiocache.py`); a render copies the picture of the existing
+  clean copy when nothing in it changed (`reuse.py`, records in `clean-copies.json`; raise `PICTURE_FORMAT` when masks
+  or card text are drawn differently). The old copy is replaced only by a finished file.
+- **Job steps, time left, cancel** (`jobsteps.py`, `jobs.py`). `jobsteps` reads the log lines of the other modules;
+  `tests/test_job_log.py` runs the real commands, so a reworded line fails there.
+- **Mute repair:** words "heard" where the sound is already silent are no longer repaired every run, quick repeats of a
+  word each get a mute, page edits and repairs no longer overwrite each other. The recogniser repeats exactly for the
+  same sound, but small changes in noisy sound change its words, so a later run can still find something new.
+- **Transcript reuse:** an unchanged re-analysis times no word and opens no audio.
+- **Plex:** a render refreshes only the library that holds the copy, or nothing (with a message); a replaced file is
+  analysed again. Fake server only. **Reviews** are found for every mix of review and work folder. **Rewrites** are no
+  longer asked of the language model. A single cut can be set to a black screen when cuts are removed by default.
 
 ## What was learned the hard way (Dec 21-22)
 - Render a short excerpt and look at frames and bitrate before a full render. The first full render came
@@ -70,6 +77,10 @@ The owner paused the project on Dec 22 after the first full clean copy (Deadpool
   sent `no-cache`. Bump `r` when a muting rule changes.
 - The dev server and the command line must share one config folder (`CLEANFILTER_CONFIG`), or the saved
   language-model key and Plex sign-in are invisible to one of them.
+- Newer ffmpeg builds refuse an expression nested deeper than about 100 levels, and `a+b+c+...` nests one level per term:
+  a film with more than about 100 mutes could not be rendered. Join spans with `render._mute_expr` (a balanced tree).
+- Copying a stream back out of a finished MKV moves it by the audio priming (23 ms with ffmpeg 6.1), again on every pass.
+- Test with the ffmpeg the images ship (Ubuntu's 6.1) as well as a current one.
 
 ## Owner preferences (must follow)
 - **Review first, then render.** Analysis produces an editable segment list (mute / cut / blur / keep). Rendering happens only after approval.

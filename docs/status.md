@@ -1,6 +1,6 @@
 # Project status
 
-As of December 22, 2026.
+As of December 24, 2026.
 
 One film has been taken all the way through on the owner's machine (Windows 11, RTX 3070 Ti): a
 56 GB 4K HDR remux of a 2 h 08 m film became a 7.3 GB 1080p SDR clean copy in 32 minutes of rendering,
@@ -11,7 +11,7 @@ after about 16 minutes of analysis. What follows is what that run and the tests 
 | Step | What it does | Measured |
 | --- | --- | --- |
 | Language | Subtitles are the record of what is said; Whisper and a forced aligner time each listed word, and a word that cannot be pinned down mutes its whole line | 228 mutes; every listed subtitle word covered |
-| Crude lines | A language model you configure (DeepSeek preset, any OpenAI-compatible endpoint) reads the script for innuendo, crude jokes, slurs and swear words the list does not have, and suggests a clean rewrite of each line | 173 lines, about $0.29 for the film; it over-flags (a song lyric was muted) |
+| Crude lines | A language model you configure (DeepSeek preset, any OpenAI-compatible endpoint) reads the script for innuendo, crude jokes, slurs and swear words the list does not have | 173 lines, about $0.29 for the film; it over-flags (a song lyric was muted) |
 | Review | A list to skim on a phone or desktop: the line, what its subtitle will read, mute or keep; previews play the audio as it will be rendered | used by the owner on a phone |
 | Mute repair | Before rendering, the muted audio is listened to and mutes are widened or added until no listed word is recognised | 8 minutes; 6 to 18 words fixed per run, 0 left |
 | Surround muting | The dialogue channel is silenced and music plays on; shouted words and words carried by other channels silence everything | chosen by ear by the owner |
@@ -28,7 +28,11 @@ after about 16 minutes of analysis. What follows is what that run and the tests 
 - Sex-scene detection: on by default, mostly review-only suggestions, some false.
 - Spliced cuts with bridge cards (the alternative to blanking): unit-tested and tried on excerpts; no full film.
 - Automatic analysis of new media by age rating: tested against mocked Plex responses only.
-- Reusing the saved transcript on re-analysis: works, but re-times some words it should keep.
+- Built on December 24 and tested on short synthetic clips only: re-renders that copy the unchanged picture, film audio
+  kept between steps, job steps with time left and a Cancel button (on Windows tested with stand-ins only), a steadier
+  mute repair, a re-analysis that times nothing again when nothing changed, and Plex refreshing only the library that
+  holds the new copy.
+- Loudness settings (*Clearer speech*, *Night*), off by default: measured, but nobody has listened to them yet.
 - The Docker images: built and tested by CI on every push; the GPU picture route and the language-model
   pass have only been run natively on Windows.
 
@@ -36,9 +40,7 @@ after about 16 minutes of analysis. What follows is what that run and the tests 
 
 The full list with details is in [ROADMAP.md](https://github.com/applehat/house-cut/blob/main/ROADMAP.md).
 
-- A re-render repeats everything, including the picture encode, even when only a mute changed.
-- A running job shows one line of status and a wrong percentage, and cannot be cancelled from the UI.
-- A cinema mix stays wide in the 5.1 track: quiet speech, loud action. There is no loudness option yet.
-- The mute repair hears slightly different things on each run.
-- The Plex scan after a render refreshes every library, not only the clean one.
-- Whether the subtitles written to the clean copy are corrected for a drifting subtitle file is unchecked.
+- Check mutes listens at the original level, not at the chosen loudness setting.
+- A mute repair can still find a new word in a later run: small changes in noisy sound change what Whisper hears.
+- Spliced cuts and blurs are still converted on the CPU, also with an NVIDIA card.
+- That Plex shows the forced subtitle track by default is unchecked.
