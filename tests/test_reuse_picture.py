@@ -165,6 +165,9 @@ class Clip(unittest.TestCase):
         self.assertLessEqual(abs(da - db), 0.0011)
         for f in (fa, fb):
             f["format"].pop("bit_rate")   # size / duration
+        # every packet is compared above; the container around them may take a few bytes more (8 seen once, ffmpeg 8 in CI)
+        sa, sb = (int(f["format"].pop("size")) for f in (fa, fb))
+        self.assertLessEqual(abs(sa - sb), 64)
         self.assertEqual(fa["format"], fb["format"])
 
     def check_reuse(self, name, first, then, src=None, **kw):
