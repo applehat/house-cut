@@ -788,7 +788,7 @@ async function saveReview(opts) {
       rv.saveErr = "";
       if (rv.rev === rev) dirty = false;
       else { clearTimeout(rv.saveTimer); rv.saveTimer = setTimeout(rvAutosaveTick, 800); }
-      if (!opts.auto) toast("Review saved");
+      if (!opts.auto && !(repaired && !dirty)) toast("Review saved");     // the message about the repair stays up
     } catch (e) {
       rv.saveErr = e.message || "error";
       if (!opts.auto) toast("Save failed: " + rv.saveErr);
