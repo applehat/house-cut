@@ -215,15 +215,17 @@ def load_language(path: Path, video: Path, a) -> dict | None:
         return None
 
 
-def save_language(path: Path, video: Path, prof: dict) -> None:
+def save_language(path: Path, video: Path, prof: dict, **more) -> None:
+    """more: "crude_lines" (places of crude lines) and "mute_plan" (channel decisions), known later in the run."""
     if not prof.get("words") or not prof.get("close_pass"):
         return
     try:
-        st = video.stat()
+        st, close = video.stat(), prof["close_pass"]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, {"schema": "cleanfilter-language", "version": 1, "video": video.name, "size": st.st_size,
                           "mtime": int(st.st_mtime), **{k: prof[k] for k in LANGUAGE_KEYS if k in prof},
-                          "close_pass": {"targets": prof["close_pass"].get("targets", [])}})
+                          "close_pass": {"audio_stream": close.get("audio_stream"),
+                                         "targets": close.get("targets", []) + close.get("dropped_duplicates", [])}, **more})
     except OSError as e:
         print(f"[profanity] could not save the transcript for later ({e})", file=sys.stderr, flush=True)
 
@@ -240,14 +242,17 @@ def _analyze(video: Path, a, t0: float, audio_dir: str) -> Path:
     from . import profanity, nudity, review
     prof = nud = None
     lang_file = language_path_for(video, a)
+    known = load_language(lang_file, video, a) or {}
+    known_lines, known_plan = dict(known.get("crude_lines") or {}), known.get("mute_plan")
+    keep = {"crude_lines": known_lines, **({"mute_plan": known_plan} if known_plan else {})}
     if not a.no_profanity:
-        prof = profanity.detect(video, reuse=load_language(lang_file, video, a), source=a.source, model=a.model, compute_type=a.compute_type,
+        prof = profanity.detect(video, reuse=known or None, source=a.source, model=a.model, compute_type=a.compute_type,
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
                                 backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
                                 close_pass=a.close_pass, audio_dir=audio_dir)
-        save_language(lang_file, video, prof)
+        save_language(lang_file, video, prof, **keep)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
@@ -311,7 +316,7 @@ def _analyze(video: Path, a, t0: float, audio_dir: str) -> Path:
         close = (prof or {}).get("close_pass") or {}
         try:
             cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
-                              tiers=_tiers(a.tiers), device=a.device, audio_dir=audio_dir,
+                              tiers=_tiers(a.tiers), device=a.device, audio_dir=audio_dir, known_lines=known_lines,
                               audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
                               use_llm=a.llm, words_muted=prof is not None,
                               muted_spans=[(s["start"], s["end"]) for s in prof.get("segments", [])] if prof else None,
@@ -340,11 +345,15 @@ def _analyze(video: Path, a, t0: float, audio_dir: str) -> Path:
     try:    # shown in the review; the render decides whatever is missing here
         from . import muteplan
         t1 = time.time()
+        muteplan.restore(doc, known_plan)
         if muteplan.ensure(video, doc, transcribe=True, scratch=audio_dir):
             analysis["mute_plan_s"] = round(time.time() - t1, 1)
             analysis["elapsed_s"] = round(time.time() - t0, 2)
     except Exception as e:
         print(f"[centre] WARNING: could not decide which mutes silence every channel: {e}", file=sys.stderr, flush=True)
+    if prof:
+        from . import muteplan
+        save_language(lang_file, video, prof, **{**keep, "mute_plan": muteplan.saved_form(doc)})
     rd = review_dir(a.review_dir) or wd
     rd.mkdir(parents=True, exist_ok=True)
     rp = review.review_path_for(video, rd)

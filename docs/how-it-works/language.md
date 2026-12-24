@@ -66,6 +66,15 @@ segment records where it was found (`source`: `whisper`, `centre`, `subtitles`, 
 added by the mute check); the review panel shows it. Not used: vocal separation (Demucs), see the
 ROADMAP.
 
+## Analysing a film again
+
+The first analysis saves what it heard and where it placed each word, next to the review
+(`<name>.cleanfilter.language.json`). When you analyse the same file again, nothing is transcribed. Words, crude lines
+and channel decisions that are the same as before keep what was found for them, and the audio is not opened. After a
+change to the word list only the places of the new words are timed. With nothing changed, the mutes come out the same.
+`--transcribe-again` (or the option in the Analyze dialog) starts from nothing.
+A new analysis replaces the review, including the mutes a repair added to it.
+
 ## Checking the mutes
 
 `cleanfilter verify` builds the audio of the clean edition without the video

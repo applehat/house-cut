@@ -33,6 +33,7 @@ Every subtitle target ends up with a mute by construction (`reconcile` checks it
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
@@ -271,6 +272,54 @@ def attach_heard(targets: list[Target], hits: list[dict], tol: float = 1.5) -> l
             t.heard = (float(h.get("word_start", h["start"])), float(h.get("word_end", h["end"])))
             t.heard_conf = h.get("confidence")
     return [h for k, h in enumerate(hits) if k not in used]
+
+
+# ------------------------------------------------------------------ timings of an earlier analysis
+SAME_PLACE = 0.02   # s: an expected place this close to the saved one is the same (saved times are rounded)
+
+
+def target_row(t: Target, reason: str | None = None) -> dict:
+    """A target as the results and the saved analysis hold it."""
+    return {"id": t.id, "label": t.label, "matched": t.entry, "origin": t.origin,
+            "expect": [round(t.expect[0], 3), round(t.expect[1], 3)], "timing": t.timing,
+            "word": list(t.word) if t.word else None, "mute": [t.start, t.end], "reason": reason or t.reason,
+            "evidence": t.evidence, **({"cue_word": t.cue_word, "line": t.cue["text"]} if t.cue is not None else {})}
+
+
+def restore(targets: list[Target], saved: list[dict]) -> list[Target]:
+    """Give each target the timing the saved analysis found for it; returns those that have none.
+
+    The same target: the same words and list entry at the same place, heard at the same place, and in a
+    subtitle line the same word of the same line. A line may hold a word twice, with one expected place
+    (the line's) for both, so each saved row is used once and in order (rows from before `cue_word`)."""
+    def close(a, b):
+        return abs(float(a[0]) - float(b[0])) <= SAME_PLACE and abs(float(a[1]) - float(b[1])) <= SAME_PLACE
+    by: dict[tuple, list[dict]] = {}
+    for o in saved:
+        if o.get("timing") and "reason" in o and (o.get("mute") or [None])[0] is not None and o.get("expect"):
+            by.setdefault((o.get("label"), o.get("matched")), []).append(o)
+    todo = []
+    for t in targets:
+        rows = by.get((t.label, t.entry), [])
+        best = None
+        for o in rows:
+            heard = (o.get("evidence") or {}).get("whisper_long")
+            if not close(t.expect, o["expect"]) or (t.heard is None) != (heard is None) or (heard and not close(t.heard, heard)):
+                continue
+            if "cue_word" in o and (t.cue is None or o["cue_word"] != t.cue_word or o.get("line") != t.cue["text"]):
+                continue
+            d = abs(t.expect[0] - float(o["expect"][0]))
+            if best is None or d < best[0]:
+                best = (d, o)
+        if best is None:
+            todo.append(t)
+            continue
+        o = best[1]
+        rows.remove(o)
+        t.timing, t.reason, t.evidence = o["timing"], o["reason"], o.get("evidence") or {}
+        t.word = tuple(o["word"]) if o.get("word") else None
+        t.start, t.end = o["mute"]
+    return todo
 
 
 # ------------------------------------------------------------------ grouping
@@ -699,6 +748,13 @@ PHRASE_OK = 0.60        # mean word score for a phrase inside a line to be muted
 PHRASE_PAD = 0.20       # padding around it (s), but not over a confidently aligned neighbouring word
 PHRASE_KEEP = 0.05      # s of padding a neighbouring word can never take away
 LINE_WINDOWS = (1.5, 5.0)  # aligner window margins to try: the second when the first is not confident
+
+
+def line_key(i: int, cues: list[tuple[float, float, str]], shift: float, phrase: tuple[int, int] | None) -> str:
+    """Everything locate_lines looks at for a line besides the audio: the line, its neighbours, the clock."""
+    near = [[round(float(c[0]), 3), round(float(c[1]), 3), c[2]] for c in cues[max(0, i - 6):i + 7]]
+    return hashlib.sha256(json.dumps([near, i - max(0, i - 6), round(shift, 2), list(phrase) if phrase else None])
+                          .encode("utf-8")).hexdigest()[:20]
 
 
 @dataclass

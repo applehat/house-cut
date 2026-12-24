@@ -118,6 +118,33 @@ def ensure(video: Path, doc: dict, *, transcribe: bool, stream: int | None = Non
     return out
 
 
+def saved_form(doc: dict) -> dict:
+    """The decisions of a finished analysis, to be used again by the next one of the same film."""
+    return {**(doc.get("mute_plan") or {}), "loud_db": _loud(),
+            "decisions": [s["mute_auto"] for s in doc.get("segments", []) if isinstance(s.get("mute_auto"), dict)]}
+
+
+def _loud() -> float:
+    from .centre import loud_db
+    return loud_db()
+
+
+def restore(doc: dict, saved: dict | None) -> int:
+    """Give the segments of a new analysis the decisions an earlier one made for exactly these edges on the same
+    track. Returns how many got one."""
+    if not saved or saved.get("stream") is None or saved.get("loud_db") != _loud():
+        return 0
+    by = {tuple(d["at"]): d for d in saved.get("decisions") or [] if d.get("at")}
+    doc["mute_plan"] = {k: saved.get(k) for k in ("stream", "layout", "centre")}
+    n = 0
+    for s in doc.get("segments", []):
+        d = by.get((float(s["start"]), float(s["end"])))
+        if d is not None and wants_plan(s):
+            s["mute_auto"] = dict(d)
+            n += 1
+    return n
+
+
 def keep_newer(old: list[dict], new: list[dict]) -> None:
     """Carry decisions over from the stored segments into segments the browser sent: a check or a render
     may have made (or completed) them after the page was loaded."""
