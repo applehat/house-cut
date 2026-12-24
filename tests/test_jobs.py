@@ -14,14 +14,13 @@ from pathlib import Path
 from unittest import mock
 
 from cleanfilter import jobs as J
-from cleanfilter import render
 from cleanfilter.jobsteps import Progress, StepTimes, plan
 
 FILM = 7200.0
 LISTEN = "[whisper-progress] whisper.cpp large-v3-turbo x / y ({:.1f}/7200.0s)"
 ANALYZE_LOG = [
     "[profanity] subtitles-first analysis, mode=full, subtitles=eng, backend=whispercpp model=large-v3-turbo (gpu)",
-    "[closepass] decoding audio stream 0 (mix + centre)", "[closepass] decoded in 180s",
+    "[audio] decoding audio track(s) 0 once", "[audio] decoded in 180.0s",
     LISTEN.format(0), LISTEN.format(3600), LISTEN.format(7200),
     "[thorough] second pass on the centre channel of 5.1 (6 ch)", LISTEN.format(0), LISTEN.format(7200),
     "[closepass] 210 listed words in the subtitles, 18 more heard only by Whisper",
@@ -40,7 +39,7 @@ ANALYZE_LOG = [
     "[analyze] x: 276 segments, status=pending_review, 1800s (15.0s per minute) -> x.json",
 ]
 RENDER_LOG = [
-    "[verify] decoding audio track(s) 0 once", "[verify] decoded in 170s",
+    "[audio] decoding audio track(s) 0 once", "[audio] decoded in 170.0s",
     "[verify] round 1: building the clean audio of stream 0 (centre muting)", LISTEN.format(3600), LISTEN.format(7200),
     "[verify] listening closely to 228 mutes",
     "[verify] close check: 12 mutes with a listed word, 2 of them only guessed, 10 really heard",
@@ -112,7 +111,7 @@ class TestProgress(unittest.TestCase):
         p = Progress("analyze", {"no_nudity": True, "scenes": False, "crude": False})
         self.run_log(p, ["[profanity] using the saved transcript (9000 words); nothing is transcribed again",
                          "[closepass] 210 listed words in the subtitles, 18 more heard only by Whisper",
-                         "[closepass] decoding audio stream 0 (mix)", "[closepass] decoded in 100s",
+                         "[audio] decoding audio track(s) 0 once", "[audio] decoded in 100.0s",
                          "[profanity] x: 228 mute segments via whisper in 10s"])
         self.assertEqual(states(p), {"sound": "skipped", "listen": "skipped", "dialogue": "skipped", "timing": "done",
                                      "finish": "done"})
@@ -126,7 +125,7 @@ class TestProgress(unittest.TestCase):
         p = Progress("verify", {})
         p.film_s = FILM
         p.begin(0)
-        for ln in ("[verify] decoding audio track(s) 0, 2 once", "[verify] round 1: building the clean audio of stream 0 (x)",
+        for ln in ("[audio] using the kept audio of track(s) 0", "[audio] decoding audio track(s) 2 once", "[verify] round 1: building the clean audio of stream 0 (x)",
                    LISTEN.format(7200), "[verify] listening closely to 9 mutes"):
             p.feed(ln, 1)
         self.assertEqual(p.current.id, "vlisten")
@@ -200,7 +199,7 @@ work = tempfile.mkdtemp(prefix="cleanfilter-", dir=os.path.dirname(out))
 main = os.path.join(work, "main.mkv")
 open(main, "wb").write(b"half")
 open(os.path.join(tempfile.mkdtemp(), "sound.wav"), "wb").write(b"half")
-open(sys.argv[4], "wb").write(b"half")
+open(os.path.join(work, "done.mkv"), "wb").write(b"half")
 print("ffmpeg -hide_banner -i x " + shlex.quote(main), flush=True)
 for k in range(700): print("frame=%d time=00:00:00.10 bitrate=1" % k, "\nnote %d" % k, flush=True)   # more than the log holds
 child = ("import signal,subprocess,sys,time\n"
@@ -250,8 +249,7 @@ class CancelCase(unittest.TestCase):
     def fake(self, how: str = "wait", video: str = "v", out: Path | None = None) -> J.Job:
         out = out or self.out
         return self.q.enqueue(kind="render", video_id=video, video_path=self.film, expected_output=str(out),
-                              cmd=[sys.executable, "-c", FAKE, str(self.out), str(self.pids), how,
-                                   str(render.part_path(self.out))])
+                              cmd=[sys.executable, "-c", FAKE, str(self.out), str(self.pids), how])
 
     def quick(self, video: str) -> J.Job:
         return self.q.enqueue(kind="verify", video_id=video, video_path=self.film, cmd=[sys.executable, "-c", "print(1)"])

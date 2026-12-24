@@ -5,6 +5,7 @@ import atexit
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -16,10 +17,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import media, plex, render
+from . import audiocache, media, plex
 from .jobsteps import Progress, StepTimes
 
 FINAL = ("done", "error", "cancelled")   # a job in one of these states never changes again
+ENCODER_RE = re.compile(r"(frame|size)= ?")   # ffmpeg's progress ("size=" when the picture is copied)
 MAX_LOG_LINES = 600
 MAX_JOBS_KEPT = 60
 
@@ -92,13 +94,14 @@ class ProcessTree:
 
 
 class Leftovers:
-    """What a stopped or crashed command leaves behind: its temporary folder (every job gets its own), and,
-    for a render, the working files next to the output. An earlier clean copy and the original are never
+    """What a stopped or crashed command leaves behind: its temporary folder (every job gets its own),
+    half-decoded sound in the audio cache and, for a render, its working folder next to the output. An earlier clean copy and the original are never
     touched: a render writes elsewhere and only puts the finished file in place at the very end."""
 
     def __init__(self, job: "Job") -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="cleanfilter-job-"))
         self.began = time.time()
+        self.job_id = job.id
         self.out = Path(job.expected_output) if job.kind == "render" and job.expected_output else None
         self.before: set[Path] = set()
         self.new_dirs: list[Path] = []
@@ -107,7 +110,7 @@ class Leftovers:
             self.before = set(self._work_dirs())
 
     def env(self) -> dict[str, str]:
-        return {k: str(self.tmp) for k in ("TMPDIR", "TEMP", "TMP")}
+        return {**{k: str(self.tmp) for k in ("TMPDIR", "TEMP", "TMP")}, audiocache.JOB_ENV: self.job_id}
 
     def _work_dirs(self) -> list[Path]:
         return [p for p in self.out.parent.glob("cleanfilter-*") if p.is_dir()] if self.out is not None else []
@@ -116,16 +119,11 @@ class Leftovers:
         self._rmtree(self.tmp)
         if ok:
             return
+        audiocache.clear_job(self.job_id)
         if any("download" in x for x in kept):
             self._partial_downloads()
         if self.out is None:
             return
-        for _ in range(10):
-            try:
-                render.part_path(self.out).unlink(missing_ok=True)
-                break
-            except OSError:     # Windows, as in _rmtree
-                time.sleep(0.3)
         commands = [x for x in kept if x.startswith("ffmpeg ")]
         for d in self._work_dirs():
             if d in self.before:
@@ -368,7 +366,7 @@ class JobQueue:
         if not line:
             return
         with self._lock:
-            if line.startswith("frame=") and job.logs and job.logs[-1].startswith("frame="):
+            if ENCODER_RE.match(line) and job.logs and ENCODER_RE.match(job.logs[-1]):
                 job.logs[-1] = line     # the encoder reports twice a second: only the newest is of use
                 return
             if line.startswith("ffmpeg ") or "download" in line:

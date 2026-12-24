@@ -150,7 +150,22 @@ def _read_all(rd, spans: list[tuple[float, float]], workers: int) -> list[np.nda
         return list(ex.map(lambda s: rd(*s), spans))
 
 
-def plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None, threshold_db: float = THRESHOLD_DB,
+def plan(video: Path, stream: int, mutes: list[dict], *, reader=None, **kw) -> dict:
+    """See _plan. Without a `reader` the decoded audio an earlier step kept is used when there is some."""
+    kept = None
+    if reader is None and mutes:
+        from . import audiocache
+        kept = audiocache.open_kept(video, [stream])
+        if kept is not None:
+            reader = lambda start, dur: audiocache.window(kept[stream].data, start, dur)  # noqa: E731
+    try:
+        return _plan(video, stream, mutes, reader=reader, **kw)
+    finally:
+        if kept is not None:
+            kept.close()
+
+
+def _plan(video: Path, stream: int, mutes: list[dict], *, lay: dict | None = None, threshold_db: float = THRESHOLD_DB,
          transcribe: bool = True, model: str | None = None, forced: list[dict] | None = None,
          log=sys.stderr, memo: dict | None = None, reader=None) -> dict:
     """Which mutes need the non-centre channels silenced too.

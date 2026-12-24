@@ -1,0 +1,12 @@
+[audio] using the kept audio of track(s) 0
+[verify] round 1: building the clean audio of stream 0 (centre muting)
+[centre] audio stream 0 (5.1(side)): checking 6 mutes
+[centre] stream 0: 6 of 6 mutes also silence the other channels (6 already set in the review, 0 more shouted, 0 more heard there)
+note: GPU compute capability 5.2 is below 5.3; Whisper will run on the CPU
+[whisper-progress] faster-whisper small 0:00 / 0:34 (0.0/34.9s)
+[whisper-progress] faster-whisper small 0:03 / 0:34 (3.8/34.9s)
+[whisper-progress] faster-whisper small 0:34 / 0:34 (34.9/34.9s)
+[verify] no graphics card for the transcription: the close check of each mute is skipped
+[verify] round 1: 0 listed words still recognisable (0 in a mute, 0 with no segment)
+[verify] 0 listed words recognisable (8.9s)
+[verify-result] {"initial_count": 0, "remaining": 0, "fix": false, "mute_mode": "centre", "elapsed_s": 8.9, "rounds": 1, "changes": 0, "by_kind": {"leak": 0, "miss": 0}, "path": "/x/rev/Synth (2026).cleanfilter.verify.json"}

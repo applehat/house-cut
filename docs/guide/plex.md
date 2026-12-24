@@ -1,6 +1,6 @@
 # Connecting Plex
 
-Plex is only used to read age ratings and to ask your server to rescan after a render. You can
+Plex is only used to read age ratings and to ask your server to rescan, and to analyse a replaced copy again, after a render. You can
 connect it two ways; either way you never have to find a token by hand.
 
 - **Sign in with Plex** (Settings tab, *Plex connection*): press the button, approve the sign-in
@@ -17,6 +17,19 @@ Plex and this app often see the same media at different paths (for example
 `/data/movies` in Plex and `/media/Movies` here). The connection test points out folders that
 do not match and, when it can, suggests the mapping; you can also type your own prefix
 mapping. It is used when looking up ratings and when asking Plex to rescan a folder.
+
+## After a render
+
+The app asks Plex to rescan only the folder of the new copy, in the library that holds it. Upper and lower case and
+the direction of slashes do not matter, so a Windows or network path (`\\tower\Media`) matches too. When no
+library contains the folder, nothing is rescanned, and the job log names the folder: add a path mapping, or add the
+folder to a library in Plex.
+
+When a render replaced a copy Plex already had, the app also asks Plex to analyse that item again. Without this Plex
+keeps showing the old audio and subtitle tracks. If that request fails, the job log has a warning and the render
+still counts as done.
+
+This is tested against a stand-in server only, not yet against a real Plex server.
 
 ## What the app sends to plex.tv
 

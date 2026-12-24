@@ -1,0 +1,24 @@
+[audio] using the kept audio of track(s) 0
+[verify] round 1: building the clean audio of stream 0 (centre muting)
+[centre] audio stream 0 (5.1(side)): checking 6 mutes
+[centre] stream 0: 6 of 6 mutes also silence the other channels (6 already set in the review, 0 more shouted, 0 more heard there)
+note: GPU compute capability 5.2 is below 5.3; Whisper will run on the CPU
+[whisper-progress] faster-whisper small 0:00 / 0:34 (0.0/34.9s)
+[whisper-progress] faster-whisper small 0:03 / 0:34 (3.8/34.9s)
+[whisper-progress] faster-whisper small 0:34 / 0:34 (34.9/34.9s)
+[verify] no graphics card for the transcription: the close check of each mute is skipped
+[verify] round 1: 0 listed words still recognisable (0 in a mute, 0 with no segment)
+[verify] 0 listed words recognisable before the fix, 0 in the last of 1 check(s) (7.3s)
+[verify-result] {"initial_count": 0, "remaining": 0, "fix": true, "mute_mode": "centre", "elapsed_s": 7.3, "rounds": 1, "changes": 0, "by_kind": {"leak": 0, "miss": 0}, "path": "/x/rev/Synth (2026).cleanfilter.verify.json"}
+[centre] audio stream 0 (5.1(side)): checking 6 mutes
+[centre] stream 0: 6 of 6 mutes also silence the other channels (6 already set in the review, 0 more shouted, 0 more heard there)
+ffmpeg -hide_banner -v error -stats -y -i '/x/lib/Synth (2026)/Synth (2026).mkv' -filter_complex '...' -map 0:v:0 -map '[sp0o0]' -map '[sp0t1]' -map_metadata 0 -metadata:s:a:0 language=eng -disposition:a:0 default -metadata:s:a:0 title=Stereo -metadata:s:a:1 language=eng -disposition:a:1 0 -metadata:s:a:1 title=5.1 -c:v copy -map_chapters 0 -c:a:0 aac -b:a:0 192k -c:a:1 ac3 -b:a:1 640k -f matroska '/x/lib/Synth (2026)/cleanfilter-hfjnef9z/main.mkv'
+size=       0kB time=-00:00:00.00 bitrate=  -0.0kbits/s speed=N/A    
+size=    1024kB time=00:00:07.80 bitrate=1075.3kbits/s speed=15.6x    
+size=    3840kB time=00:00:20.12 bitrate=1563.3kbits/s speed=20.1x    
+size=    5376kB time=00:00:29.30 bitrate=1503.0kbits/s speed=19.5x    
+size=    6991kB time=00:00:34.90 bitrate=1641.0kbits/s speed=  19x    
+[render] picture and sound done in 2s
+[render] -> /x/lib/Synth (2026)/Synth (2026) {edition-Clean}.mkv  (2.32s, video: copy, mutes=6 cuts=0 blanked=0 blurs=0, picture: 1080p-sdr, sound: both)
+  subs embedded:2: 9 cues, dropped 0, clipped 0, cleaned 5 words (stars), kept 0, sentences 0
+  subs forced:embedded:2: 9 cues, dropped 0, clipped 0, cleaned 0 words (-), kept 0, sentences 0

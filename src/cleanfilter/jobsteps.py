@@ -41,10 +41,12 @@ STEPS: dict[str, tuple[str, float]] = {
     "repair": ("Repair mutes and listen again", 1.0),
     "prepare": ("Prepare the mutes and cuts", 0.3),
     "encode": ("Make the picture and sound", 7.0),
+    "copy": ("Make the sound, copy the picture", 0.4),     # never a step of its own: see Progress._copying
     "write": ("Add subtitles and save the file", 1.0),
     "plex": ("Ask Plex to scan", 0.05),
 }
 LANGUAGE = ("subs", "sound", "listen", "dialogue", "timing")
+KEPT = "kept from the last job"
 CHECK = ("vsound", "vlisten", "vclose")
 
 CREEP_MAX = 0.9          # a step that reports nothing is never taken to be further than this
@@ -147,6 +149,8 @@ class Step:
         if self.first is None:
             self.first = self.last
 
+    learn: bool = True          # False: a shortcut was taken, the time it took says nothing about the next film
+
     def ran(self, now: float) -> float:
         return 0.0 if self.started is None else max(0.0, (now if self.ended is None else self.ended) - self.started)
 
@@ -163,6 +167,9 @@ class Progress:
         self._tracks = 1      # audio tracks the mute check listens to, one after the other
         self._track = 0
         self._repaired = 0
+        self._heard_tracks: set[str] = set()
+        self._again = False   # listening once more to a few places: not the progress of the step
+        self._times = times
         picture = cmd[cmd.index("--picture") + 1] if cmd and "--picture" in cmd[:-1] else ""
         for sid in plan(kind, options, plex_scan):
             label, weight = STEPS[sid]
@@ -220,13 +227,13 @@ class Progress:
             if s.state == "done":
                 ran = s
         if ran is not None and result:
-            ran.result = result
+            ran.result = result + (f"; {ran.result}" if ran.result else "")
         self._next(now)
 
     def skip(self, ids: tuple[str, ...], why: str, now: float) -> None:
         for s in self.steps:
             if s.id in ids and s.state in ("waiting", "running"):
-                s.state, s.result, s.detail, s.ended = "skipped", why, None, now if s.started else None
+                s.state, s.result, s.detail, s.ended = "skipped", why, None, now if s.started is not None else None
         self._next(now)
 
     def end(self, now: float, ok: bool) -> None:
@@ -254,8 +261,11 @@ class Progress:
                 s.report(pos / dur * (0.95 if sid == "scenes" else 1.0), now)
                 s.detail = f"{clock(pos)} / {clock(dur)}"
             return
-        if line.startswith("ffmpeg ") and self._is("prepare"):
+        if line.startswith("ffmpeg ") and self._is("prepare", "encode"):
             self.start("encode", now)
+            s = self.current
+            if s is not None and " -c:v copy " in line:     # from the clean copy, or the film's own picture as it is
+                self._copying(s, True)
             return
         m = FFMPEG_TIME_RE.search(line)
         if m and self._is("prepare", "encode"):
@@ -267,7 +277,7 @@ class Progress:
                 s.detail = f"{clock(min(t, self.film_s))} / {clock(self.film_s)}"
             return
         tag, _, rest = line.partition("] ")
-        handler = {"[profanity": self._words, "[closepass": self._words, "[thorough": self._words,
+        handler = {"[audio": self._audio, "[picture": self._picture, "[profanity": self._words, "[closepass": self._words, "[thorough": self._words,
                    "[whisper": self._words, "[scenes": self._scenes, "[crude": self._crude,
                    "[analyze": self._written, "[verify": self._check, "[verify-result": self._checked,
                    "[render": self._render}.get(tag)
@@ -280,10 +290,12 @@ class Progress:
             cur.detail = "downloading the speech model" + (f", {pct.group(1)}%" if pct else "")
 
     def _heard(self, pos: float, dur: float, now: float) -> None:
-        if self.current is None:
+        if self.current is None or self._is("sound"):    # the sound was kept: nothing else says it is ready
             self.start("listen", now)
         s = self.current
         if s is None or dur <= 0:
+            return
+        if self._again and s.id == "vlisten":
             return
         if s.id in ("listen", "dialogue", "vlisten"):
             part = pos / dur
@@ -292,13 +304,65 @@ class Progress:
         elif s.id in ("finish", "vsound", "prepare"):
             s.detail = "listening to the other speakers"
 
+    def _audio(self, tag: str, rest: str, now: float) -> None:
+        """The film's sound is opened by whichever step needs it first: decoded, or as an earlier job kept it."""
+        s = self.current
+        if s is None:
+            return
+        own = s.id in ("sound", "vsound")
+        kept, decode = rest.startswith("using the kept audio"), rest.startswith("decoding audio track(s)")
+        if own and (kept or decode):
+            self._heard_tracks |= set(re.findall(r"\d+", rest))
+            self._tracks = max(1, len(self._heard_tracks))
+            s.learn = s.learn and not kept      # also with one track kept and one decoded
+        if kept and own:
+            s.result = KEPT
+        elif decode:
+            s.detail = None if own else "reading the film's sound"
+            if own:
+                s.result = None
+        elif rest.startswith("decoded in"):
+            s.detail = None
+            if s.id == "sound":
+                self.close(("sound",), now)
+
+    def _picture(self, tag: str, rest: str, now: float) -> None:
+        if rest.startswith("nothing in the picture changed"):
+            self.start("encode", now)
+            s = self.current
+            if s is not None and s.id == "encode":
+                self._copying(s, True)
+                s.detail = "copying the picture"
+        elif rest.startswith("encoding the picture again: "):
+            self.start("encode", now)
+            s = self.current
+            if s is not None and s.id == "encode":
+                if s.key == "copy":     # copying was tried and did not work out
+                    self._copying(s, False)
+                    s.restart()
+                    s.learn = False
+                s.result = "picture made again: " + rest.split(": ", 1)[1]
+
+    def _copying(self, s: Step, on: bool) -> None:
+        """Copying the picture takes seconds where encoding takes half an hour: another weight, another name in
+        the times. Going back restores the encode's own."""
+        if on == (s.key == "copy"):
+            return
+        if on:
+            self._encode = (s.key, s.weight, s.known)
+            rate = self._times.rates.get("copy") if self._times else None
+            s.key, s.weight, s.known, s.result = "copy", rate or STEPS["copy"][1], rate is not None, "picture copied"
+        else:
+            s.key, s.weight, s.known = self._encode
+            s.result = None
+
     def _words(self, tag: str, rest: str, now: float) -> None:
         cur = self.current
-        if tag == "closepass" and rest.startswith("decoded in"):
-            if self._is("sound"):
-                self.close(("sound",), now)
-        elif tag == "whisper":     # the route without the close look decodes and listens in one go
-            self.start("listen", now)
+        if tag == "whisper":     # the route without the close look decodes and listens in one go
+            if cur is not None and cur.id == "timing":      # the close look failed: the whole film once more
+                cur.detail, cur.learn = "listening to the film again", False
+            else:
+                self.start("listen", now)
         elif rest.startswith("using the saved transcript"):
             self.skip(("sound", "listen", "dialogue"), "used what was heard last time", now)
         elif tag == "thorough" and rest.startswith("second pass on"):
@@ -310,7 +374,11 @@ class Progress:
             if m:
                 self.close(LANGUAGE, now, _count(m.group(1), "mute"))
         elif cur is not None and cur.id == "timing" and "words keep their timing" in rest:
-            cur.detail = rest
+            cur.learn = False
+            if rest.endswith(", 0 to time"):
+                cur.result = "places kept from the last analysis"
+            else:
+                cur.detail = rest
 
     def _nudity(self, tag: str, rest: str, now: float) -> None:
         if tag == "nudity":
@@ -379,12 +447,18 @@ class Progress:
         cur = self.current
         m = re.match(r"round (\d+): (.*)", rest)
         rn, what = (int(m.group(1)), m.group(2)) if m else (0, rest)
-        if what.startswith("decoding audio track"):
-            self._tracks = max(1, what.count(",") + 1)
-            self.start("vsound", now)
-        elif what.startswith("building the clean audio") and rn == 1:
+        if what.startswith("building the clean audio") and rn == 1:
             self._track += 1
+            self._again = False
             self.start("vlisten", now)
+        elif what.startswith("listening again to") and self._is("vlisten"):
+            self._again = True
+            cur.detail = what
+        elif what.startswith("the close check could not run") and self._track >= self._tracks and rn <= 1:
+            s = self._get("vclose")
+            if s is not None and s.state in ("waiting", "running"):
+                s.state, s.result, s.detail = "skipped", "could not run; see the log", None
+                s.ended = now if s.started is not None else None
         elif what.startswith("listening closely to") and self._is("vlisten", "vclose"):
             if self._track >= self._tracks:     # with more tracks, the next one is listened to first
                 self.start("vclose", now)
@@ -481,9 +555,9 @@ class Progress:
         if self.film_s < TIMES_MIN_FILM:
             return
         for s in self.steps:
-            if s.id == "timing" and any(o.id == "listen" and o.state == "skipped" for o in self.steps):
-                continue    # with a saved transcript only new words are timed
-            if s.state == "done" and s.ended is not None:
+            if s.id in ("timing", "crude", "finish") and any(o.id == "listen" and o.state == "skipped" for o in self.steps):
+                continue    # with a saved transcript only what is new is timed and listened to
+            if s.learn and s.state == "done" and s.ended is not None:
                 times.learn(s.key, s.ran(s.ended), self.film_s)
         times.save()
 

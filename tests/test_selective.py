@@ -131,7 +131,7 @@ class PhraseTests(unittest.TestCase):
 
     def test_segment_edges(self):
         line = [{"start": 10.0, "end": 13.0, "text": "one two three four", "source": "subtitles"}]
-        note = [{"words": "three", "clean": "one two nice four"}]
+        note = [{"words": "three"}]
         S = closepass.LineSpan
         s = crude.build_segments(line, [0.9], {0: S(9.8, 13.2, "aligned", 0.9, 4, (11.0, 11.8))}, note)[0]
         self.assertEqual((s["start"], s["end"], s["crude"]["muted"]), (11.0, 11.8, "words"))
@@ -143,7 +143,7 @@ class PhraseTests(unittest.TestCase):
 class LineTextTests(unittest.TestCase):
     def text(self, style, **kw):
         c = {"line": "Put your greasy tits away.", "cue_span": [1.0, 3.0], "words": "greasy tits", "muted": "words",
-             "clean": "Put your greasy chest away.", **kw}
+             "clean": "Put your greasy chest away.", **kw}     # `clean`: only in reviews from earlier versions
         seg = {"start": 1.5, "end": 2.2, "action": "mute", "category": "crude sentence", "crude": c}
         cues, _ = clean_cues([{"start": 1.0, "end": 3.0, "text": c["line"]}], [seg], WL, style, SubstitutionMap())
         return cues[0]["text"]

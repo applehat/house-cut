@@ -1,0 +1,13 @@
+note: GPU compute capability 5.2 is below 5.3; Whisper will run on the CPU
+[profanity] subtitles-first analysis, mode=full, subtitles=embedded, backend=faster-whisper model=small (forced by --backend/UI)
+[profanity] using the saved transcript (60 words); nothing is transcribed again
+[closepass] 5 listed words in the subtitles, 1 more heard only by Whisper
+[closepass] 6 words keep their timing from the saved analysis, 0 to time
+[closepass] 5 subtitle words: 0 timed to the word, 5 muted over the line; 6 segments in 0s
+[profanity] Synth (2026).mkv: 6 mute segments via whisper in 0.33s
+[crude] reading subtitles
+[crude] asking m1 at 127.0.0.1:35831 about 9 lines
+[crude] judging lines: 100% (9/9)
+[llm-usage] {"model": "m1", "requests": 1, "prompt_tokens": 100, "completion_tokens": 10, "cached_tokens": 40, "reasoning_tokens": 4}
+[crude] Synth (2026).mkv: 0 crude-sentence segments (0 muted, rest review-only) from 0 transcript + 9 subtitle lines in 0.24s
+[analyze] Synth (2026).mkv: 6 segments, status=pending_review, 0.9s (1.5s per minute) -> /x/rev/Synth (2026).cleanfilter.json

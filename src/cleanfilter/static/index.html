@@ -727,6 +727,7 @@
     <label class="check-row"><input type="checkbox" id="rnVerify" checked> Check the muted audio afterwards (a few minutes; never blocks the output)</label>
     <label class="check-row"><input type="checkbox" id="rnVerifyFix" checked> Repair mutes first: widen mutes that leak a word, add mutes for words nobody listed</label>
     <label class="check-row"><input type="checkbox" id="rnOverwrite" checked> Overwrite existing Clean edition if present</label>
+    <label class="check-row"><input type="checkbox" id="rnFull"> Encode the picture again (slower; otherwise it is copied from the existing clean copy when only mutes or subtitles changed)</label>
     <label class="check-row" id="rnPlexRow"><input type="checkbox" id="rnPlex" checked> Trigger Plex library scan after render</label>
     <div class="subtext" style="margin-top:8px;">Original files are never modified or deleted.</div>
     <div class="modal-footer">
@@ -1024,6 +1025,7 @@ function openRenderModal(videoId) {
     document.getElementById("rnSound").value = sysInfo.sound_default || "both";
     document.getElementById("rnCuts").value = sysInfo.cuts_default || "blank";
   }
+  document.getElementById("rnFull").checked = false;
   document.getElementById("renderModal").classList.add("open");
 }
 
@@ -1072,6 +1074,7 @@ async function submitRender() {
     sound: document.getElementById("rnSound").value || null,
     cuts: document.getElementById("rnCuts").value || null,
     overwrite: document.getElementById("rnOverwrite").checked,
+    full_encode: document.getElementById("rnFull").checked,
     plex_scan: document.getElementById("rnPlex").checked,
     keep_other_audio: document.getElementById("rnKeepAudio").checked,
     verify: document.getElementById("rnVerify").checked,

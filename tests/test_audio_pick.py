@@ -48,6 +48,32 @@ class PickAudioTests(unittest.TestCase):
             self.assertEqual(d.call_count, 3)
             self.assertEqual(media.pick_audio_stream(self._vid, language="ru"), 0)
 
+    def _samples(self, dur, answers):
+        """Run detect_language_of on a film of `dur` s; returns (result, the sample start times it used)."""
+        starts, it = [], iter(answers)
+
+        def fake_run(cmd, **k):
+            starts.append(float(cmd[cmd.index("-ss") + 1]))
+            Path(cmd[-1]).write_bytes(b"x" * 40000)
+            return mock.Mock(returncode=0)
+        with mock.patch.object(media.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(media, "_whisper_language", side_effect=lambda w, log: next(it)):
+            return media.detect_language_of(self._vid, 0, dur), starts
+
+    def test_language_samples_of_a_film(self):
+        # two sure samples that agree are enough; otherwise all seven are taken
+        res, starts = self._samples(7000.0, [("en", 0.95)] * 7)
+        self.assertEqual((res[0], starts), ("en", [3485.0, 1735.0]))
+        for dur in (100.0, 7000.0):
+            res, starts = self._samples(dur, [("en", 0.95), ("ru", 0.95)] + [("ru", 0.95)] * 5)
+            self.assertEqual((res[0], len(starts)), ("ru", 7))
+
+    def test_a_short_clip_is_not_sampled_seven_times_over(self):
+        res, starts = self._samples(30.0, [("en", 0.4)] * 7)
+        self.assertEqual((res[0], starts), ("en", [0.0, 10.5]))
+        res, starts = self._samples(60.0, [("en", 0.4)] * 7)
+        self.assertEqual(starts, [15.0, 0.0, 30.0])
+
     def setUp(self):
         import tempfile
         self._td = tempfile.TemporaryDirectory()

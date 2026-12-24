@@ -57,11 +57,21 @@ def review_dir(arg: str | None) -> Path | None:
 
 
 def work_dir(video: Path, arg: str | None) -> Path:
-    """Where detector JSON/EDL go: --work-dir, $CLEANFILTER_WORK_DIR, else next to the review file."""
+    """Where detector JSON/EDL go: --work-dir, $CLEANFILTER_WORK_DIR, else next to the film."""
     d = arg or os.environ.get("CLEANFILTER_WORK_DIR")
     p = Path(d) if d else video.parent
     p.mkdir(parents=True, exist_ok=True)
     return p
+
+
+def saved_review(video: Path, a) -> Path:
+    """The review to read for a film. --review-dir means that folder and no other; without it every folder the
+    settings point to is looked in, as the web page does."""
+    from . import review
+    if a.review_dir:
+        return review.review_path_for(video, Path(a.review_dir))
+    wd = os.environ.get("CLEANFILTER_WORK_DIR")
+    return review.find_review(video, review_dir(None), Path(wd) if wd else None)
 
 
 def out_dir(arg: str | None) -> str | None:
@@ -196,7 +206,7 @@ def language_path_for(video: Path, a) -> Path:
     """Next to the review file: what the language pass heard, so a changed word list can be applied
     without transcribing the film again."""
     from . import review
-    rp = review.review_path_for(video, review_dir(a.review_dir) or work_dir(video, a.work_dir))
+    rp = review.new_review_path(video, review_dir(a.review_dir), work_dir(video, a.work_dir))
     name = rp.name[: -len(".cleanfilter.json")] if rp.name.endswith(".cleanfilter.json") else rp.stem
     return rp.with_name(name + ".cleanfilter.language.json")
 
@@ -215,36 +225,44 @@ def load_language(path: Path, video: Path, a) -> dict | None:
         return None
 
 
-def save_language(path: Path, video: Path, prof: dict) -> None:
+def save_language(path: Path, video: Path, prof: dict, **more) -> None:
+    """more: "crude_lines" (places of crude lines) and "mute_plan" (channel decisions), known later in the run."""
     if not prof.get("words") or not prof.get("close_pass"):
         return
     try:
-        st = video.stat()
+        st, close = video.stat(), prof["close_pass"]
         path.parent.mkdir(parents=True, exist_ok=True)
         write_json(path, {"schema": "cleanfilter-language", "version": 1, "video": video.name, "size": st.st_size,
                           "mtime": int(st.st_mtime), **{k: prof[k] for k in LANGUAGE_KEYS if k in prof},
-                          "close_pass": {"targets": prof["close_pass"].get("targets", [])}})
+                          "close_pass": {"audio_stream": close.get("audio_stream"),
+                                         "targets": close.get("targets", []) + close.get("dropped_duplicates", [])}, **more})
     except OSError as e:
         print(f"[profanity] could not save the transcript for later ({e})", file=sys.stderr, flush=True)
 
 
 def analyze_one(video: Path, a) -> Path:
-    from . import profanity, nudity, review
     t0 = time.time()
+    import tempfile
+    # the steps share the film's decoded audio: it is kept for later runs, or here when that is not possible
+    with tempfile.TemporaryDirectory(prefix="cleanfilter-audio-", ignore_cleanup_errors=True) as audio_dir:
+        return _analyze(video, a, t0, audio_dir)
+
+
+def _analyze(video: Path, a, t0: float, audio_dir: str) -> Path:
+    from . import profanity, nudity, review
     prof = nud = None
-    audio_dir = None
-    if getattr(a, "crude", False) and not a.no_profanity:
-        import tempfile    # the crude-line filter times its lines on the audio the profanity pass decodes
-        audio_dir = tempfile.TemporaryDirectory(prefix="cleanfilter-audio-", ignore_cleanup_errors=True)
     lang_file = language_path_for(video, a)
+    known = load_language(lang_file, video, a) or {}
+    known_lines, known_plan = dict(known.get("crude_lines") or {}), known.get("mute_plan")
+    keep = {"crude_lines": known_lines, **({"mute_plan": known_plan} if known_plan else {})}
     if not a.no_profanity:
-        prof = profanity.detect(video, reuse=load_language(lang_file, video, a), source=a.source, model=a.model, compute_type=a.compute_type,
+        prof = profanity.detect(video, reuse=known or None, source=a.source, model=a.model, compute_type=a.compute_type,
                                 threads=a.threads, language=None if a.language == "auto" else a.language,
                                 wordlist=wordlist_path(a.wordlist), tiers=_tiers(a.tiers),
                                 pad_before=a.pad_before, pad_after=a.pad_after, device=a.device,
                                 backend=a.backend, vad=a.vad, thorough=a.thorough, mode=a.mode,
-                                close_pass=a.close_pass, audio_dir=audio_dir.name if audio_dir else None)
-        save_language(lang_file, video, prof)
+                                close_pass=a.close_pass, audio_dir=audio_dir)
+        save_language(lang_file, video, prof, **keep)
         print(f"[profanity] {video.name}: {len(prof['segments'])} mute segments via {prof['source']} "
               f"in {prof['elapsed_s']}s", file=sys.stderr, flush=True)
     if not a.no_nudity:
@@ -304,13 +322,11 @@ def analyze_one(video: Path, a) -> Path:
         analysis["elapsed_s"] = round(time.time() - t0, 2)
     cr = None
     if getattr(a, "crude", False):
-        from . import closepass, crude, media as _media
+        from . import crude, media as _media
         close = (prof or {}).get("close_pass") or {}
-        mix, fc = (Path(audio_dir.name) / n for n in ("mix.wav", "fc.wav")) if audio_dir else (None, None)
-        audio = closepass.FilmAudio(mix, fc if fc.exists() else None) if mix is not None and mix.exists() else None
         try:
             cr = crude.detect(video, words=(prof or {}).get("words"), wordlist=wordlist_path(a.wordlist),
-                              tiers=_tiers(a.tiers), device=a.device, audio=audio,
+                              tiers=_tiers(a.tiers), device=a.device, audio_dir=audio_dir, known_lines=known_lines,
                               audio_stream=close.get("audio_stream"), clock_offsets=close.get("clock_offsets_s"),
                               use_llm=a.llm, words_muted=prof is not None,
                               muted_spans=[(s["start"], s["end"]) for s in prof.get("segments", [])] if prof else None,
@@ -318,11 +334,6 @@ def analyze_one(video: Path, a) -> Path:
         except Exception as e:  # on by default: a failed download must not throw the rest of the analysis away
             print(f"[crude] WARNING: crude-line detection failed and was skipped: {e}", file=sys.stderr, flush=True)
             analysis["crude"] = {"error": str(e)[:500]}
-        finally:
-            if audio is not None:
-                audio.close()
-    if audio_dir is not None:
-        audio_dir.cleanup()
     if cr is not None:
         ci = cr["info"]
         print(f"[crude] {video.name}: {ci['segments']} crude-sentence segments ({ci['muted']} muted, "
@@ -344,14 +355,17 @@ def analyze_one(video: Path, a) -> Path:
     try:    # shown in the review; the render decides whatever is missing here
         from . import muteplan
         t1 = time.time()
-        if muteplan.ensure(video, doc, transcribe=True):
+        muteplan.restore(doc, known_plan)
+        if muteplan.ensure(video, doc, transcribe=True, scratch=audio_dir):
             analysis["mute_plan_s"] = round(time.time() - t1, 1)
             analysis["elapsed_s"] = round(time.time() - t0, 2)
     except Exception as e:
         print(f"[centre] WARNING: could not decide which mutes silence every channel: {e}", file=sys.stderr, flush=True)
-    rd = review_dir(a.review_dir) or wd
-    rd.mkdir(parents=True, exist_ok=True)
-    rp = review.review_path_for(video, rd)
+    if prof:
+        from . import muteplan
+        save_language(lang_file, video, prof, **{**keep, "mute_plan": muteplan.saved_form(doc)})
+    rp = review.new_review_path(video, review_dir(a.review_dir), wd)
+    rp.parent.mkdir(parents=True, exist_ok=True)
     if rp.exists() and not a.overwrite:
         old = read_json(rp)
         raise SystemExit(f"Review file exists: {rp} (status {old.get('status')}); use --overwrite to replace it")
@@ -462,8 +476,7 @@ def cmd_verify(a) -> int:
     video = Path(a.video)
     rj = a.review
     if not rj:
-        from .review import review_path_for
-        rj = str(review_path_for(video, review_dir(a.review_dir)))
+        rj = str(saved_review(video, a))
         if not Path(rj).exists():
             raise SystemExit(f"No --review given and no review file at {rj}")
     res = _run_verify(video, rj, a, a.fix)
@@ -479,7 +492,7 @@ def cmd_narrow(a) -> int:
     """Mute only the crude words of the crude lines in a finished review (the language model is not asked)."""
     from . import crude, review
     video = Path(a.video)
-    rp = Path(a.review) if a.review else review.review_path_for(video, review_dir(a.review_dir))
+    rp = Path(a.review) if a.review else saved_review(video, a)
     if not rp.exists():
         raise SystemExit(f"No review file at {rp}")
     doc = read_json(rp)
@@ -502,15 +515,14 @@ def cmd_render(a) -> int:
     video = Path(a.video)
     edl = a.edl
     if not edl:
-        from .review import review_path_for
-        cand = review_path_for(video, review_dir(a.review_dir))
+        cand = saved_review(video, a)
         if not cand.exists():
             raise SystemExit(f"No --edl given and no review file at {cand}")
         edl = str(cand)
     if a.verify_fix and not a.dry_run and str(edl).lower().endswith(".json"):
         _run_verify(video, str(edl), a, True)   # fixes the review first; the result is the final state
     res = render(video, edl, out=a.output, edition=a.edition, out_dir=out_dir(a.out_dir), bleep=a.bleep,
-                 force=a.overwrite, dry_run=a.dry_run, encoder=a.encoder, out_codec=a.codec,
+                 force=a.overwrite, dry_run=a.dry_run, full_encode=a.full_encode, encoder=a.encoder, out_codec=a.codec,
                  blur_method=a.blur_method, blur_strength=a.blur_strength, blur_boxes=a.blur_boxes,
                  blur_margin=a.blur_margin, subtitles=not a.no_subtitles, mask_subs=not a.no_mask_subs,
                  sidecar=True if a.sidecar_subs else None,
@@ -644,7 +656,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp = p.add_subparsers(dest="cmd", required=True)
 
     def common_paths(q):
-        q.add_argument("--work-dir", help="where detector JSON/EDL are written (default: next to video)")
+        q.add_argument("--work-dir", help="where detector JSON/EDL are written, and the review when no review folder is set (default: next to video)")
         q.add_argument("--wordlist", help="wordlist file (default: $CLEANFILTER_CONFIG/profanity.txt)")
 
     def prof_opts(q):
@@ -824,6 +836,9 @@ def build_parser() -> argparse.ArgumentParser:
     q.add_argument("--bleep", action="store_true")
     q.add_argument("--force", action="store_true", help="render even if the review is not approved")
     q.add_argument("--overwrite", action="store_true", help="overwrite an existing output file")
+    q.add_argument("--full-encode", action="store_true",
+                   help="encode the picture again even when only mutes or subtitles changed (by default the picture "
+                        "is then copied from the existing clean copy)")
     q.add_argument("--dry-run", action="store_true")
     q.add_argument("--encoder", choices=["auto", "nvenc", "qsv", "vaapi", "software"], default="auto")
     q.add_argument("--codec", choices=["auto", "h264", "hevc"], default="auto")

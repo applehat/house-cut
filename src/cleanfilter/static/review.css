@@ -371,5 +371,11 @@ body:has(#view-review.active) header { padding-left: max(20px, calc((100% - 1520
   .rv-transport .rv-lead span { display: none; }
   .rv-transport .rv-lead select { min-width: 0; padding-left: 6px; padding-right: 18px; }
   .rv-ocswitch button { padding: 6px 8px; min-height: 36px; }
+  /* everything in one row, without running off the screen: the subtitle choice gives way */
+  .rv-transport .rv-lead { flex: 0 1 auto; min-width: 0; }
+  .rv-transport .rv-lead select { width: 100%; text-overflow: ellipsis; }
+  .rv-ocswitch, .rv-transport .rv-play, .rv-transport .rv-icon { flex: none; }
+  .rv-subopts label { display: block; margin-bottom: 8px; }
+  .rv-subopts select { display: block; width: 100%; margin-top: 4px; }
   .rv-transport .rv-play, .rv-transport .rv-icon { min-width: 40px; }
 }

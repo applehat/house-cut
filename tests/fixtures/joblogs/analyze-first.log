@@ -1,0 +1,44 @@
+note: GPU compute capability 5.2 is below 5.3; Whisper will run on the CPU
+[profanity] subtitles-first analysis, mode=full, subtitles=embedded, backend=faster-whisper model=small (forced by --backend/UI)
+[audio] decoding audio track(s) 0 once
+[audio] decoded in 0.5s
+[whisper-progress] faster-whisper small 0:00 / 0:34 (0.0/34.9s)
+[whisper-progress] faster-whisper small 0:03 / 0:34 (3.7/34.9s)
+[whisper-progress] faster-whisper small 0:31 / 0:34 (31.8/34.9s)
+[whisper-progress] faster-whisper small 0:34 / 0:34 (34.9/34.9s)
+[thorough] second pass on the centre channel of 5.1(side) (6 ch)
+[whisper-progress] faster-whisper small 0:00 / 0:34 (0.0/34.9s)
+[whisper-progress] faster-whisper small 0:03 / 0:34 (3.7/34.9s)
+[whisper-progress] faster-whisper small 0:31 / 0:34 (31.6/34.9s)
+[whisper-progress] faster-whisper small 0:34 / 0:34 (34.9/34.9s)
+[closepass] 5 listed words in the subtitles, 1 more heard only by Whisper
+[closepass] Whisper on 8 windows in 28.0s
+[closepass] 5 subtitle words: 0 timed to the word, 5 muted over the line; 6 segments in 47s
+[profanity] Synth (2026).mkv: 6 mute segments via whisper in 46.77s
+[nudity-model] 320n on cpu, input 320x320, decode width 640, no crop
+[nudity-verify] second opinion: SigLIP on cpu
+[nudity-start] scanning Synth (2026).mkv at 2.0 fps (~69 frames, 0:34)
+[nudity-decoder] decoder=cpu (codec h264 supported by NVDEC; cuda-scale failed ( error in an external library
+[vost#0:0/rawvideo @ 0x56401374ae00] Error initializing a simple filtergraph
+Error opening output file -.
+Error opening output files: Generic error in an external library); cuda failed ( error in an external library
+[vost#0:0/rawvideo @ 0x555ac2379700] Error initializing a simple filtergraph
+Error opening output file -.
+Error opening output files: Generic error in an external library))
+[nudity-progress] 70/69 frames 0:34 / 0:34 (34.9/34.9s)
+[nudity] Synth (2026).mkv: 0 segments from 70 frames in 1.54s (decoder cpu; 0 confirmed, 0 unconfirmed kept for review)
+[scenes] loading model
+[scenes] decoding keyframes of 0:34
+[scenes] scoring frames on cpu
+[scenes-progress] 18/18 frames 0:34 / 0:34 (34.1/34.9s)
+[scenes] 18 keyframes scored on cpu, 0 encoder-marked cuts (4.34s)
+[scenes] reading subtitles
+[scenes] Synth (2026).mkv: 0 segments (0 suggested cuts) in 8.22s
+[crude] reading subtitles
+[crude] asking m1 at 127.0.0.1:35831 about 9 lines
+[crude] judging lines: 100% (9/9)
+[llm-usage] {"model": "m1", "requests": 1, "prompt_tokens": 100, "completion_tokens": 10, "cached_tokens": 40, "reasoning_tokens": 4}
+[crude] Synth (2026).mkv: 0 crude-sentence segments (0 muted, rest review-only) from 0 transcript + 9 subtitle lines in 0.23s
+[centre] audio stream 0 (5.1(side)): deciding 6 mutes
+[audio] using the kept audio of track(s) 0
+[analyze] Synth (2026).mkv: 6 segments, status=pending_review, 60.87s (104.6s per minute) -> /x/rev/Synth (2026).cleanfilter.json

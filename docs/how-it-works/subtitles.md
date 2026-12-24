@@ -14,8 +14,7 @@ moved onto the film's clock, by a steady shift and speed, or part by part for an
 render log says how far it was moved. A file that fits is left alone, and so is one that shares too little text with
 the film to tell (up to 20 seconds off can be measured).
 
-The clean edition is **one MKV**: the main audio (the default audio track; other audio tracks are kept and
-not default), the full clean subtitle track (tagged with its language, titled "Clean", not default, so
+The clean edition is **one MKV**: the audio (one track plays by default: see [Sound](render.md)), the full clean subtitle track (tagged with its language, titled "Clean", not default, so
 subtitles stay off unless chosen), and, when any mute is 1.5 s or longer, a **forced track** "English (muted
 lines)" holding just the lines those mutes silence, cleaned the same way and retimed for cuts and bridge
 cards, flagged *forced* and *default*. `render --sidecar-subs` (or a non-MKV output) also writes sidecars:

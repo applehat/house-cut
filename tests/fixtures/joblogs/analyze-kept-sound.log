@@ -1,0 +1,24 @@
+note: GPU compute capability 5.2 is below 5.3; Whisper will run on the CPU
+[profanity] subtitles-first analysis, mode=full, subtitles=embedded, backend=faster-whisper model=small (forced by --backend/UI)
+[audio] using the kept audio of track(s) 0
+[whisper-progress] faster-whisper small 0:00 / 0:34 (0.0/34.9s)
+[whisper-progress] faster-whisper small 0:03 / 0:34 (3.7/34.9s)
+[whisper-progress] faster-whisper small 0:31 / 0:34 (31.8/34.9s)
+[whisper-progress] faster-whisper small 0:34 / 0:34 (34.9/34.9s)
+[thorough] second pass on the centre channel of 5.1(side) (6 ch)
+[whisper-progress] faster-whisper small 0:00 / 0:34 (0.0/34.9s)
+[whisper-progress] faster-whisper small 0:03 / 0:34 (3.7/34.9s)
+[whisper-progress] faster-whisper small 0:31 / 0:34 (31.6/34.9s)
+[whisper-progress] faster-whisper small 0:34 / 0:34 (34.9/34.9s)
+[closepass] 5 listed words in the subtitles, 1 more heard only by Whisper
+[closepass] Whisper on 8 windows in 29.6s
+[closepass] 5 subtitle words: 0 timed to the word, 5 muted over the line; 6 segments in 55s
+[profanity] Synth (2026).mkv: 6 mute segments via whisper in 55.02s
+[crude] reading subtitles
+[crude] asking m1 at 127.0.0.1:35831 about 9 lines
+[crude] judging lines: 100% (9/9)
+[llm-usage] {"model": "m1", "requests": 1, "prompt_tokens": 100, "completion_tokens": 10, "cached_tokens": 40, "reasoning_tokens": 4}
+[crude] Synth (2026).mkv: 0 crude-sentence segments (0 muted, rest review-only) from 0 transcript + 9 subtitle lines in 0.29s
+[centre] audio stream 0 (5.1(side)): deciding 6 mutes
+[audio] using the kept audio of track(s) 0
+[analyze] Synth (2026).mkv: 6 segments, status=pending_review, 55.94s (96.1s per minute) -> /x/rev/Synth (2026).cleanfilter.json
