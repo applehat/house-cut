@@ -622,8 +622,9 @@ def summarize_segment(seg: dict, cues: list[dict], video_name: str | None, wl=No
 def fill_review(doc: dict, video: Path | None, wl=None, overwrite: bool = False, log=sys.stderr, **kw) -> list[dict]:
     """Write card_text for every bridge cut in a review doc that has none (or all, with overwrite).
     Returns per-segment results. The doc is changed in place."""
-    from .cutplan import treatment_of
-    todo = [s for s in doc.get("segments", []) if s.get("action") == "cut" and treatment_of(s) in ("bridge", "obscure")
+    from .cutplan import BLANK, treatment_of
+    todo = [s for s in doc.get("segments", []) if s.get("action") == "cut" and s.get("treatment") != BLANK
+            and treatment_of(s) in ("bridge", "obscure")
             and (overwrite or not (s.get("card_text") or "").strip())]
     if not todo:
         return []

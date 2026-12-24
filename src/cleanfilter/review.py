@@ -19,8 +19,9 @@ Schema "cleanfilter-review" v1 (stable; a future web review UI reads/writes this
      "label": ..., "tier": ..., "samples": [{"t":..,"boxes":[[x1,y1,x2,y2,class,score],..]}] (blur/nudity only),
      "confirmed": bool (nudity only; false = seen in too few nearby frames, suggested "keep"),
      "confirm": {frames, hit_frames, window, best_track, person_frames, ...} (nudity only),
-     "treatment": "bridge" | "plain" | "obscure" (cut only; absent = default: bridge for "sex scene"
-                  and cuts of 5 s or more, else plain; "obscure" is reserved and renders as bridge),
+     "treatment": "blank" | "bridge" | "plain" | "obscure" (cut only; "blank" = black and silent, same length;
+                  "obscure" is reserved and renders as bridge; absent = the render's "Cut scenes" setting: blank, or
+                  with splice: bridge for "sex scene" and cuts of 5 s or more, else plain),
      "card_text": "one or two sentences shown on the bridge card" (cut only; empty = "Scene removed."),
      "card_source": "model:<name>" when the text was written by the summary model}
   ],
@@ -37,7 +38,7 @@ import datetime as _dt
 import os
 from pathlib import Path
 
-from .cutplan import TREATMENTS
+from .cutplan import CHOICES
 from .segments import read_json, write_json
 
 SCHEMA = "cleanfilter-review"
@@ -228,8 +229,8 @@ def validate(doc: dict) -> list[str]:
         ids.add(sid)
         if s.get("action") not in ACTIONS:
             errs.append(f"{sid}: bad action {s.get('action')!r} (allowed: {', '.join(ACTIONS)})")
-        if s.get("treatment") not in (None, "", *TREATMENTS):
-            errs.append(f"{sid}: bad treatment {s.get('treatment')!r} (allowed: {', '.join(TREATMENTS)})")
+        if s.get("treatment") not in (None, "", *CHOICES):
+            errs.append(f"{sid}: bad treatment {s.get('treatment')!r} (allowed: {', '.join(CHOICES)})")
         if s.get("card_text") is not None and not isinstance(s.get("card_text"), str):
             errs.append(f"{sid}: card_text must be text")
         try:

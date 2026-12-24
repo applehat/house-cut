@@ -57,8 +57,8 @@ unless [another folder is set](settings.md#where-reviews-are-kept).
   (the other channels were transcribed) and `at` (the edges it was made for). `mute_all` true / false is the choice made in
   the review, or by the mute check, and wins. `mute_plan` (top level) says which audio track the picks are for and
   whether it has a dialogue channel.
-* `treatment` (cuts only): `bridge`, `plain` or `obscure` (reserved; renders as `bridge` for now). Missing = the
-  *Cut scenes* setting: by default the scene goes black and silent for its length; with `splice`, `bridge` for "sex
+* `treatment` (cuts only): `blank` (black and silent for its length), `bridge`, `plain` or `obscure` (reserved; renders
+  as `bridge` for now). Missing = the *Cut scenes* setting: `blank` by default; with `splice`, `bridge` for "sex
   scene" segments and cuts of 5 s or more, otherwise `plain`. `card_text` is the card's sentence(s); empty = "Scene removed.".
 * `transcript` (optional): Whisper segments, kept for card summaries and to keep cut edges out
   of the middle of a line.
