@@ -194,14 +194,14 @@ class TestTimeLeft(unittest.TestCase):
 # A stand-in for the command: it writes where a render writes, starts a child that ignores the polite signals
 # and would go on for a minute, and that child starts one more.
 FAKE = r"""
-import os, signal, subprocess, sys, tempfile, time
+import os, shlex, signal, subprocess, sys, tempfile, time
 out, pids, how = sys.argv[1:4]
 work = tempfile.mkdtemp(prefix="cleanfilter-", dir=os.path.dirname(out))
 main = os.path.join(work, "main.mkv")
 open(main, "wb").write(b"half")
 open(os.path.join(tempfile.mkdtemp(), "sound.wav"), "wb").write(b"half")
 open(sys.argv[4], "wb").write(b"half")
-print("ffmpeg -hide_banner -i x " + main, flush=True)
+print("ffmpeg -hide_banner -i x " + shlex.quote(main), flush=True)
 for k in range(700): print("frame=%d time=00:00:00.10 bitrate=1" % k, "\nnote %d" % k, flush=True)   # more than the log holds
 child = ("import signal,subprocess,sys,time\n"
          "[signal.signal(s, signal.SIG_IGN) for s in (signal.SIGTERM, signal.SIGINT)]\n"
@@ -239,10 +239,10 @@ class CancelCase(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="cf-jobs-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.film = self.tmp / "Film (2024)" / "Film (2024).mkv"
+        self.film = self.tmp / "Film's [1] (2024)" / "Film's [1] (2024).mkv"
         self.film.parent.mkdir()
         self.film.write_bytes(b"original")
-        self.out = self.film.with_name("Film (2024) {edition-Clean}.mkv")
+        self.out = self.film.with_name("Film's [1] (2024) {edition-Clean}.mkv")
         self.pids = self.tmp / "pids"
         self.q = J.JobQueue()
         self.addCleanup(self.q.stop_running)

@@ -120,15 +120,17 @@ class Leftovers:
             self._partial_downloads()
         if self.out is None:
             return
-        try:
-            render.part_path(self.out).unlink(missing_ok=True)
-        except OSError:
-            pass
+        for _ in range(10):
+            try:
+                render.part_path(self.out).unlink(missing_ok=True)
+                break
+            except OSError:     # Windows, as in _rmtree
+                time.sleep(0.3)
         commands = [x for x in kept if x.startswith("ffmpeg ")]
         for d in self._work_dirs():
             if d in self.before:
                 continue
-            if any(str(d) in c for c in commands):   # named in this job's own command
+            if any(d.name in c for c in commands):   # its random name is in this job's own command
                 self._rmtree(d)
             else:
                 self._rmdir(d)      # made, but nothing written yet; another render's would not be empty for long
