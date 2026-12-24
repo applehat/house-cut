@@ -45,4 +45,11 @@ Films in the clean library are not listed as films to analyze. Two versions of o
 | **Black screen and silence** (default) | "Scene removed" on screen; the film keeps its length. |
 | **Remove the scene** | The film gets shorter, with a fade or a [card](../how-it-works/cuts.md). |
 
+## Rendering a film again
+
+Change a mute or the subtitle style, approve, and render again: the picture is copied from the clean copy you
+already have, so only the sound and subtitles are made. A changed cut, blur or picture choice needs the full time
+again. Tick **Encode the picture again** in the Render dialog to start from the original anyway. If a render
+fails, the clean copy you had stays as it was.
+
 For the details, see [how rendering works](../how-it-works/render.md).

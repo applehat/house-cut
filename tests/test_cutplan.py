@@ -430,6 +430,9 @@ class TestRenderSynthetic(unittest.TestCase):
              "-filter_complex", "[1:a]asplit[x][y];[x]aformat=channel_layouts=stereo[a1];"
                                 "[y]aformat=channel_layouts=5.1(side)[a2]",
              "-map", "0:v", "-map", "[a1]", "-map", "[a2]", "-c:v", "libx264", "-preset", "ultrafast",
+             # tagged: with untagged tracks the render runs Whisper's language detection on clicks, which
+             # took 85 of this class's 90 seconds (the detection has its own tests in test_audio_pick)
+             "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=eng",
              "-pix_fmt", "yuv420p", "-c:a", "ac3", str(cls.video)], check=True)
         (d / "synth.srt").write_text("1\n00:00:02,000 --> 00:00:03,000\nbefore\n\n"
                                      "2\n00:00:21,000 --> 00:00:22,000\nafter\n\n"

@@ -12,6 +12,8 @@ $CF render "$V"                     # finds the film's review file
 $CF render "$V" --bleep             # 1 kHz bleep instead of silence
 $CF render "$V" --force             # skip the approval check
 $CF render "$V" --dry-run           # print the ffmpeg command
+$CF render "$V" --overwrite         # render again; the picture is copied when only mutes or subtitles changed
+$CF render "$V" --overwrite --full-encode   # render again and encode the picture too
 $CF render "$V" --no-snap           # keep cut edges exactly as reviewed
 $CF render "$V" --hard-cuts         # old-style hard splices: no snapping, fades or cards
 $CF summarize "Movie (2010).cleanfilter.json"   # write bridge-card text for long cuts (local model)

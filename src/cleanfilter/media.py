@@ -92,15 +92,20 @@ def detect_language_of(path: str | Path, stream: int, dur: float, log=None) -> t
     """Spoken language of the stream-th audio stream: Whisper's language detection on 30 s samples taken
     through the film. A single sample can mislead (an English song or a scene left in English on a dub),
     so samples at 50% and 25% must agree, each with probability >= 0.9, else up to five more are taken and
-    the language with the largest summed probability wins. Returns (code, share of the summed probability,
-    {code: samples})."""
+    the language with the largest summed probability wins. On a short clip the samples would be (nearly) the
+    same stretch of sound again and again: one that starts within 10 s of an earlier one is left out (a film
+    of 100 s or more has all seven). Returns (code, share of the summed probability, {code: samples})."""
     import tempfile
     from collections import defaultdict
     weight: dict[str, float] = defaultdict(float)
     votes: dict[str, int] = defaultdict(int)
     n = 0
-    for k, frac in enumerate((0.5, 0.25, 0.75, 0.15, 0.85, 0.35, 0.65)):
+    starts: list[float] = []
+    for frac in (0.5, 0.25, 0.75, 0.15, 0.85, 0.35, 0.65):
         start = max(0.0, dur * frac - SAMPLE_SECONDS / 2)
+        if any(abs(start - s) < 9.99 for s in starts):
+            continue
+        starts.append(start)
         with tempfile.TemporaryDirectory(prefix="cleanfilter-lang-") as td:
             wav = Path(td) / "s.wav"
             r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.2f}", "-t", f"{SAMPLE_SECONDS}",
@@ -114,7 +119,7 @@ def detect_language_of(path: str | Path, stream: int, dur: float, log=None) -> t
         n += 1
         weight[lang] += prob
         votes[lang] += 1
-        if k == 1 and len(votes) == 1 and weight[lang] / 2 >= 0.9:
+        if n == 2 and len(votes) == 1 and weight[lang] / 2 >= 0.9:
             break  # two samples, same language, both sure
     if not weight:
         return None, 0.0, {}

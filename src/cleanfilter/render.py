@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import cutplan, encoders, media
+from . import cutplan, encoders, media, reuse
 from . import blur as blur_mod
 from .blur import BlurPlan
 
@@ -244,7 +244,14 @@ def sound_outputs(track: int, label: str | None, src_ref: str, st: dict, sound: 
 
 
 def _mute_expr(mutes: list[dict]) -> str:
-    return "+".join(f"between(t,{s['start']:.3f},{s['end']:.3f})" for s in mutes)
+    """ffmpeg time expression that is true inside any of the spans ("" for none). Written as a balanced tree,
+    ((a+b)+(c+d)): newer ffmpeg builds refuse an expression nested deeper than about 100 levels ("Cannot
+    allocate memory"), and a plain a+b+c+... nests one level per term, so a film with more than about 100
+    mutes could not be rendered. Every place that joins spans into one expression uses this."""
+    terms = [f"between(t,{float(s['start']):.3f},{float(s['end']):.3f})" for s in mutes]
+    while len(terms) > 1:
+        terms = [f"({terms[i]}+{terms[i + 1]})" if i + 1 < len(terms) else terms[i] for i in range(0, len(terms), 2)]
+    return terms[0] if terms else ""
 
 
 # "centre" (default): on surround tracks silence the dialogue channel only, see mute_graph (stereo tracks are
@@ -507,8 +514,13 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
           blur_margin: float = 0.15, mute_mode: str = "all",
           others: dict[int, list[dict]] | None = None, audio_streams: list[int] | None = None,
           audio_langs: dict[int, str | None] | None = None, blanks: list[dict] | None = None,
-          picture: str = "original", sound: str = "original", gpu: dict | None = None) -> tuple[list[str], dict, dict]:
+          picture: str = "original", sound: str = "original", gpu: dict | None = None,
+          picture_from: dict | None = None) -> tuple[list[str], dict, dict]:
     """Build the main ffmpeg command. Returns (cmd, notes, pipe_info).
+
+    picture_from: {"path", "offset"} of a clean copy whose picture is already what this render would encode
+    (reuse.find): its video stream is copied and only the sound is made. When the picture is encoded, notes
+    has "made_with": the video filter statements and encoder arguments, for reuse.picture_key.
 
     cuts: cutplan.Cut list (planned, snapped, quantised) - or plain {"start","end"} dicts, which
     are treated as plain cuts. hard_cuts=True reproduces the old hard splice (no fades/cards)."""
@@ -550,6 +562,12 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
 
     cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-stats", "-y"]
     fc: list[str] = []
+    vfc: list[str] = []   # the statements that make the picture
+
+    def vid(stmt: str) -> None:
+        vfc.append(stmt)
+        if not picture_from:
+            fc.append(stmt)
 
     if blur:
         # input 0: the original (decoded, blurred and encoded by ffmpeg itself, so bit depth,
@@ -557,8 +575,10 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         # greyscale mask per frame from blur.mask_frame (every frame of the original timeline)
         w, h = int(vs["width"]), int(vs["height"])
         mw, mh = blur_mod.mask_size(w, h)
-        cmd += encoders.input_args(enc)
-        cmd += ["-i", str(video), "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{mw}x{mh}", "-r", fps, "-i", "-"]
+        cmd += encoders.input_args(enc) if not picture_from else []
+        cmd += ["-i", str(video)]
+        if not picture_from:
+            cmd += ["-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{mw}x{mh}", "-r", fps, "-i", "-"]
         ain = "0"
         start = float(vs.get("start_time") or 0.0)
         pix = vs.get("pix_fmt") or "yuv420p"
@@ -567,18 +587,19 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         gray = {8: "gray", 10: "gray10le", 12: "gray12le"}[depth]
         segs = (blur_plan.segs if blur_plan is not None else [])
         chain = ",".join(blur_mod.segment_filter(sg, w, h, blur_method, blur_strength, blur_margin) for sg in segs) or "null"
-        en = "+".join(f"between(t,{float(sg['start']):.3f},{float(sg['end']):.3f})" for sg in segs) or "0"
-        fc.append("[0:v:0]split[vbase][vbl0]")
-        fc.append(f"[vbl0]{chain},format={afmt}[vbl1]")
-        fc.append(f"[1:v]setpts=PTS+{start:.6f}/TB,scale={w}:{h}:flags=bilinear,format={gray}[vmask]")
-        fc.append("[vbl1][vmask]alphamerge[vbla]")
-        fc.append(f"[vbase][vbla]overlay=format={ofmt}:eof_action=pass:enable='{en}'[vblur]")
+        en = _mute_expr(segs) or "0"
+        vid("[0:v:0]split[vbase][vbl0]")
+        vid(f"[vbl0]{chain},format={afmt}[vbl1]")
+        vid(f"[1:v]setpts=PTS+{start:.6f}/TB,scale={w}:{h}:flags=bilinear,format={gray}[vmask]")
+        vid("[vbl1][vmask]alphamerge[vbla]")
+        vid(f"[vbase][vbla]overlay=format={ofmt}:eof_action=pass:enable='{en}'[vblur]")
         vin = "vblur"
         pipe = {"width": w, "height": h, "fps": fps, "mask_w": mw, "mask_h": mh, "start": start, "dur": dur}
         notes["video"] = f"re-encode (region blur{', cuts' if cuts else ''}) with {enc['encoder']}"
     else:
-        cmd += encoders.input_args(enc) if reencode_video else []
-        cmd += gpu_pic[0] if gpu_pic else []
+        if not picture_from:
+            cmd += encoders.input_args(enc) if reencode_video else []
+            cmd += gpu_pic[0] if gpu_pic else []
         cmd += ["-i", str(video)]
         vin, ain = "0:v:0", "0"
         why = [x for x in ("frame-accurate cuts" if cuts else "", "blanked scenes" if blanks else "",
@@ -587,8 +608,11 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
 
     sine_idx = None
     if bleep and mute_needed:
-        sine_idx = 2 if blur else 1
+        sine_idx = 2 if blur and not picture_from else 1
         cmd += ["-f", "lavfi", "-i", f"sine=frequency={bleep_freq}:sample_rate=48000"]
+    if picture_from:
+        old_idx = 1 if sine_idx is None else sine_idx + 1
+        cmd += ["-itsoffset", f"{picture_from['offset']:.6f}", "-i", str(picture_from["path"])]
 
     a_out: list[str] = []
     if cuts:
@@ -608,7 +632,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         # ---- video: trim each kept piece (frame-grid midpoints so each piece has exactly
         # round((b - a) * fps) frames), fade, and generate the cards
         if n > 1:
-            fc.append(f"[{vin}]split={n}" + "".join(f"[vs{i}]" for i in range(n)))
+            vid(f"[{vin}]split={n}" + "".join(f"[vs{i}]" for i in range(n)))
         vlabels: list[str] = []
         pi = ci = 0
         for it in items:
@@ -630,19 +654,19 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
                     chain += f",fade=t=in:st=0:d={it.fade_in:.3f}"
                 if it.fade_out:
                     chain += f",fade=t=out:st={it.length - it.fade_out:.3f}:d={it.fade_out:.3f}"
-                fc.append(chain + f"[v{pi}]")
+                vid(chain + f"[v{pi}]")
                 vlabels.append(f"[v{pi}]")
                 pi += 1
             else:
-                fc.append(card_filter(it.cut, vs, fps, card_dir or Path(tempfile.gettempdir()), ci) + f"[c{ci}]")
+                vid(card_filter(it.cut, vs, fps, card_dir or Path(tempfile.gettempdir()), ci) + f"[c{ci}]")
                 vlabels.append(f"[c{ci}]")
                 ci += 1
         if len(vlabels) > 1:
             # fps: the joined stream carries no frame rate, and an encoder without one starves the
             # picture (a 4K film came out at 1.3 Mbit/s)
-            fc.append("".join(vlabels) + f"concat=n={len(vlabels)}:v=1:a=0,fps={fps}[vout]")
+            vid("".join(vlabels) + f"concat=n={len(vlabels)}:v=1:a=0,fps={fps}[vout]")
         else:
-            fc.append(f"{vlabels[0]}null[vout]")
+            vid(f"{vlabels[0]}null[vout]")
         # ---- audio, per stream: trim (reaching XFADE/2 into the cut at plain joins), mutes on
         # the original timeline, fades; then join: crossfade at plain joins, silence for cards
         for ai in range(na):
@@ -728,7 +752,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         notes["video"] += " (decode, scale and tone-map on the GPU)"
     if blanks:
         bl = cutplan.map_ranges(blanks, cuts) if cuts else blanks
-        en = "+".join(f"between(t,{float(b['start']):.3f},{float(b['end']):.3f})" for b in bl)
+        en = _mute_expr(bl)
         if en:
             post.append(f"drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='{en}'")
             font = card_font()
@@ -743,11 +767,19 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         post += ([] if gpu_pic else pic["filters"]) + list(enc["pre_filters"])
     if post:
         src = "[vout]" if cuts else f"[{vin}]"
-        fc.append(src + ",".join(post) + "[vfin]")
+        vid(src + ",".join(post) + "[vfin]")
         vmap = "[vfin]"
     else:
         vmap = "[vout]" if cuts else (f"[{vin}]" if blur else vin)
     notes["picture"] = picture
+    if reencode_video:
+        cards = _esc_path(card_dir or Path(tempfile.gettempdir()))[:-1]   # a new temporary folder each time
+        notes["made_with"] = {"filters": [x.replace(cards, "'CARDS") for x in vfc] + (gpu_pic[0] if gpu_pic else []),
+                              "encoder": [enc["encoder"], *_with_quality(enc["args"], pic["quality"]), *pic["tags"]],
+                              "fps": fps}
+    if picture_from:
+        notes["video"] = "copied from the existing clean copy (nothing in the picture changed)"
+        vmap = f"{old_idx}:v:0"
 
     # ---- sound profile: downmix after the mutes, one or two output tracks per kept track
     aouts: list[dict] | None = None
@@ -785,7 +817,9 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         cmd += [f"-disposition:a:{j}", "default" if j == 0 else "0"]
         if aouts is not None and aouts[j].get("title"):
             cmd += [f"-metadata:s:a:{j}", f"title={aouts[j]['title']}"]
-    if reencode_video:
+    if picture_from:
+        cmd += ["-c:v", "copy", "-map_chapters", "-1" if cuts else ain]
+    elif reencode_video:
         cmd += ["-c:v", enc["encoder"], *_with_quality(enc["args"], pic["quality"]), *pic["tags"]]
         cmd += ["-map_chapters", "-1" if cuts else ain]
     else:
@@ -831,7 +865,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
            subtitle_style: str | None = None, substitutions: str | None = None,
            mute_mode: str | None = None, centre_threshold_db: float = -12.0,
            keep_other_audio: bool = False, picture: str = "original", sound: str = "original",
-           cuts_default: str = "splice", gpu_convert: bool = True, log=sys.stderr) -> dict:
+           cuts_default: str = "splice", gpu_convert: bool = True, full_encode: bool = False,
+           log=sys.stderr) -> dict:
     """Render the clean edition. hard_cuts=True: old-style splices (no snapping, fades or cards).
     snap=False: keep cut edges exactly where the review put them (fades and cards still apply).
 
@@ -839,7 +874,11 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
     is silent over it, so nothing is spliced. cuts_default: what a cut without a treatment gets, "blank"
     (the app's default) or "splice" (fade to a card or a gentle cut, as cutplan decides).
     picture: "original" (copy when nothing touches the picture), "1080p-sdr", "4k-sdr", "4k-hdr".
-    sound: "original", "5.1", "stereo" or "both"; the downmix is made after the mutes."""
+    sound: "original", "5.1", "stereo" or "both"; the downmix is made after the mutes.
+
+    When the output exists already and nothing its picture was made from has changed (see reuse.py), the
+    picture is copied from it and only sound and subtitles are made; full_encode=True always encodes. The old
+    copy is replaced at the very end, by a finished file."""
     if picture not in PICTURES:
         raise SystemExit(f"Unknown picture profile {picture!r}; choose from {', '.join(PICTURES)}")
     if sound not in SOUNDS:
@@ -894,6 +933,7 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
     if out.exists() and not force and not dry_run:
         raise SystemExit(f"Output exists: {out} (use --force to overwrite)")
 
+    source_id = reuse.identity(video)
     info = media.probe(video)
     analysed_lang = ((doc or {}).get("analysis") or {}).get("language") or "en"
     audio_plan = media.plan_audio_tracks(video, analysed_lang, keep_other_audio, log) \
@@ -940,6 +980,8 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         plan_info["cuts"] = [c.as_dict() for c in cuts]
         plan_info["mode"] = "hard" if hard_cuts else "gentle"
 
+    if not dry_run:   # first: the temporary folder must be on the output's disk for the final replace
+        out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="cleanfilter-", dir=str(out.parent) if out.parent.exists() else None) as td, \
             tempfile.TemporaryDirectory(prefix="cleanfilter-cards-") as card_td:
         tdp = Path(td)
@@ -957,17 +999,18 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         others, centre_notes = plan_others(video, info, mutes, mute_mode, forced_all, centre_threshold_db,
                                            dry_run, log, only=audio_plan["keep"], auto=auto,
                                            auto_stream=audio_plan["keep"][0] if audio_plan["keep"] else None)
-        def make(gpu):
+        def make(gpu, picture_from=None):
             return build(video, tmp_video, mutes, cuts, bool(blurs), enc=enc, bleep=bleep,
                          container=ext, card_dir=Path(card_td), hard_cuts=hard_cuts,
                          blur_plan=plan, blur_method=blur_method, blur_strength=blur_strength,
                          blur_margin=blur_margin, mute_mode=mute_mode, others=others,
                          audio_streams=audio_plan["keep"],
                          audio_langs={t["index"]: t["language"] for t in audio_plan["tracks"]},
-                         blanks=blanks, picture=picture, sound=sound, gpu=gpu)
+                         blanks=blanks, picture=picture, sound=sound, gpu=gpu, picture_from=picture_from)
 
         gpu = encoders.gpu_convert(enc) if (gpu_convert and enc["encoder"] != "copy") else None
         cmd, notes, pipe = make(gpu)
+        made = notes.pop("made_with", None)
         on_gpu = "on the GPU" in str(notes.get("video"))
         notes["audio_tracks"] = {"kept": audio_plan["keep"], "dropped": audio_plan["dropped"],
                                  "languages": {str(t["index"]): t["language"] for t in audio_plan["tracks"]}}
@@ -977,10 +1020,36 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
         pretty = "ffmpeg " + " ".join(shlex.quote(c) for c in cmd[1:])
         if dry_run:
             return {"command": pretty, "notes": notes, "output": str(out), "encoder": enc["encoder"]}
-        out.parent.mkdir(parents=True, exist_ok=True)
         t0 = time.time()
-        print(pretty, file=log)
-        if blurs:
+        # ---- the picture: from the existing clean copy when nothing it was made from has changed
+        key = None
+        reused = False
+        if made and ext == ".mkv":
+            key = reuse.picture_key(source_id, picture, made["encoder"], made["fps"], cuts, blanks,
+                                    {"segments": plan.segs, "boxes": blur_boxes, "margin": blur_margin} if plan else None,
+                                    made["filters"])
+            if out.exists():
+                old, why = (None, "asked for") if full_encode else reuse.find(out, key)
+                if old:
+                    print("[picture] nothing in the picture changed: copying it from the existing clean copy, only "
+                          "sound and subtitles are made", file=log, flush=True)
+                    rcmd, rnotes, _ = make(None, old)
+                    print("ffmpeg " + " ".join(shlex.quote(c) for c in rcmd[1:]), file=log, flush=True)
+                    rc = subprocess.run(rcmd).returncode
+                    why = f"ffmpeg failed with code {rc}" if rc else reuse.check(tmp_video, old["video"])
+                    reused = not why
+                    if reused:
+                        rnotes.pop("made_with", None)
+                        notes.update(rnotes)
+                        pretty = "ffmpeg " + " ".join(shlex.quote(c) for c in rcmd[1:])
+                if not reused:
+                    print(f"[picture] encoding the picture again: {why}", file=log, flush=True)
+                    notes["picture_encoded_because"] = why
+        if not reused:
+            print(pretty, file=log)
+        if reused:
+            pass
+        elif blurs:
             proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
             frames = _mask_pipe(proc, plan, pipe)
             rc = proc.wait()
@@ -1004,6 +1073,12 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
             if rc != 0:
                 raise SystemExit(f"ffmpeg failed with code {rc}")
         t_main = time.time() - t0
+        made_video = None
+        if key:
+            try:
+                made_video = old["video"] if reused else reuse.video_facts(tmp_video)
+            except Exception as e:  # noqa: BLE001 - only the next render's shortcut depends on it
+                print(f"[picture] cannot read back the new picture ({e}); the next render encodes it again", file=log)
 
         # ---- subtitles
         sub_report = []
@@ -1041,27 +1116,6 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                 sub_files.append((p, src))
                 sub_report.append({"origin": src["origin"], "language": src.get("language"), **src["stats"]})
 
-        # ---- sidecars: only when asked, or when the container cannot carry the tracks (embedded is
-        # the default: one MKV holds audio, the full clean track and the forced track)
-        sidecar_paths = []
-        if sidecar is None:
-            sidecar = ext != ".mkv"
-        if subtitles and sidecar and sub_files:
-            base = out.with_suffix("")
-            used: set[str] = set()
-            for i, (p, src) in enumerate(sub_files):
-                lang = subs_mod.lang2(src.get("language"))
-                tag = ".forced" if src.get("forced") else ""
-                if not lang or lang == "und":
-                    sp = base.parent / f"{base.name}{tag}.srt"
-                else:
-                    sp = base.parent / f"{base.name}.{lang}{tag}.srt"
-                if str(sp) in used:  # two tracks with the same language
-                    sp = base.parent / f"{base.name}.{lang or 'und'}{i + 1}{tag}.srt"
-                used.add(str(sp))
-                sp.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
-                sidecar_paths.append(str(sp))
-
         # ---- mux subtitles into the container, with language, title and default/forced flags:
         # the full clean track is not default (subtitles stay off unless chosen); the generated
         # forced track is forced + default so players show it when subtitles are off (Plex: "Shown
@@ -1095,15 +1149,45 @@ def render(video: str | Path, edl: str | Path, out: str | Path | None = None, ed
                 mcmd += [f"-metadata:s:s:{i}", f"title={title}"]
                 disp = "forced+default" if src.get("generated") else ("forced" if src.get("forced") else "0")
                 mcmd += [f"-disposition:s:{i}", disp]
-            mcmd.append(str(out))
+            done = tdp / f"done{ext}"
+            mcmd.append(str(done))
             subprocess.run(mcmd, check=True)
         else:
-            tmp_video.replace(out)
+            done = tmp_video
+        # only now is the old copy touched: a render that failed above leaves it as it was
+        try:
+            done.replace(out)
+        except PermissionError:
+            raise SystemExit(f"Cannot replace {out}: it is open in another program (a player?) or read-only. "
+                             "The old copy was left as it was; close it and render again.")
+        if key and made_video:
+            reuse.record(out, key, made_video, log)
+
+        # ---- sidecars: only when asked, or when the container cannot carry the tracks (embedded is
+        # the default: one MKV holds audio, the full clean track and the forced track)
+        sidecar_paths = []
+        if sidecar is None:
+            sidecar = ext != ".mkv"
+        if subtitles and sidecar and sub_files:
+            base = out.with_suffix("")
+            used: set[str] = set()
+            for i, (p, src) in enumerate(sub_files):
+                lang = subs_mod.lang2(src.get("language"))
+                tag = ".forced" if src.get("forced") else ""
+                if not lang or lang == "und":
+                    sp = base.parent / f"{base.name}{tag}.srt"
+                else:
+                    sp = base.parent / f"{base.name}.{lang}{tag}.srt"
+                if str(sp) in used:  # two tracks with the same language
+                    sp = base.parent / f"{base.name}.{lang or 'und'}{i + 1}{tag}.srt"
+                used.add(str(sp))
+                sp.write_text(p.read_text(encoding="utf-8"), encoding="utf-8")
+                sidecar_paths.append(str(sp))
         el = time.time() - t0
 
     return {"review_status": review_status, "output": str(out), "mutes": len(mutes), "skips": len(skips), "blurs": len(blurs),
             "blanks": len(blanks), "picture": picture, "sound": sound,
-            "encoder": enc["encoder"], "elapsed_s": round(el, 2), "main_pass_s": round(t_main, 2),
+            "picture_reused": reused, "encoder": "copy" if reused else enc["encoder"], "elapsed_s": round(el, 2), "main_pass_s": round(t_main, 2),
             "notes": notes, "command": pretty, "subtitles": sub_report, "cuts": plan_info.get("cuts", []),
             "subtitles_skipped": skipped_subs, "sidecars": sidecar_paths,
             "output_duration": round(media.duration(out), 3)}
