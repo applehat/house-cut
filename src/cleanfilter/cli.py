@@ -510,7 +510,7 @@ def cmd_narrow(a) -> int:
 
 
 def cmd_render(a) -> int:
-    from . import render as render_mod
+    from . import loudness as loud_mod, render as render_mod
     from .render import render
     video = Path(a.video)
     edl = a.edl
@@ -532,6 +532,7 @@ def cmd_render(a) -> int:
                  hard_cuts=a.hard_cuts, snap=not a.no_snap, mute_mode=a.mute_mode,
                  centre_threshold_db=a.centre_threshold, keep_other_audio=a.keep_other_audio,
                  picture=a.picture or render_mod.default_picture(), sound=a.sound or render_mod.default_sound(),
+                 loudness=a.loudness or loud_mod.default_loudness(),
                  cuts_default=a.cuts or (os.environ.get("CLEANFILTER_CUTS") or "blank").strip().lower())
     if a.dry_run:
         print(res["command"])
@@ -539,7 +540,7 @@ def cmd_render(a) -> int:
         return 0
     print(f"[render] -> {res['output']}  ({res['elapsed_s']}s, video: {res['notes'].get('video')}, "
           f"mutes={res['mutes']} cuts={res['skips']} blanked={res.get('blanks', 0)} blurs={res['blurs']}, "
-          f"picture: {res.get('picture')}, sound: {res.get('sound')})", file=sys.stderr)
+          f"picture: {res.get('picture')}, sound: {res.get('sound')}, loudness: {res.get('loudness')})", file=sys.stderr)
     for s in res["subtitles"]:
         print(f"  subs {s['origin']}: {s.get('input_cues', 0)} cues, dropped {s.get('dropped_in_cut', 0)}, "
               f"clipped {s.get('clipped', 0)}, cleaned {s.get('masked_words', 0)} words ({s.get('style', '-')}), "
@@ -553,6 +554,25 @@ def cmd_render(a) -> int:
         _run_verify(video, str(edl), a, False)   # after the output exists; never changes the exit code
     if a.report:
         write_json(a.report, res)
+    return 0
+
+
+def cmd_loudness_samples(a) -> int:
+    from . import loudness
+    video = Path(a.video)
+    if not video.is_file():
+        raise SystemExit(f"No such file: {video}")
+    rp = Path(a.review) if a.review else saved_review(video, a)
+    if a.review and not rp.exists():
+        raise SystemExit(f"No review file at {rp}")
+    # never next to the film unless asked: the library would show the excerpts as films
+    folder = Path(a.out_dir) if a.out_dir else config_dir() / "loudness-samples"
+    res = loudness.samples(video, folder, None if a.at is None else loudness.parse_time(a.at), a.seconds, a.sound,
+                           rp if rp.exists() else None)
+    for r in res:
+        print(f"{loudness.LABELS[r['setting']]:15s} {r['I']:6.1f} LUFS  range {r['LRA']:4.1f} LU  peak {r['peak']:5.1f} dBTP  "
+              f"{Path(r['path']).name}")
+    print(f"In {folder}; the file 'all settings' has each one as a sound track, to switch while it plays")
     return 0
 
 
@@ -880,6 +900,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sound of the clean edition, made after the mutes: both (default: a stereo track with the "
                         "dialogue at full level, played by default, plus a 5.1 track), stereo, 5.1, or original "
                         "(every kept track in its own layout). $CLEANFILTER_SOUND sets the default")
+    q.add_argument("--loudness", choices=["off", "clearer", "night"], default=None,
+                   help="make the sound comfortable on a TV at normal volume, after the mutes: off (default), clearer "
+                        "(speech up, loud scenes gently down) or night (stronger). The sound is then always encoded "
+                        "again, also with --sound original. $CLEANFILTER_LOUDNESS sets the default")
     q.add_argument("--cuts", choices=["blank", "splice"], default=None,
                    help="what a cut without its own setting does: blank (default; black screen and silence, the "
                         "film keeps its length) or splice (the scene is removed, with a fade or a card). "
@@ -896,6 +920,16 @@ def build_parser() -> argparse.ArgumentParser:
                    help="--mute-mode centre: tag a mute \"loud music here\" where the other channels are above "
                         "this many dB relative to the centre channel (default -12); a tag only")
     q.set_defaults(func=cmd_render)
+
+    q = sp.add_parser("loudness-samples", help="write the same excerpt of a film in every loudness setting, to pick one by ear")
+    q.add_argument("video")
+    q.add_argument("--at", help="where the excerpt starts, 1:02:03 or seconds (default: 40%% into the film)")
+    q.add_argument("--seconds", type=float, default=60.0)
+    q.add_argument("--sound", choices=["stereo", "5.1", "both", "original"], default="stereo", help="as for render (default: stereo)")
+    q.add_argument("--out-dir", help="folder for the files (default: loudness-samples in the config folder)")
+    q.add_argument("--review", help="review JSON whose mutes are applied (default: the video's review file, if there is one)")
+    q.add_argument("--review-dir")
+    q.set_defaults(func=cmd_loudness_samples)
 
     q = sp.add_parser("verify", help="listen to a review's clean audio and report listed words still recognisable")
     q.add_argument("video")

@@ -17,6 +17,8 @@
   cinema mix has quiet speech, the usual downmix turns it down further, and on a TV or sound bar it gets
   lost. A stereo source stays as it is. With a profile other than `original` the clean edition has one
   language track set, not the duplicates in other formats.
+* **Loudness** (`--loudness`, default `$CLEANFILTER_LOUDNESS` or `off`): `clearer` and `night` make the sound
+  comfortable on a TV at normal volume, see [below](#loudness).
 * **Cut scenes** (`--cuts`, default `$CLEANFILTER_CUTS` or `blank`): a cut without its own setting goes
   **black and silent for its length** ("Scene removed" on screen), so nothing is spliced and the film keeps
   its length; `splice` removes the scene instead (gentle cut or bridge card, below). Each cut can choose
@@ -55,3 +57,49 @@
 * Output: `<name> {edition-Clean}.mkv` next to the original (or in `--out-dir`), or `Title (Year)/Title (Year).mkv` in the
   [clean library](../guide/render.md#where-clean-copies-go).
   An existing `{edition-...}` tag in the source name is replaced.
+
+## Loudness
+
+`clearer` and `night` (`src/cleanfilter/loudness.py`) run after the mutes and before the encoder, in the same pass as
+the rest of the sound.
+
+* On a surround track the dialogue channel and the other channels are levelled separately: slow compressors with a
+  fixed make-up gain, 20 ms attack and 600 to 800 ms release. Quiet speech gets up to 12 dB (`clearer`) or 14 dB (`night`), the
+  quiet parts of the other channels 3 or 5 dB, and loud parts are turned down. An explosion does not push the speech down
+  and the music does not swell between lines. Stereo, mono and layouts without a dialogue channel are levelled as a whole, so there
+  speech cannot be raised on its own.
+* The stereo mix already has the dialogue in both sides at full level. The 5.1 track gets the 3 dB that takes
+  to match; the stereo mix gets no extra boost.
+* The levels aim at broadcast TV: ordinary speech near -24 LUFS and the whole film near -23 (EBU R128 asks for -23, the
+  American ATSC A/85 for -24), so a film needs the same volume as a programme.
+* A limiter keeps the samples below -3 dBFS, which leaves room for peaks between samples and for the encoder.
+* **Muted words stay muted.** Every step multiplies the samples by a gain, so silence stays silence however far the
+  gain has come up. The limiter's 5 ms look-ahead is taken off again, so nothing moves against the picture. During a mute of
+  the dialogue channel only, the levels of the other channels do not depend on it. What those channels carry does play
+  up to 3 dB (`clearer`) or 5 dB (`night`) louder than without the setting, less than speech gains.
+* `--sound original` normally copies a track nothing has to change; with a loudness setting every kept track is
+  encoded again in its own layout, and the job log says so.
+* A change of only this setting copies the picture from the existing clean copy.
+* *Check mutes* and `--verify` build the sound from the review without this setting, at the original levels. The muted
+  parts are the same, but a faint word left in the other channels is quieter there than in the clean copy.
+
+Measured on synthetic mixes (`scripts/experiments/loudness_eval.py`: computer speech, noise as music, explosions and
+gunshots; no real film). I is the integrated loudness in LUFS, LRA the loudness range in LU, the peak is the true peak in
+dBTP before encoding:
+
+| Mix, track | Setting | I | LRA | Peak | Whisper | Speech | Action |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Film, stereo mix | off | -20.5 | 21.1 | -0.1 | -36.9 | -28.7 | -17.2 |
+| | clearer | -22.6 | 12.3 | -3.0 | -28.3 | -24.1 | -18.8 |
+| | night | -23.8 | 9.6 | -3.0 | -27.3 | -24.4 | -20.8 |
+| Film, 5.1 | off | -19.9 | 22.9 | 0.2 | -41.3 | -33.8 | -17.2 |
+| | clearer | -22.1 | 12.5 | -3.3 | -28.2 | -24.1 | -18.3 |
+| | night | -23.4 | 9.7 | -2.9 | -27.3 | -24.5 | -20.4 |
+| Film, stereo source | off | -20.8 | 22.4 | 0.1 | -41.6 | -31.8 | -18.0 |
+| | clearer | -21.7 | 12.7 | -2.0 | -30.9 | -27.2 | -18.3 |
+| | night | -22.7 | 10.2 | -2.0 | -29.4 | -26.9 | -20.0 |
+
+There is no measuring run first, so a film far from the usual level is not brought exactly to -23: the stereo mix of a
+film that is nearly all talk came out at -24.6 and one that is nearly all action at -20.1 (`clearer`), and a mix 4 dB
+louder or quieter ends about 2 dB louder or quieter. Measuring first would hit -23 every time at the price of decoding the
+sound twice (about 3 minutes for a 2-hour remux), and it would turn the speech of an action film down.

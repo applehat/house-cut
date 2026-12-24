@@ -22,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import __version__, autoanalyze, devices, encoders, llm, media, muteplan, outsettings, plex, plexauth, ratings as ratings_mod, review, subclean, subclock, verify as verify_mod
 from .cli import VIDEO_EXTS, config_dir, whisper_status, wordlist_path
 from .jobs import JobQueue
+from . import loudness as loud_mod
 from . import render as render_mod
 from . import subtitles as subs_mod
 from .render import edition_output_path
@@ -402,6 +403,7 @@ class RenderRequest(BaseModel):
     keep_other_audio: bool = False  # keep soundtrack tracks in other languages (default: main track + aligned same-language tracks)
     picture: str | None = None  # original | 1080p-sdr | 4k-sdr | 4k-hdr (None = the server default)
     sound: str | None = None  # original | 5.1 | stereo | both (None = the server default)
+    loudness: str | None = None  # off | clearer | night (None = the server default)
     cuts: str | None = None  # blank | splice: what a cut without its own setting does
     full_encode: bool = False  # encode the picture again even when only mutes or subtitles changed
     overwrite: bool = True
@@ -508,6 +510,7 @@ class OutputRequest(BaseModel):
     clean_library: str | None = None
     picture: str | None = None
     sound: str | None = None
+    loudness: str | None = None
     cuts: str | None = None
 
 
@@ -528,6 +531,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
     def _render_defaults() -> dict[str, str]:
         return {"picture": out_saved.get("picture") or render_mod.default_picture(),
                 "sound": out_saved.get("sound") or render_mod.default_sound(),
+                "loudness": out_saved.get("loudness") or loud_mod.default_loudness(),
                 "cuts": out_saved.get("cuts") or (os.environ.get("CLEANFILTER_CUTS") or "blank").strip().lower()}
 
     _apply_output()
@@ -1320,6 +1324,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             cmd.append("--keep-other-audio")
         for flag, val, ok in (("--picture", body.picture or out_saved.get("picture"), render_mod.PICTURES),
                               ("--sound", body.sound or out_saved.get("sound"), render_mod.SOUNDS),
+                              ("--loudness", body.loudness or out_saved.get("loudness"), loud_mod.LOUDNESS),
                               ("--cuts", body.cuts or out_saved.get("cuts"), ("blank", "splice"))):
             if val:
                 if val not in ok:
