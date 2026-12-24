@@ -14,7 +14,8 @@ from cleanfilter import outsettings
 from cleanfilter.jobs import JobQueue
 from cleanfilter.web import WebSettings, create_app
 
-ENV = ("CLEANFILTER_OUTPUT_MODE", "CLEANFILTER_CLEAN_LIBRARY", "CLEANFILTER_PICTURE", "CLEANFILTER_SOUND", "CLEANFILTER_CUTS")
+ENV = ("CLEANFILTER_OUTPUT_MODE", "CLEANFILTER_CLEAN_LIBRARY", "CLEANFILTER_PICTURE", "CLEANFILTER_SOUND", "CLEANFILTER_LOUDNESS",
+       "CLEANFILTER_CUTS")
 
 
 class TestOutputSettings(unittest.TestCase):
@@ -82,6 +83,20 @@ class TestOutputSettings(unittest.TestCase):
         cmd = self.render_cmd(output_mode="same-folder", sound="5.1")
         self.assertNotIn("--output", cmd)
         self.assertEqual(cmd[cmd.index("--sound") + 1], "5.1")
+
+    def test_loudness_is_saved_like_the_sound(self) -> None:
+        self.assertEqual(self.client.get("/api/output").json()["loudness"], "off")
+        self.assertNotIn("--loudness", self.render_cmd())
+        with mock.patch.dict(os.environ, {"CLEANFILTER_LOUDNESS": "night"}):
+            self.assertEqual(self.client.get("/api/info").json()["loudness_default"], "night")
+            self.assertEqual(self.put(loudness="clearer").status_code, 200)
+            self.start()
+            self.assertEqual(self.client.get("/api/info").json()["loudness_default"], "clearer")   # the saved one wins
+        cmd = self.render_cmd()
+        self.assertEqual(cmd[cmd.index("--loudness") + 1], "clearer")
+        cmd = self.render_cmd(loudness="off")
+        self.assertEqual(cmd[cmd.index("--loudness") + 1], "off")
+        self.assertEqual(self.put(loudness="max").status_code, 400)
 
     def test_refuses_folders_that_would_hide_the_films(self) -> None:
         for bad in (self.lib, self.lib.parent, self.lib / "Alpha (2026)"):

@@ -12,11 +12,13 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from .loudness import LOUDNESS
 from .render import PICTURES, SOUNDS
 
 FILE = "output.json"
 MODES = ("same-folder", "separate-dir", "clean-library")
-CHOICES = {"output_mode": MODES, "picture": PICTURES, "sound": SOUNDS, "cuts": ("blank", "splice")}
+CHOICES = {"output_mode": MODES, "picture": PICTURES, "sound": SOUNDS, "loudness": LOUDNESS,
+           "cuts": ("blank", "splice")}
 KEYS = (*CHOICES, "clean_library")
 # folders of a Linux system (or container) that never hold media
 _SYSTEM = {"bin", "boot", "dev", "etc", "lib", "lib32", "lib64", "libx32", "opt", "proc", "root", "run", "sbin",

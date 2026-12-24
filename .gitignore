@@ -32,6 +32,7 @@ NOTES.md
 # audio-language cache written by the dev server / tests when no CLEANFILTER_CONFIG is set
 config/audio-languages.json
 config/clean-copies.json
+config/loudness-samples/
 
 # Connections and keys saved by the app when it runs from this folder
 config/llm.json*

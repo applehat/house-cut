@@ -455,6 +455,13 @@
           <option value="5.1">5.1 only</option>
           <option value="original">Original layout, every kept track</option>
         </select></div>
+        <div class="field"><label for="osLoudness">Loudness (made after the mutes)</label>
+        <select id="osLoudness">
+          <option value="off">Off (as mixed for the cinema)</option>
+          <option value="clearer">Clearer speech (speech up, loud scenes gently down)</option>
+          <option value="night">Night (stronger: loud scenes well down)</option>
+        </select>
+        <div class="subtext" style="word-break:normal;">Clearer and Night play at about the volume of TV programmes. They always encode the sound again, also with the original layout.</div></div>
         <div class="field"><label for="osCuts">Cut scenes</label>
         <select id="osCuts">
           <option value="blank">Black screen and silence (film keeps its length)</option>
@@ -672,6 +679,15 @@
         </select>
       </div>
       <div class="field">
+        <label for="rnLoudness">Loudness (made after the mutes)</label>
+        <select id="rnLoudness">
+          <option value="off">Off (as mixed for the cinema)</option>
+          <option value="clearer">Clearer speech (speech up, loud scenes gently down)</option>
+          <option value="night">Night (stronger: loud scenes well down)</option>
+        </select>
+        <div class="subtext" style="word-break:normal;">Clearer and Night play at about the volume of TV programmes. They always encode the sound again, also with the original layout.</div>
+      </div>
+      <div class="field">
         <label for="rnCuts">Cut scenes</label>
         <select id="rnCuts">
           <option value="blank">Black screen and silence (film keeps its length)</option>
@@ -702,7 +718,7 @@
     <label class="check-row"><input type="checkbox" id="rnVerify" checked> Check the muted audio afterwards (a few minutes; never blocks the output)</label>
     <label class="check-row"><input type="checkbox" id="rnVerifyFix" checked> Repair mutes first: widen mutes that leak a word, add mutes for words nobody listed</label>
     <label class="check-row"><input type="checkbox" id="rnOverwrite" checked> Overwrite existing Clean edition if present</label>
-    <label class="check-row"><input type="checkbox" id="rnFull"> Encode the picture again (slower; otherwise it is copied from the existing clean copy when only mutes or subtitles changed)</label>
+    <label class="check-row"><input type="checkbox" id="rnFull"> Encode the picture again (slower; otherwise it is copied from the existing clean copy when only mutes, subtitles or sound changed)</label>
     <label class="check-row" id="rnPlexRow"><input type="checkbox" id="rnPlex" checked> Trigger Plex library scan after render</label>
     <div class="subtext" style="margin-top:8px;">Original files are never modified or deleted.</div>
     <div class="modal-footer">
@@ -915,7 +931,7 @@ function outFill(o) {
   outEl("osSeparate").hidden = o.output_mode !== "separate-dir";
   outEl("osMode").value = o.output_mode;
   outEl("osFolder").value = o.clean_library || "";
-  outEl("osPicture").value = o.picture; outEl("osSound").value = o.sound; outEl("osCuts").value = o.cuts;
+  outEl("osPicture").value = o.picture; outEl("osSound").value = o.sound; outEl("osLoudness").value = o.loudness; outEl("osCuts").value = o.cuts;
   outShow();
 }
 async function loadOutput() {
@@ -968,7 +984,7 @@ async function outSave() {
   try {
     outFill(await api("/api/output", { method: "PUT", body: JSON.stringify({
       output_mode: mode, clean_library: mode === "clean-library" ? outEl("osFolder").value.trim() : null,
-      picture: outEl("osPicture").value, sound: outEl("osSound").value, cuts: outEl("osCuts").value }) }));
+      picture: outEl("osPicture").value, sound: outEl("osSound").value, loudness: outEl("osLoudness").value, cuts: outEl("osCuts").value }) }));
     outClosePicker();
     outSay(true, "Saved. The next render uses these settings.");
     loadInfo();
@@ -998,6 +1014,7 @@ function openRenderModal(videoId) {
     document.getElementById("rnPlexRow").style.display = sysInfo.plex_configured ? "flex" : "none";
     document.getElementById("rnPicture").value = sysInfo.picture_default || "1080p-sdr";
     document.getElementById("rnSound").value = sysInfo.sound_default || "both";
+    document.getElementById("rnLoudness").value = sysInfo.loudness_default || "off";
     document.getElementById("rnCuts").value = sysInfo.cuts_default || "blank";
   }
   document.getElementById("rnFull").checked = false;
@@ -1047,6 +1064,7 @@ async function submitRender() {
     output_mode: document.getElementById("rnOutputMode").value,
     picture: document.getElementById("rnPicture").value || null,
     sound: document.getElementById("rnSound").value || null,
+    loudness: document.getElementById("rnLoudness").value || null,
     cuts: document.getElementById("rnCuts").value || null,
     overwrite: document.getElementById("rnOverwrite").checked,
     full_encode: document.getElementById("rnFull").checked,
