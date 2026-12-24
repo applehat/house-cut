@@ -23,11 +23,12 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
   Settings tab; tower has not rendered a film with this build.
 
 ## Next up (in the order the owner and I would take them)
-1. **Prove the Dec 24 work on a real film** (all of it was tested on synthetic clips only). On the owner's Windows PC:
+1. **Prove the Dec 24 work on a real film** (all of it was tested on synthetic clips only), in the container on
+   tower, which is where House Cut lives (the Windows PC run in December was a one-off; do not plan work there):
    re-analyse Deadpool & Wolverine with "Transcribe again" (a re-analysis from the saved transcript could lose the mute
    of a word said twice in one line, fixed now), review, render, then change one mute and render again. Look at:
-   the forced subtitles in Plex, the second render copying the picture (NVENC, `\\tower` share), step list and time
-   left, one cancelled render (Windows cancel was only tested with stand-ins), Plex re-analysing the replaced file.
+   the forced subtitles in Plex, the second render copying the picture (NVENC), step list and time
+   left, one cancelled render, Plex re-analysing the replaced file.
    Run the mute repair twice in a row and compare `initial_count` and `guessed` in `.verify.json`.
 2. **Loudness default.** Built (`loudness.py`: off, clearer, night; off by default). The owner picks by ear with
    `cleanfilter loudness-samples FILM --at 1:02:03`. Then: let Check mutes and the review preview use the chosen
@@ -36,7 +37,8 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
    work folder is set)? Should a mute repair end with whole-film passes until one finds nothing (some minutes each)?
    Should the crude-line request say that lines are muted from confidence 70 (it says 50; needs a paid comparison)?
 4. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
-   route (its tone-mapping looked far too dark in a test); the Docker image has not run the route. Needs the RTX PC.
+   route (its tone-mapping looked far too dark in a test); the Docker image has not run the route, and
+   tower's M4000 cannot decode HEVC, so on tower it matters only for H.264 sources.
 5. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure
    against the hand labels in `tests/` and `scripts/experiments/crude_eval.py`. The playful subtitle style
    has no replacement for "Christ". Reasoning tokens are most of the cost; try a non-reasoning model.
