@@ -40,6 +40,8 @@ class ProcessTree:
     Linux: the command leads its own process group. Windows: it is put in a job object, which its children
     join by themselves; stopping either is one call that leaves nobody the time to start something new."""
 
+    windows = os.name == "nt"
+
     def __init__(self, cmd: list[str], env: dict[str, str] | None = None) -> None:
         self._job: Any = None
         kw: dict[str, Any] = {} if os.name == "nt" else {"start_new_session": True}
@@ -69,7 +71,7 @@ class ProcessTree:
             return None
 
     def kill(self) -> None:
-        if os.name == "nt":
+        if self.windows:
             if self._job is None or not self._job[0].TerminateJobObject(self._job[1], 1):
                 subprocess.run(["taskkill", "/PID", str(self.proc.pid), "/T", "/F"], capture_output=True)
         else:

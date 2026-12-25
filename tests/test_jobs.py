@@ -372,7 +372,8 @@ class TestAroundCancel(CancelCase):
     def test_windows_ends_the_job_object_or_the_tree(self) -> None:
         tree = J.ProcessTree.__new__(J.ProcessTree)
         tree.proc = mock.Mock(pid=42)
-        with mock.patch.object(J.os, "name", "nt"), mock.patch.object(J.subprocess, "run") as run:
+        tree.windows = True     # this one only: a job of an earlier test may still be ending in its own thread
+        with mock.patch.object(J.subprocess, "run") as run:
             k = mock.Mock()
             k.TerminateJobObject.return_value = 1
             tree._job = (k, 7)
