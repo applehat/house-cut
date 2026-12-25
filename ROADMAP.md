@@ -30,14 +30,27 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
   | One mute changed, picture reused | 38 min: mute check 27, picture and sound 10 |
   | Cancelled during the encode | stopped within seconds; the earlier copy was whole (the next render reused its picture) |
 
-  Not tried there: a real 4K or HDR source (scaling and tone-mapping), blur, an H.264 source on the GPU route.
+- **First 4K HDR film done on tower, Dec 25:** Deadpool (2016), 108 min, 48 GB, HEVC HDR10, analysed again with everything new.
+  1080p SDR copy of 5.8 GB, checked by eye against the original (`/frame?clean=true`): colours, 4 blurs, 2 blanked scenes, no
+  shift between picture and original from start to end.
+
+  | Job | Time |
+  | --- | --- |
+  | Analysis | 142 min: sound 11, listening 11 + 11, word timing 13.5, nudity 73 (decoding 4K HEVC on the CPU) + 8, sex scenes 9, crude lines 5 |
+  | Mute check, two full passes on the one track that is written | 32 min |
+  | Picture and sound | 90 min (27 frames a second; 8.5 before the blur was moved after the scaling) |
+  | Render again with nothing changed in the mutes | the check is skipped |
+
+  Not tried there: an H.264 source on the GPU route, a spliced cut on a 4K film (still blurs and converts at full size).
 
 ## Next up (in the order the owner and I would take them)
-1. **Prove the new mute check on tower** (agreed and built Dec 24, tested on synthetic clips): a first repair listens to
-   the whole film until a pass hears nothing (at most 4), a later render only where the review changed. Why: on Men in
-   Black II one changed mute cost 38 minutes, and a second pass heard four words the first had not. Measure both there.
-   Later: the check listens to every same-language track, but with sound stereo / 5.1 / both only the main one is
-   written. Dropping the other halves a pass, but three of those four words were heard only there.
+1. **Mutes that are longer than the word.** On Deadpool about 20 of 230 mutes silence a whole line or more (up to 11 s)
+   because the word could not be placed for certain, or because swearing follows swearing. Safe, but they are what a viewer
+   notices most. Ideas: place the word by the words around it on the dialogue channel; end a run at a pause. Never at the
+   price of an audible word.
+   The mute check of Dec 24 works (tower, Deadpool): it repeats full passes until one hears nothing (at most 4), later renders
+   listen only where the review changed. The first try took 2 hours per pass, because it heard all four English tracks
+   while one is written, and put the same mute on two places again and again; both fixed on Dec 25.
 2. **Loudness default.** Built (`loudness.py`: off, clearer, night; off by default). The owner picks by ear with
    `cleanfilter loudness-samples FILM --at 1:02:03`. Then: let Check mutes and the review preview use the chosen
    loudness (a trace of a word in the other channels plays 3 dB, or 5 dB with night, louder than the check hears it).

@@ -10,6 +10,9 @@ A second film (88 minutes, 1080p) was done in the Docker container on an Unraid 
 of analysis and 44 minutes for the first render, most of it the mute check listening to the film. A full encode took
 28 minutes. Changing one mute reused the picture, and a cancelled render left the earlier copy whole.
 
+A 4K HDR film (108 minutes, 48 GB) followed on the same server: 142 minutes of analysis, 32 minutes of mute check and 90
+minutes for the picture, because that card cannot decode HEVC. The 1080p SDR copy was compared with the original by eye.
+
 ## Works, and was used on that film
 
 | Step | What it does | Measured |
