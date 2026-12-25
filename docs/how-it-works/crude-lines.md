@@ -33,7 +33,19 @@ The provider may charge for tokens: each job shows what it used, and Settings sh
 for DeepSeek, your balance. If the provider's content filter refuses a line, that line is added for review.
 
 What the model looks for is in `crude-prompt.txt`, and lines with a term from `crude-terms.txt` are always flagged: muted, or
-listed as a *keep* suggestion for the terms under `[tier:review]`. Both are editable in your config folder.
+listed as a *keep* suggestion for the terms under `[tier:review]` (those only when no language model has read the line and
+let it pass). Both are editable in your config folder; a prompt you never edited is replaced when a new version ships a
+better one.
+
+Lines with a confidence of 70 or more are muted, 50 to 69 are listed for you to decide. Mild words (jeez, darn, heck, a
+plain "God") and clean flirting are not reported. Measured with DeepSeek on December 24, 2026, one run each:
+
+| Film | Prompt | Crude lines muted | Clean lines listed |
+| --- | --- | --- | --- |
+| Deadpool (used to tune it) | before | 76 of 78 | 31 of 1261 |
+| | now | 74 of 78 | 10 of 1261 |
+| Deadpool & Wolverine (not used to tune it) | before | 80 of 89 | 42 of 2183 |
+| | now | 83 of 89 | 10 of 2183 |
 
 ## Without one
 

@@ -373,6 +373,14 @@ class TestDetect(Base):
         self.assertTrue(all("clean" not in s["crude"] for s in res["segments"]))
         self.assertNotIn("rewrit", f.requests[0]["messages"][0]["content"])
 
+    def test_a_term_with_an_innocent_meaning_is_left_to_the_model(self) -> None:
+        cues = [{"start": 0.0, "end": 2.0, "text": "Anchovies in virgin olive oil."}, {"start": 3.0, "end": 5.0, "text": "A blowjob joke."}]
+        f = self.fake(json.dumps({"lines": []}))
+        llm.save(self.cfg, f.url, "m1", KEY)
+        with mock.patch.object(self, "CUES", cues):
+            self.assertEqual([s["label"] for s in self.detect()["segments"]], ["A blowjob joke."])
+            self.assertEqual(len(self.detect(use_llm=False)["segments"]), 2)    # without the model a person looks
+
     def test_lines_of_only_listed_words(self) -> None:
         f = self.fake(json.dumps({"lines": [{"n": 4, "confidence": 95}, {"n": 2, "confidence": 30}]}))
         llm.save(self.cfg, f.url, "m1", KEY)

@@ -43,12 +43,12 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
    loudness (a trace of a word in the other channels plays 3 dB, or 5 dB with night, louder than the check hears it).
 3. **Owner questions:** is 10 GB right for the kept film audio (`audiocache.py`; it lies in the config folder unless a
    work folder is set)?
-   Should the crude-line request say that lines are muted from confidence 70 (it says 50; needs a paid comparison)?
 4. **GPU picture route for the other cases:** spliced cuts and blur still convert on the CPU; no Quick Sync
    route (its tone-mapping looked far too dark in a test); the Docker image has not run the route, and
    tower's M4000 cannot decode HEVC, so on tower it matters only for H.264 sources.
-5. **Language-model pass:** it over-flags (song lyrics, harmless lines); tighten the prompt and measure
-   against the hand labels in `tests/` and `scripts/experiments/crude_eval.py`. The playful subtitle style
+5. **Language-model pass:** the prompt was tightened on Dec 24 and measured against the hand labels
+   (table in `docs/how-it-works/crude-lines.md`; `POST /api/media/{id}/crude-try` tries another wording on a film for 5 to
+   10 cents). Left: it misses a few jokes made of clean words, and song lyrics are still a matter of taste. The playful subtitle style
    has no replacement for "Christ". Reasoning tokens are most of the cost; try a non-reasoning model.
 6. **Small ones found on the way:** a second kept surround track gets its channel decisions by listening at render time
    and they are not saved (`render.plan_others`); the review and work folders name reviews by file name only, so two

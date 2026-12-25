@@ -545,6 +545,9 @@ def detect(video: str | Path | None = None, words: list[dict] | None = None, cue
                         "words": f.words}
     terms = terms or Terms()
     found = [terms.find(t) for t in texts]
+    if verdict:     # it read the line and let it pass: "virgin olive oil" needs no person to look at it
+        found = [(None, None) if tier == "review" and i not in verdict.flags and i not in verdict.unread else (tier, term)
+                 for i, (tier, term) in enumerate(found)]
     scores = combine(base, [f[0] for f in found])
     for k, (tier, term) in enumerate(found):
         if tier and scores[k] > base[k]:
