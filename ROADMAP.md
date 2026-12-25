@@ -41,6 +41,9 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
   | Picture and sound | 90 min (27 frames a second; 8.5 before the blur was moved after the scaling) |
   | Render again with nothing changed in the mutes | the check is skipped |
 
+- **Talladega Nights** (Dec 25, 121 min, MPEG-2 1080p, no text subtitles): analysis 74 min, first render 80 min of which the mute
+  check 70 (four passes), picture copied. Nudity search: 11 unconfirmed finds, all false (a man in swimming trunks).
+
   Not tried there: an H.264 source on the GPU route, a spliced cut on a 4K film (still blurs and converts at full size).
 
 ## Next up (in the order the owner and I would take them)
@@ -51,6 +54,9 @@ The first full clean copy (Deadpool & Wolverine) played from Plex on Dec 22; wor
    The mute check of Dec 24 works (tower, Deadpool): it repeats full passes until one hears nothing (at most 4), later renders
    listen only where the review changed. The first try took 2 hours per pass, because it heard all four English tracks
    while one is written, and put the same mute on two places again and again; both fixed on Dec 25.
+   On Talladega Nights (no text subtitles, so Whisper is the only witness) it never settled: 13 repairs in four passes, 5 more in
+   the next four, about one per pass. Some are misheard ("sock you" as "suck"), some real. More passes do not pay; better
+   would be to ask for a second opinion (the aligner, or another window) before muting a word only one late pass heard.
 2. **Loudness default.** Built (`loudness.py`: off, clearer, night; off by default). The owner picks by ear with
    `cleanfilter loudness-samples FILM --at 1:02:03`. Then: let Check mutes and the review preview use the chosen
    loudness (a trace of a word in the other channels plays 3 dB, or 5 dB with night, louder than the check hears it).
