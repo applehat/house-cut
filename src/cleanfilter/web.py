@@ -1161,6 +1161,25 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
             "stream_url": f"/api/media/{video_id}/stream",
         }
 
+    def _clean_copy(item: dict[str, Any]) -> Path:
+        path = index.enrich(item, jobs)["clean_edition_path"]
+        if not path:
+            raise HTTPException(status_code=404, detail="This film has no clean copy")
+        return Path(path)
+
+    @app.get("/api/media/{video_id}/clean")
+    def api_clean_copy(video_id: str) -> dict[str, Any]:
+        """What the finished clean copy holds: size, length and its tracks."""
+        p = _clean_copy(_require_video(video_id))
+        d = media.probe(p)
+        keep = ("codec_type", "codec_name", "width", "height", "pix_fmt", "color_transfer", "color_primaries",
+                "avg_frame_rate", "channels", "channel_layout", "start_time")
+        return {"path": str(p), "size": p.stat().st_size, "duration": float(d["format"].get("duration") or 0),
+                "streams": [{**{k: s[k] for k in keep if k in s}, "language": (s.get("tags") or {}).get("language"),
+                             "title": (s.get("tags") or {}).get("title"),
+                             "default": bool((s.get("disposition") or {}).get("default")),
+                             "forced": bool((s.get("disposition") or {}).get("forced"))} for s in d["streams"]]}
+
     @app.get("/api/media/{video_id}/frame")
     def api_media_frame(
         video_id: str,
@@ -1168,10 +1187,16 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
         w: int = Query(default=320, ge=64, le=1280),
         segment: str | None = Query(default=None),
         boxes: bool = Query(default=True),
+        clean: bool = Query(default=False),
     ) -> FileResponse:
-        """JPEG frame at time t (original timeline), optionally with a segment's detected boxes drawn."""
+        """JPEG frame at time t (original timeline), optionally with a segment's detected boxes drawn.
+        clean=true: from the finished clean copy, on its own timeline, to see blurs and colours as they came out."""
         item = _require_video(video_id)
         p: Path = item["path"]
+        made = item["mtime"]
+        if clean:
+            p, segment = _clean_copy(item), None
+            made = f"clean{p.stat().st_mtime}"
         draw: list[list[Any]] = []
         if segment and boxes:
             rp = cfg.review_path(p)
@@ -1191,7 +1216,7 @@ def create_app(settings: WebSettings | None = None) -> FastAPI:
                     nearest = min(samples, key=_dist)
                     draw = [b for b in (nearest.get("boxes") or []) if isinstance(b, (list, tuple)) and len(b) >= 4]
         box_key = hashlib.sha1(json.dumps(draw, default=str).encode()).hexdigest()[:10] if draw else "nobox"
-        out = frame_dir / f"{video_id}_{item['mtime']}_{t:.2f}_{w}_{box_key}_v2.jpg"  # v2: correct seek, tone-mapped
+        out = frame_dir / f"{video_id}_{made}_{t:.2f}_{w}_{box_key}_v2.jpg"  # v2: correct seek, tone-mapped
         if not out.exists():
             with frame_lock:
                 if not out.exists():

@@ -317,6 +317,21 @@ class TestReviewUiBackend(unittest.TestCase):
         self.assertEqual(self.client.get(f"/api/media/{self.alpha}/proxy").status_code, 404)
         self.assertEqual(self.client.get("/api/media/nope/info").status_code, 404)
 
+    def test_the_finished_copy_can_be_looked_at(self) -> None:
+        url = f"/api/media/{self.beta}"
+        self.assertEqual(self.client.get(url + "/clean").status_code, 404)
+        self.assertEqual(self.client.get(url + "/frame?t=1&clean=true").status_code, 404)
+        from cleanfilter.render import edition_output_path
+        out = edition_output_path(self.mkv, "Clean", None)
+        self.addCleanup(out.unlink, missing_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x36:r=5:d=3", "-c:v", "libx264",
+                        str(out)], check=True)
+        d = self.client.get(url + "/clean").json()
+        self.assertEqual((d["path"], d["streams"][0]["width"]), (str(out), 64))
+        a, b = (self.client.get(url + f"/frame?t=1{q}") for q in ("&clean=true", ""))
+        self.assertEqual((a.status_code, b.status_code), (200, 200))
+        self.assertNotEqual(a.content, b.content)
+
     def test_frame(self) -> None:
         r = self.client.get(f"/api/media/{self.alpha}/frame?t=2.0&w=200")
         self.assertEqual(r.status_code, 200, r.text)
