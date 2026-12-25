@@ -451,10 +451,13 @@ def _run_verify(video: Path, review_json: str, a, fix: bool, changed_only: bool 
     """Verification pass for render/verify commands; prints one machine-readable result line.
     Never raises: a failed check must not stop a render."""
     import json
-    from . import verify
+    from . import outsettings, render, verify
+    # with any sound but "original" the clean edition holds one track, made from the main one
+    sound = getattr(a, "sound", None) or outsettings.load(config_dir()).get("sound") or render.default_sound()
     try:
         res = verify.run(video, review_json, fix=fix, rounds=a.verify_rounds, passes=max(1, a.verify_passes),
-                         changed_only=changed_only, mute_mode=getattr(a, "mute_mode", None),
+                         changed_only=changed_only,
+                         main_only=sound != "original" and not getattr(a, "keep_other_audio", False), mute_mode=getattr(a, "mute_mode", None),
                          stream=getattr(a, "audio_stream", None), model=getattr(a, "model", None),
                          device=getattr(a, "device", "auto"), backend=getattr(a, "backend", None),
                          threshold_db=getattr(a, "centre_threshold", -12.0),

@@ -94,6 +94,9 @@ still recognisable, then listens again around what it changed, up to three round
 nothing or it has done so four times (`--verify-passes`). If the last pass still found words, they are repaired and the
 result says there may be more. One pass takes about 10 minutes for a two-hour film with two English tracks on an
 RTX 3070 Ti, and about 25 minutes for an 88-minute film with two tracks on a Quadro M4000 (each measured once).
+Only the soundtrack that ends up in the clean copy is checked: with the sound setting *original* every kept track, else the
+main one. Later passes start at another place in the film, because the same sound cut up the same way gives the same
+mistakes. A mute that cuts a word off grows by at most a second on each side.
 A later render of the same film listens only around the mutes and kept words that are different since that check, and not at
 all when nothing is. It listens to the whole film again when the word list, the speech model, the muting mode or the film
 file changed, when a check without repair heard a word, or when the changes cover more than 40% of the film;

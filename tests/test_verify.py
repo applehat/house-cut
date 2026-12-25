@@ -71,6 +71,29 @@ class FixTests(unittest.TestCase):
         self.assertEqual(s2["id"], "s0002")
         self.assertFalse(s2["reviewed"])
 
+    def test_a_word_at_the_edge_of_a_long_mute_ends(self):
+        # Deadpool (2016), 50:14: a 3.6 s mute got the same new mute on top of it in every round
+        d = doc(seg(1, 10.0, 13.6))
+        it = {"start": 10.0, "end": 13.6, "word": "oh my god", "matched": "oh my god", "tier": "blasphemy",
+              "kind": "leak", "cause": "edge", "segment_id": "s0001"}
+        rounds = 0
+        while verify.apply_fix(d, [it], True, 1):
+            rounds += 1
+        self.assertEqual((rounds, len(d["segments"])), (4, 1))
+        self.assertEqual((d["segments"][0]["start"], d["segments"][0]["end"]), (9.0, 14.6))
+
+    def test_what_is_silent_already_gets_no_second_mute(self):
+        d = doc(seg(1, 10.0, 15.0, mute_all=True))
+        it = {"start": 11.0, "end": 14.0, "word": "x", "matched": "x", "tier": "strong", "kind": "miss", "segment_id": None}
+        self.assertEqual(verify.apply_fix(d, [it], True, 1), [])
+
+    def test_a_later_pass_starts_elsewhere(self):
+        self.assertIsNone(verify._turned(6000.0, 1))
+        for n in (2, 3, 4):
+            w = verify._turned(6000.0, n)
+            self.assertEqual((w[0][1], w[1][0]), (6000.0, 0.0))
+            self.assertAlmostEqual(w[1][1] - w[0][0], 2 * verify.WINDOW_PAD)     # nothing is left out in between
+
     def test_overlong_widening_adds_a_segment_instead(self):
         d = doc(seg(1, 10.0, 13.5))
         items = [{"start": 14.4, "end": 14.9, "word": "shit", "matched": "shit", "tier": "strong",

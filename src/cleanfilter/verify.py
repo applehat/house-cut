@@ -26,6 +26,7 @@ SCHEMA = "cleanfilter-verify"
 NEAR = 1.5          # a word this close to a mute (seconds) belongs to that mute
 KEEP_GRACE = 0.5    # a word this close to a kept segment is the reviewer's choice
 PAD_BEFORE, PAD_AFTER = 0.08, 0.40  # the padding a fix puts around the word it heard
+MAX_EDGE = 1.0      # a word cut off at the edge of a mute: the mute grows by no more than this on each side
 MAX_WIDEN = 4.0     # a mute that would grow beyond this many seconds gets a separate segment instead
 
 
@@ -149,6 +150,20 @@ def _windows_around(changes: list[dict], total_s: float) -> list[tuple[float, fl
         elif b > a:
             out.append([a, b])
     return [(a, b) for a, b in out]
+
+
+def _turned(film_s: float, n: int) -> list[tuple[float, float]] | None:
+    """How the n-th pass over the film is heard: the first from start to end (None), a later one from another
+    place on and then the beginning. Whisper hears 30 s at a time and leans on what it heard before, so the
+    same sound cut up the same way gives the same mistakes."""
+    if n <= 1 or film_s < 120:
+        return None
+    at = film_s * (0.5, 0.3, 0.7)[(n - 2) % 3] + 7.0
+    return [(at - WINDOW_PAD, film_s), (0.0, at + WINDOW_PAD)]
+
+
+def _same_spot(a: dict, b: dict) -> bool:
+    return a.get("matched") == b.get("matched") and abs(a["start"] - b["start"]) < 1.0 + MAX_EDGE
 
 
 def _listen(samples, folder: Path, windows, model, language, device, backend, log):
@@ -373,8 +388,18 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
             at = [s["start"], s["end"]]
             changes.append({"change": "every channel", "segment_id": s["id"], "from": at, "to": at, "word": it["word"]})
             continue
-        if it.get("cause"):
-            a, b = it["start"] - CLOSE_EDGE, it["end"] + CLOSE_EDGE
+        if it.get("cause") and s is not None and s.get("action") == "mute":
+            # step by step, however long the mute is: another mute on top of it would be heard the same way again
+            at, was = [s["start"], s["end"]], s.get("widened_from") or [s["start"], s["end"]]
+            a, b = max(0.0, float(at[0]) - CLOSE_EDGE), float(at[1]) + CLOSE_EDGE
+            if float(was[0]) - a > MAX_EDGE or b - float(was[1]) > MAX_EDGE:
+                continue
+            s.update(start=round(a, 3), end=round(b, 3), widened=round_no, widened_from=was)
+            if centre_mode:
+                s["mute_all"] = True
+            changes.append({"change": "widened", "segment_id": s["id"], "from": at, "to": [s["start"], s["end"]],
+                            "word": it["word"]})
+            continue
         if s is not None and s.get("action") == "mute":
             na, nb = min(float(s["start"]), a), max(float(s["end"]), b)
             if nb - na <= MAX_WIDEN:
@@ -391,6 +416,9 @@ def apply_fix(doc: dict, items: list[dict], centre_mode: bool, round_no: int) ->
             s = None
         if s is not None:  # a cut: its edge leaked; mute the word itself
             s = None
+        if any(o.get("action") == "mute" and (not centre_mode or o.get("mute_all") is True)
+               and float(o["start"]) <= max(0.0, a) + 0.01 and b <= float(o["end"]) + 0.01 for o in doc["segments"]):
+            continue    # silent there already: one more mute changes nothing
         new = {"id": _next_id(doc), "start": round(max(0.0, a), 3), "end": round(b, 3), "action": "mute",
                "suggested_action": "mute", "category": "profanity", "confidence": 0.6,
                "reason": f"listed word \"{it['word']}\" still audible in the verification pass (added automatically)",
@@ -429,7 +457,7 @@ def _replay(segs: list[dict], changes: list[dict], fixed: dict[str, dict]) -> bo
                 or float(s["end"]) <= float(c["to"][0]):
             continue
         want = {"start": min(float(s["start"]), float(c["to"][0])), "end": max(float(s["end"]), float(c["to"][1])),
-                **{k: src[k] for k in ("mute_all", "widened") if k in src}}
+                **{k: src[k] for k in ("mute_all", "widened", "widened_from") if k in src}}
         if any(s.get(k) != v for k, v in want.items()):
             s.update(want)
             did = True
@@ -520,7 +548,7 @@ def _changed_since(review_path: Path, key: dict, state: list[list], film_s: floa
 
 
 def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds: int = 3, passes: int = PASSES,
-        changed_only: bool = False, mute_mode: str | None = None,
+        changed_only: bool = False, main_only: bool = False, mute_mode: str | None = None,
         stream: int | None = None, model: str | None = None, language: str | None = None, device: str = "auto",
         backend: str | None = None, threshold_db: float = -12.0, tiers: list[str] | None = None,
         wordlist: str | None = None, log=sys.stderr) -> dict:
@@ -530,9 +558,10 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     doc = read_json(review_path)
     wl = WordList.load(wordlist, tiers)
     language = language or (doc.get("analysis") or {}).get("language") or "en"
-    # every audio track the clean edition would keep is checked (the main track and same-language
-    # tracks that line up with it); --audio-stream N checks just that one
+    # every audio track the clean edition will hold is checked: with sound "original" the main track and the
+    # same-language tracks that line up with it, else (main_only) the main one; --audio-stream N checks just that one
     tracks = [stream] if stream is not None else media.plan_audio_tracks(video, language, False, log)["keep"]
+    tracks = tracks[:1] if main_only else tracks
     stream = tracks[0]
     mute_mode = (mute_mode or (doc.get("audio") or {}).get("mute_mode") or render.DEFAULT_MUTE_MODE).lower()
     t0 = time.time()
@@ -546,6 +575,7 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
     scope = _changed_since(review_path, key, _state(doc), film_s) if changed_only else None
     since_last = scope is not None      # this run only looks at what changed since the last check
     full, tries, failed_close = 0, 0, False
+    stuck: list[dict] = []      # words no repair reached: reported, not tried again
     # the mutes to listen to up close: None = all of them, else these ids
     close_ids: set | None = None
     if since_last and not scope:
@@ -584,8 +614,9 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                     print(f"[verify] round {rn}: building the clean audio of stream {tr} "
                           f"({mute_mode} muting)", file=log, flush=True)
                     samples, notes = clean_mono(cache, doc, tr, mute_mode, threshold_db, memos[tr], log)
-                    windows = None if whole else _windows_around(scope, len(samples) / RATE)
-                    if windows is not None:
+                    film = len(samples) / RATE
+                    windows = _turned(film, full) if whole else _windows_around(scope, film)
+                    if not whole:
                         print(f"[verify] round {rn}: listening to {len(windows)} window(s) around the "
                               + (f"{len(scope)} places that changed since the last check" if since_last and rn == 1 else
                                  f"{len(scope)} segments the last fix changed"), file=log, flush=True)
@@ -628,14 +659,19 @@ def run(video: str | Path, review_path: str | Path, *, fix: bool = False, rounds
                 if not fix:
                     break
                 more = not since_last and full < passes     # the whole film may be listened to once more
-                if not items:
+                todo = [i for i in items if not any(_same_spot(i, o) for o in stuck)]
+                if not todo:
                     if whole or not more:
                         break
                     scope, tries = None, 0      # the fixes hold; a fresh pass finds what the last one missed
                     continue
-                ch = apply_fix(doc, items, mute_mode == "centre", rn)
+                ch = apply_fix(doc, todo, mute_mode == "centre", rn)
                 if not ch:
-                    break
+                    stuck += todo
+                    if whole or not more:
+                        break
+                    scope, tries = None, 0
+                    continue
                 fixed = _state(doc)
                 save_fixes(review_path, doc, ch)
                 changes_all += ch

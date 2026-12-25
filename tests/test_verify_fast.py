@@ -135,6 +135,22 @@ class FastVerifyTests(unittest.TestCase):
         self.assertEqual(len(self.lengths), 1)
         self.assertLess(self.lengths[0], 13)
 
+    def test_other_places_still_get_their_passes_when_one_is_stuck(self):
+        review = self.fresh("stuck2", (5.0, 5.5))
+        real = verify.apply_fix
+        with mock.patch.object(verify, "apply_fix", lambda d, items, c, n: real(
+                d, [i for i in items if i["matched"] != "shit"], c, n)):
+            r = self.check(review, {1: [W(15.0, 15.4, "shit"), W(1.0, 1.4, "bitch")], 2: [W(3.0, 3.1, "x")]}, fix=True)
+        self.assertEqual((r["passes"], r["settled"], len(r["changes"])), (2, True, 1))
+
+    def test_only_the_track_that_is_written_is_heard(self):
+        review = self.fresh("tracks", (5.0, 5.5))
+        with mock.patch("cleanfilter.media.plan_audio_tracks", return_value={"keep": [0, 0]}):
+            self.check(review, {}, main_only=True)
+            one = len(self.lengths)
+            self.check(review, {})
+        self.assertEqual((one, len(self.lengths)), (1, 2))
+
     def test_a_render_after_a_small_change_listens_only_there(self):
         review = self.fresh("small", (2.0, 2.5), (17.0, 17.5))
         self.check(review, {}, fix=True, changed_only=True)
