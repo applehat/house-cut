@@ -483,6 +483,40 @@ def save_fixes(review_path: Path, doc: dict, changes: list[dict]) -> None:
     doc.update(now)
 
 
+def carry_over(old: dict, new: dict, wl) -> int:
+    """A film was analysed again: put what earlier mute checks heard into the new review, or the next render has
+    to find it all over again (a check misses words too). Added mutes come along unless their word is no longer
+    listed or a mute already covers it; mutes a check widened are as wide again. Returns how many changed."""
+    from .wordlist import normalize
+    if any((old.get("video") or {}).get(k) != (new.get("video") or {}).get(k) for k in ("size", "mtime")):
+        return 0
+    segs, n = new["segments"], 0
+
+    def listed(label) -> bool:
+        words = [w for w in map(normalize, str(label or "").split()) if w]
+        return any(wl.match_at(words, i) for i in range(len(words)))
+    for s in old.get("segments") or []:
+        a, b = float(s["start"]), float(s["end"])
+        over = [o for o in segs if o.get("action") == "mute" and float(o["start"]) < b and a < float(o["end"])]
+        if s.get("source") == "verify":
+            if not listed(s.get("label")) or any(float(o["start"]) <= a and b <= float(o["end"]) for o in over):
+                continue
+            segs.append({**{k: v for k, v in s.items() if k != "id"}, "id": _next_id(new)})
+            n += 1
+        elif s.get("widened") and s.get("action") == "mute":
+            for o in over:
+                if o.get("category") != s.get("category") or o.get("label") != s.get("label"):
+                    continue
+                want = {"start": min(a, float(o["start"])), "end": max(b, float(o["end"])),
+                        **{k: s[k] for k in ("mute_all", "widened", "widened_from") if k in s}}
+                if any(o.get(k) != v for k, v in want.items()):
+                    o.update(want)
+                    n += 1
+                break
+    segs.sort(key=lambda s: (float(s["start"]), float(s["end"])))
+    return n
+
+
 def keep_repairs(stored: dict, new_segs: list[dict], seen: int | None) -> bool:
     """The review page sends its whole list of segments. When it was opened before a repair (`seen`: the last
     repair it knows of), saving it would silently undo the repair: make those changes in its list too."""

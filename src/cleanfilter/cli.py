@@ -369,6 +369,15 @@ def _analyze(video: Path, a, t0: float, audio_dir: str) -> Path:
     if rp.exists() and not a.overwrite:
         old = read_json(rp)
         raise SystemExit(f"Review file exists: {rp} (status {old.get('status')}); use --overwrite to replace it")
+    if prof and rp.exists():
+        try:
+            from . import verify
+            from .wordlist import WordList
+            n = verify.carry_over(read_json(rp), doc, WordList.load(wordlist_path(a.wordlist), _tiers(a.tiers)))
+            if n:
+                print(f"[analyze] {n} repairs of earlier mute checks are kept", file=sys.stderr, flush=True)
+        except Exception as e:      # an old or damaged review: the new one stands on its own
+            print(f"[analyze] the repairs of earlier mute checks could not be kept: {e}", file=sys.stderr, flush=True)
     write_json(rp, doc)
     dur = doc["video"]["duration"] or 1
     print(f"[analyze] {video.name}: {len(doc['segments'])} segments, status={doc['status']}, "

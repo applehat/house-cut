@@ -82,6 +82,22 @@ class FixTests(unittest.TestCase):
         self.assertEqual((rounds, len(d["segments"])), (4, 1))
         self.assertEqual((d["segments"][0]["start"], d["segments"][0]["end"]), (9.0, 14.6))
 
+    def test_a_new_analysis_keeps_what_the_checks_heard(self):
+        film = {"size": 5, "mtime": 7}
+        old, new = doc(seg(1, 10.0, 11.2, widened=1, mute_all=True), seg(2, 20.0, 21.0, source="verify", label="bitch"),
+                       seg(3, 30.0, 30.5, source="verify", label="hell"), seg(4, 40.0, 40.5, source="verify", label="zounds"),
+                       seg(5, 50.0, 50.5, "keep", source="verify", label="damn")), \
+            doc(seg(1, 10.1, 10.9), seg(2, 29.9, 30.6, label="hell"))
+        old["video"], new["video"] = dict(film), dict(film)
+        self.assertEqual(verify.carry_over(old, new, WL), 3)
+        self.assertEqual([(s["start"], s["end"], s["action"]) for s in new["segments"]],
+                         [(10.0, 11.2, "mute"), (20.0, 21.0, "mute"), (29.9, 30.6, "mute"), (50.0, 50.5, "keep")])
+        self.assertTrue(new["segments"][0]["mute_all"])
+        self.assertEqual(len({s["id"] for s in new["segments"]}), 4)
+        self.assertEqual(verify.carry_over(old, new, WL), 1)      # only the reviewer's keep has nothing to be covered by
+        new["video"]["size"] = 6
+        self.assertEqual(verify.carry_over(old, new, WL), 0)      # another file
+
     def test_what_is_silent_already_gets_no_second_mute(self):
         d = doc(seg(1, 10.0, 15.0, mute_all=True))
         it = {"start": 11.0, "end": 14.0, "word": "x", "matched": "x", "tier": "strong", "kind": "miss", "segment_id": None}
