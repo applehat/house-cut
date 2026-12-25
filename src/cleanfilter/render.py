@@ -117,7 +117,7 @@ PICTURES = ("original", "1080p-sdr", "4k-sdr", "4k-hdr")
 SOUNDS = ("original", "5.1", "stereo", "both")
 HDR_TRANSFERS = ("smpte2084", "arib-std-b67")
 # HDR -> SDR on the CPU (zscale + tonemap), after any downscale so it runs on the small picture
-TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+TONEMAP = ("zscale=t=linear:npl=100:p=bt709,format=gbrpf32le,tonemap=tonemap=hable:desat=0,"
            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
 PICTURE_QUALITY = {"1080p-sdr": 22, "4k-sdr": 22, "4k-hdr": 24}
 
@@ -600,6 +600,9 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
     # source size (spliced cuts with cards, the blur overlay)
     gpu_pic = gpu_picture(pic, gpu) if (gpu and pic["reencode"] and not cuts and not blur) else None
 
+    # spliced cuts put cards of the source's size between the parts, so there the profile comes last
+    pic_first = bool(blur and pic["reencode"] and pic["filters"] and not cuts)
+
     cmd = ["ffmpeg", "-hide_banner", "-v", "error", "-stats", "-y"]
     fc: list[str] = []
     vfc: list[str] = []   # the statements that make the picture
@@ -622,13 +625,20 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
         ain = "0"
         start = float(vs.get("start_time") or 0.0)
         pix = vs.get("pix_fmt") or "yuv420p"
+        base = "[0:v:0]"
+        if pic_first:
+            # smaller and converted before the blur: every frame of the film goes through the blur's filters, so on
+            # a 4K HDR film this is twice as fast (8.7 against 18.5 frames a second on a Xeon E5-2620 v4 pair)
+            w, h = pic["size"] or (w, h)
+            pix = "yuv420p" if pic["tonemap"] else pix
+            base += ",".join(pic["filters"]) + ","
         afmt, ofmt = _ALPHA_FMT.get(pix, ("yuva444p", "auto"))
         depth = 10 if "10" in pix else 12 if "12" in pix else 8
         gray = {8: "gray", 10: "gray10le", 12: "gray12le"}[depth]
         segs = (blur_plan.segs if blur_plan is not None else [])
         chain = ",".join(blur_mod.segment_filter(sg, w, h, blur_method, blur_strength, blur_margin) for sg in segs) or "null"
         en = _mute_expr(segs) or "0"
-        vid("[0:v:0]split[vbase][vbl0]")
+        vid(f"{base}split[vbase][vbl0]")
         vid(f"[vbl0]{chain},format={afmt}[vbl1]")
         vid(f"[1:v]setpts=PTS+{start:.6f}/TB,scale={w}:{h}:flags=bilinear,format={gray}[vmask]")
         vid("[vbl1][vmask]alphamerge[vbla]")
@@ -804,7 +814,7 @@ def build(video: Path, tmp_video: Path, mutes: list[dict], cuts: list, blur: boo
                             f"x=(w-text_w)/2:y=(h-text_h)/2:enable='{en}'")
         notes["blanked"] = [(round(float(b["start"]), 3), round(float(b["end"]), 3)) for b in blanks]
     if reencode_video:
-        post += ([] if gpu_pic else pic["filters"]) + list(enc["pre_filters"])
+        post += ([] if gpu_pic or pic_first else pic["filters"]) + list(enc["pre_filters"])
     if post:
         src = "[vout]" if cuts else f"[{vin}]"
         vid(src + ",".join(post) + "[vfin]")

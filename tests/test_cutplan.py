@@ -618,6 +618,65 @@ class TestBlurKeepsHdr(unittest.TestCase):
         self.assertGreater(b.max(), 255)  # still 10-bit code values
 
 
+@unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not available")
+class TestBlurAfterThePicture(unittest.TestCase):
+    """With a picture profile the frames are made smaller and converted first, then blurred: the blur has to land in
+    the same place, only there, and the colours have to be those of a film without a blur."""
+
+    def render(self, d, src, name, segs):
+        from cleanfilter.render import render
+        rv = d / f"{name}.cleanfilter.json"
+        rv.write_text(json.dumps({"schema": "cleanfilter-review", "version": 1, "status": "approved",
+                                  "video": {"name": src.name}, "segments": segs}), encoding="utf-8")
+        out = d / f"{name}.mkv"
+        res = render(src, rv, out=out, encoder="software", force=True, subtitles=False, picture="1080p-sdr",
+                     cuts_default="blank", log=open(os.devnull, "w"))
+        return out, res
+
+    def frame(self, path, t):
+        import numpy as np
+        st = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                        "stream=width,height,pix_fmt,color_transfer", "-of", "json", str(path)],
+                                       capture_output=True, text=True).stdout)["streams"][0]
+        raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-ss", str(t), "-frames:v", "1", "-f", "rawvideo",
+                              "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+        return st, np.frombuffer(raw, np.uint8).reshape(st["height"], st["width"], 3).astype(float)
+
+    def check(self, size, extra):
+        import numpy as np
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            src = d / "f.mkv"
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r=12:d=4", "-f", "lavfi",
+                            "-i", "sine=d=4", *extra, "-c:a", "aac", str(src)], check=True)
+            black = {"id": "c", "start": 3.0, "end": 3.5, "action": "cut", "category": "nudity"}
+            blur = {"id": "b", "start": 1.0, "end": 2.0, "action": "blur", "category": "nudity",
+                    "samples": [{"t": 1.0, "boxes": [[0.6, 0.55, 0.8, 0.85, "X", 0.9]]}]}
+            a, _ = self.render(d, src, "plain", [black])
+            b, res = self.render(d, src, "blur", [black, blur])
+            self.assertEqual(res["blurs"], 1)
+            (sa, x), (sb, y) = self.frame(a, 1.5), self.frame(b, 1.5)
+            self.assertEqual(sa, sb)
+            h, w = x.shape[:2]
+            diff = np.abs(x - y).mean(axis=2)
+            self.assertGreater(diff[int(.65 * h):int(.75 * h), int(.65 * w):int(.75 * w)].mean(), 15.0)
+            self.assertLess(diff[:, :int(.5 * w)].mean(), 3.0)       # the rest of the picture is the same
+            self.assertLess(diff[:int(.4 * h)].mean(), 3.0)
+            (_, x), (_, y) = self.frame(a, 2.6), self.frame(b, 2.6)
+            self.assertLess(np.abs(x - y).mean(), 3.0)
+            return sb
+
+    def test_hdr_film(self):
+        st = self.check("640x360", ["-pix_fmt", "yuv420p10le", "-c:v", "libx265", "-preset", "ultrafast", "-x265-params",
+                                    "log-level=error:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc",
+                                    "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"])
+        self.assertEqual((st["pix_fmt"], st["color_transfer"]), ("yuv420p", "bt709"))
+
+    def test_large_film(self):
+        st = self.check("2560x1440", ["-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast"])
+        self.assertEqual((st["width"], st["height"]), (1920, 1080))
+
+
 class TestBlurMask(unittest.TestCase):
     def test_mask_and_filter(self):
         from cleanfilter import blur
